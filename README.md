@@ -151,6 +151,7 @@ Everything a bot or app receives arrives on one live connection, and everything 
 
 | | |
 |---|---|
+| `examples/simple.ts` | The smallest bot: accepts friends, follows invites, says hi and plays turns from a short word list. |
 | `examples/autoplayer.ts` | Plays turns in several languages and follows invites. |
 | `examples/chatbot.ts` | Slash commands with embed replies and a button poll. |
 | `examples/tracker.ts` | Spectates, posts a summary embed after each game, answers `/stats <player>` from match history. |

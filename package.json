@@ -31,6 +31,7 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "example": "node --env-file-if-exists=.env --import tsx examples/autoplayer.ts",
+    "example:simple": "node --env-file-if-exists=.env --import tsx examples/simple.ts",
     "example:chat": "node --env-file-if-exists=.env --import tsx examples/chatbot.ts",
     "example:tracker": "node --env-file-if-exists=.env --import tsx examples/tracker.ts",
     "example:hyphens": "node --env-file-if-exists=.env --import tsx examples/hyphen-champion.ts",
