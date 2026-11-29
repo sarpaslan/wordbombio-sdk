@@ -277,7 +277,7 @@ class McpBot {
       this.autoplayers.delete(room.id);
       this.note(`[${room.id}] you left the room (${reason})`);
     });
-    bot.on("room.server", ({ room, text }) => this.note(`[${room.id}] server: ${text}`));
+    bot.on("room.server", ({ room, text, args }) => this.note(`[${room.id}] server: ${text}${args.length ? ` (${args.join(", ")})` : ""}`));
     bot.on("room.system", ({ room, text }) => this.note(`[${room.id}] ${text}`));
     bot.on("room.popup", ({ room, title, text }) => this.note(`[${room.id}] popup: ${title} ${text}`.trim()));
     bot.on("love.received", ({ room, from }) => this.note(`[${room.id}] ${who(from)} sent you love`));

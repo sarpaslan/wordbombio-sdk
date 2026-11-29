@@ -104,7 +104,7 @@ There are two kinds of account. A **bot** is a player: it joins rooms, plays and
 - Use `/i` or `/syl`, which look words up in the dictionary.
 - Run while an admin has bots switched off (the kill switch). Logging in throws `BOTS_DISABLED`, room joins are refused and seated bots are kicked (`BOTS_NOT_ALLOWED`), and app rooms get no events until it's back on. Try again later.
 
-Both kinds always show a bot badge, and a banned owner, or one who loses the Bot Developer role, takes every key down with them.
+Both kinds always show a bot badge, and a banned owner takes every key down with them.
 
 ## Acceptable use
 
@@ -141,7 +141,7 @@ Players can run your commands and press your buttons 8 times per 10 seconds each
 
 ## Getting a key
 
-Keys come from the Bots tab at https://wordbomb.io/bots, where you pick a bot or an application. Creating them needs the Bot Developer role. Each one is its own account with its own name, avatar and about me. `bot.kind` tells your code which kind it logged in as.
+Keys come from the Bots tab at https://wordbomb.io/bots, where you pick a bot or an application. Any player at level 20 or above can make them. Each one is its own account with its own name, avatar and about me. `bot.kind` tells your code which kind it logged in as.
 
 Players add a bot as a friend and invite it to their rooms. Players install an application from its profile.
 

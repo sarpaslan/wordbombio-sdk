@@ -249,10 +249,14 @@ export class AppRoom extends Emitter<AppRoomEvents> {
           break;
         }
         case "j": {
-          const [sid = "", id = "", bot = "", spec = "", hearts = "", name = ""] = fields(line, 6);
+          const [sid = "", id = "", bot = "", spec = "", life = "", name = ""] = fields(line, 6);
           if (!sid) break;
-          const fresh = !this.seats.has(sid);
-          const seat: Seat = { sid, id, name: name || "Guest", bot: bot === "1", spectating: spec === "1", hearts: num(hearts), eliminated: false };
+          const known = this.seats.get(sid);
+          const fresh = !known;
+          const spectating = spec === "1";
+          const hearts = num(life);
+          const out = !spectating && (hearts <= 0 || (!!known?.eliminated && !snapshot));
+          const seat: Seat = { sid, id, name: name || "Guest", bot: bot === "1", spectating, hearts, eliminated: this.running && out };
           this.seats.set(sid, seat);
           this.gone.delete(sid);
           if (fresh && !snapshot) this.emit("room.player.joined", { room: this, player: this.toPlayer(seat) });

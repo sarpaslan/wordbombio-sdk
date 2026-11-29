@@ -132,7 +132,7 @@ export interface RoomEvents {
   "room.host": PlayerEvent;
   "room.language": PlayerEvent;
   "room.settings": { room: GameRoom };
-  "room.server": { room: GameRoom; text: string };
+  "room.server": { room: GameRoom; text: string; args: Array<string | number> };
   "room.system": { room: GameRoom; text: string };
   "room.popup": { room: GameRoom; title: string; text: string };
   "room.afk": { room: GameRoom; seconds: number; extended: boolean };
@@ -195,7 +195,7 @@ export interface RoomSettings {
 const SETTING_KEYS: Record<string, string> = { hearts: "heart", maxPlayers: "maxPlayer", multiLanguage: "multi_lang", botAccounts: "ba" };
 
 interface ChatPayload { message?: unknown; id?: unknown; type?: unknown; priv?: unknown; team?: unknown }
-interface ServerPayload { msg?: unknown }
+interface ServerPayload { msg?: unknown; args?: unknown }
 interface PopupPayload { title?: unknown; message?: unknown }
 interface LovePayload { from?: unknown }
 interface AfkPayload { active?: unknown; seconds?: unknown; canExtend?: unknown }
@@ -577,8 +577,9 @@ export class GameRoom extends Emitter<RoomEvents> {
     r.onMessage("server-message", (m: ServerPayload) => {
       const text = str(m.msg);
       if (!text || text.startsWith("/")) return;
-      if (/No active players remain/i.test(text)) this.closing = true;
-      this.emit("room.server", { room: this, text });
+      if (text === "sn_room_empty_closing" || /No active players remain/i.test(text)) this.closing = true;
+      const args = Array.isArray(m.args) ? m.args.filter((arg): arg is string | number => typeof arg === "string" || typeof arg === "number") : [];
+      this.emit("room.server", { room: this, text, args });
     });
     r.onMessage("popup", (m: PopupPayload) => this.emit("room.popup", { room: this, title: str(m.title), text: str(m.message) }));
     r.onMessage("love", (m: LovePayload) => this.emit("love.received", { room: this, from: this.lookup(m.from) }));

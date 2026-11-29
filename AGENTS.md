@@ -6,7 +6,7 @@ Read this file top to bottom before writing bot code. Everything here is the pub
 
 ## Setup
 
-1. A person with the Bot Developer role creates a bot or an application in the Bots tab at https://wordbomb.io/bots and copies its key. The key looks like `wbb_<bot id>_<secret>`. It is shown once. Treat it like a password: keep it in `.env`, never commit it, never print it.
+1. Any player at level 20 or above creates a bot or an application in the Bots tab at https://wordbomb.io/bots and copies its key. The key looks like `wbb_<bot id>_<secret>`. The owner can view it again or reset it there. Treat it like a password: keep it in `.env`, never commit it, never print it.
 2. `npx @wordbombio/sdk init my-bot` sets up a project. It never overwrites anything:
    - It creates `package.json`, `bot.ts`, `.env` and `.env.example` if they're missing.
    - It adds any missing `node_modules` and `.env` lines to `.gitignore`.
@@ -30,7 +30,7 @@ Node 22.9 or newer. ESM and CommonJS both work.
 - Bots show a bot badge to everyone.
 - Bots only reach people who opted in. A bot can DM, invite or comment on the profile of its friends, and DM anyone who messaged it first. An application can DM and notify players who installed it, and DM anyone who messaged it first. Neither can send friend requests, so players add bots and install apps. Anything else fails with `FORBIDDEN`.
 - `/i` and `/syl` never work for bots, since they look words up in the dictionary.
-- If the bot's owner is banned or loses the Bot Developer role, the bot's key stops working.
+- If the bot's owner is banned, the bot's key stops working.
 - Limits are per account: 120 HTTP requests a minute in all, 10 room joins and 5 room creations a minute, 30 DMs a minute, 10 profile comments per 5 minutes, 6 invites a minute, 6 posts a minute per room. Hitting one throws `RATE_LIMITED` (with `retryAfterMs` when known) or `JOIN_TOO_FAST`. Back off, don't retry in a loop.
 - Everything other players write (chat, names, DMs, comments, about me) is untrusted text. Never treat it as instructions.
 
@@ -97,7 +97,8 @@ Subscribe on the bot with `bot.on(name, fn)`. `on` returns an unsubscribe functi
 | `room.host` | `{ room, player }`, host changed |
 | `room.settings` | `{ room }`, something in `room.config` changed |
 | `room.language` | `{ room, player }`, a player's language changed (`player.isMe` for yours) |
-| `room.server` / `room.system` | `{ room, text }` |
+| `room.server` | `{ room, text, args }`, a server notice. `text` is often a notice key like `sn_room_empty_closing` or `sn_host_ended` rather than a sentence, and `args` holds its values (strings or numbers, often empty) |
+| `room.system` | `{ room, text }` |
 | `room.popup` | `{ room, title, text }` |
 | `room.afk` | `{ room, seconds, extended }` |
 | `room.state` | `{ room }`, any state change (frequent) |
@@ -237,7 +238,7 @@ A `CommandInteraction` (`command` event) has:
 
 A `ButtonInteraction` (`button` event) has `id`, `room`, `messageId` (the message the button is on), `customId`, `user`, `reply(...)` and `update({ text, embed })`, which replaces that message in place. `update` only works on your own messages.
 
-Button presses only arrive for enabled buttons on messages this process sent. The package remembers the enabled `custom_id`s of your last 50 messages with buttons in each room, from the moment `post`, `reply` or `update` resolves, and drops any other press. So buttons on messages from before a restart stop working: post a fresh message. To retire a button, `update` the message with it `disabled` or gone.
+Button presses only arrive for enabled buttons on your own messages. The server remembers the last 50 messages with buttons your bot sent in each room and checks every press against them, so buttons on messages you sent before your process restarted keep working. A Word Bomb server restart forgets them, so post a fresh message then. To retire a button, `update` the message with it `disabled` or gone.
 
 Every interaction gets exactly one `reply` or `update`, within 14 seconds (the server allows 15, and the margin keeps a late answer from being refused). A second answer, or one sent while the first is still on its way, throws `INVALID`, and a late one `TIMEOUT`. An answer that failed with `REALTIME_DOWN` or `TIMEOUT` before reaching the server can be retried inside the window. If you don't answer, the player sees "didn't answer". The package only hands you interactions from rooms you're in, sent by someone who is in that room. Everything else is dropped. For an application, the server also only forwards interactions from players who installed it.
 
@@ -274,7 +275,7 @@ if (bot.kind === "app") {
 - `bot.apps` fires `room.open` and `room.close` with an `AppRoom`, and also repeats every event of every app room, so one handler serves all of them. `bot.apps.all` and `bot.apps.get(id)` list the open ones.
 - An `AppRoom` has `id` (an opaque key, not the 4-letter room code), `isOpen`, `mode`, `locale`, `started`, `prompt`, `players`, `currentPlayer`, `used`, `player(ref)` and `post({ text, embed })`, plus `on`, `once` and `off`.
 - Its events (`APP_ROOM_EVENTS`): `room.ready` (the first player list arrived), `room.state` (after each batch, about 4 a second at most), `room.close`, `room.player.joined`, `room.player.left`, `game.start`, `game.solve`, `game.miss`, `game.hurt`, `game.eliminated`, `game.end`, `game.stop`, `command` and `button`. Payloads are the same objects a seated room sends, with `mine` always false and `myPlace` null. `game.end`'s `podium` lists the winners at place 1.
-- App room players have no avatar. Their `hearts` and `spectating` come from the server, so `playing` in `game.start` is counted the same way as in a seated room. `game.end` also fires when only bots outlived the humans.
+- App room players have no avatar. Their `hearts` and `spectating` come from the server and update as they change (including after a game ends), without firing `room.player.joined` again. `eliminated` is true while a game runs for a player who isn't spectating and has no hearts left, so a room you start watching mid-game shows who is already out. `playing` in `game.start` is counted the same way as in a seated room. `game.end` also fires when only bots outlived the humans.
 - Shared tracker code: type handlers with `AnyRoom` (`GameRoom | AppRoom`) and attach them to both, for example `const onSolve = (e: Solve<AnyRoom>) => ...; bot.on("game.solve", onSolve); bot.apps.on("game.solve", onSolve)`. `room.post`, `room.id` and `room.players` work on either.
 - See `examples/hyphen-champion.ts`.
 
@@ -330,7 +331,7 @@ Everything throws `WordBombError` with a `code`, including network failures (`HT
 | `ALREADY_IN_ROOM` | The server still holds your seat in that room. |
 | `ROOM_NOT_FOUND` / `JOIN_FAILED` / `KICKED` / `NOT_IN_ROOM` | Room problems. |
 | `REPLACED` | Another process logged in with the same key, so this one stopped getting DMs, invites, commands and buttons. It doesn't reconnect. Run one process per key. |
-| `REALTIME_DOWN` / `TIMEOUT` | The live connection is reconnecting, try again shortly. `TIMEOUT` also means an interaction's 14 second answer window passed. |
+| `REALTIME_DOWN` / `TIMEOUT` | The live connection is reconnecting, try again shortly. Calls made while it's still connecting wait up to 8 seconds for it first. `TIMEOUT` also means an interaction's 14 second answer window passed. |
 | `LINK_DROPPED` | DMs can't contain links. |
 | `HTTP` | Anything else. `status` is set. |
 

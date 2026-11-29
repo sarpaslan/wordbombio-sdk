@@ -1,5 +1,5 @@
 import type { CommandDef, Commands } from "./commands.js";
-import { wireMessage, type BotMessage, type BotReply, type WireMessage } from "./embeds.js";
+import { wireMessage, type BotMessage, type BotReply } from "./embeds.js";
 import { WordBombError } from "./errors.js";
 import { avatarUrl } from "./media.js";
 import type { Realtime } from "./realtime.js";
@@ -11,7 +11,6 @@ import { list, record, str } from "./util.js";
 const REPLY_WINDOW = 14000;
 const POST_LIMIT = 6;
 const POST_WINDOW = 60000;
-const SENT_RING = 50;
 
 export type OptionValue = string | number | Player;
 
@@ -56,7 +55,6 @@ export interface RoomChannel {
 
 interface Link {
   subscribe: boolean;
-  sent: Map<string, Set<string>>;
   receive(e: string, frame: Record<string, unknown>): void;
 }
 
@@ -104,25 +102,6 @@ function readOptions(raw: unknown, def: CommandDef | null, players: Player[]): R
   return out;
 }
 
-function enabledButtons(wire: WireMessage): Set<string> {
-  const ids = new Set<string>();
-  for (const row of wire.e?.components ?? []) {
-    for (const button of row.components) if (!button.disabled) ids.add(button.custom_id);
-  }
-  return ids;
-}
-
-function remember(sent: Map<string, Set<string>>, messageId: string, wire: WireMessage): void {
-  sent.delete(messageId);
-  const ids = enabledButtons(wire);
-  if (!ids.size) return;
-  sent.set(messageId, ids);
-  if (sent.size > SENT_RING) {
-    const oldest = sent.keys().next().value;
-    if (oldest !== undefined) sent.delete(oldest);
-  }
-}
-
 export class Interactions {
   private readonly links = new Map<string, Link>();
 
@@ -135,14 +114,13 @@ export class Interactions {
   attach<R extends InteractionRoom>(room: R, sink: InteractionSink<R>, subscribe: boolean): RoomChannel {
     let key = "";
     const posts: number[] = [];
-    const link: Link = { subscribe, sent: new Map(), receive: (e, frame) => this.deliver(room, sink, link.sent, e, frame) };
+    const link: Link = { subscribe, receive: (e, frame) => this.deliver(room, sink, e, frame) };
     const drop = () => {
       if (!key) return;
       if (this.links.get(key) === link) {
         this.links.delete(key);
         if (subscribe) this.realtime?.send("bot:unsub", { k: key });
       }
-      link.sent.clear();
       key = "";
     };
     return {
@@ -169,10 +147,7 @@ export class Interactions {
           throw new WordBombError("RATE_LIMITED", `at most ${POST_LIMIT} posts a minute per room, next one in ${Math.ceil(wait / 1000)}s`, undefined, wait);
         }
         posts.push(now);
-        const sentKey = key;
-        const messageId = await this.say({ k: sentKey, ...wire });
-        if (key === sentKey) remember(link.sent, messageId, wire);
-        return messageId;
+        return this.say({ k: key, ...wire });
       },
       close: drop,
     };
@@ -189,7 +164,7 @@ export class Interactions {
     this.links.get(str(frame.k))?.receive(e, frame);
   }
 
-  private deliver<R extends InteractionRoom>(room: R, sink: InteractionSink<R>, sent: Map<string, Set<string>>, e: string, frame: Record<string, unknown>): void {
+  private deliver<R extends InteractionRoom>(room: R, sink: InteractionSink<R>, e: string, frame: Record<string, unknown>): void {
     const id = str(frame.i);
     const key = str(frame.k);
     const userId = str(frame.u);
@@ -202,7 +177,7 @@ export class Interactions {
       const def = this.commands.get(name);
       if (!name || (!def && this.commands.all.length)) return;
       const options = readOptions(frame.o, def, players);
-      const answer = this.answerer(key, id, sent);
+      const answer = this.answerer(key, id);
       sink.command({
         id,
         room,
@@ -228,8 +203,8 @@ export class Interactions {
     if (e === "bot:btn") {
       const messageId = str(frame.m);
       const customId = str(frame.c);
-      if (!messageId || !customId || !sent.get(messageId)?.has(customId)) return;
-      const answer = this.answerer(key, id, sent);
+      if (!messageId || !customId) return;
+      const answer = this.answerer(key, id);
       sink.button({
         id,
         room,
@@ -242,7 +217,7 @@ export class Interactions {
     }
   }
 
-  private answerer(key: string, id: string, sent: Map<string, Set<string>>): (message: BotMessage, extra: { eph?: true; up?: string }) => Promise<string> {
+  private answerer(key: string, id: string): (message: BotMessage, extra: { eph?: true; up?: string }) => Promise<string> {
     const deadline = Date.now() + REPLY_WINDOW;
     let answered = false;
     let sending = false;
@@ -254,8 +229,6 @@ export class Interactions {
       try {
         const messageId = await this.say({ k: key, i: id, ...wire, ...extra });
         answered = true;
-        if (extra.up) sent.delete(extra.up);
-        remember(sent, messageId, wire);
         return messageId;
       } finally {
         sending = false;

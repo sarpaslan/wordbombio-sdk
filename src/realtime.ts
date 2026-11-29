@@ -89,7 +89,8 @@ export class Realtime extends Emitter<RealtimeEvents> {
     return true;
   }
 
-  request<T>(e: string, d: unknown): Promise<T> {
+  async request<T>(e: string, d: unknown): Promise<T> {
+    await this.opened();
     return new Promise<T>((resolve, reject) => {
       const ws = this.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -112,6 +113,21 @@ export class Realtime extends Emitter<RealtimeEvents> {
         },
       });
       ws.send(JSON.stringify({ e, d, i }));
+    });
+  }
+
+  private opened(): Promise<void> {
+    if (this.closed || this.isOpen) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        offUp();
+        offClosed();
+        resolve();
+      };
+      const timer = setTimeout(done, REQUEST_TIMEOUT);
+      const offUp = this.once("up", done);
+      const offClosed = this.once("closed", done);
     });
   }
 
