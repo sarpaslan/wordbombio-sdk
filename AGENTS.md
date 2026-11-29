@@ -186,7 +186,7 @@ await bot.rooms.leave("ABCD");
 await bot.rooms.leaveAll();
 ```
 
-A bot can be in up to 10 rooms at once. Joining never leaves your other rooms. Joining a room you're already in returns the room you have, since one bot can only sit in a room once. Going over the cap throws `BOT_ROOM_LIMIT`. The usual flow: players add the bot as a friend, the bot accepts (`friend.request`), and any of them who hosts invites it (`invite.received`, then `invite.join()`).
+Room codes are 4 letters, and `join` takes them in any case. Anything else throws `INVALID` before a request goes out, so check user input with `/^[a-z]{4}$/i` before treating it as a code. A bot can be in up to 10 rooms at once. Joining never leaves your other rooms. Joining a room you're already in returns the room you have, since one bot can only sit in a room once. Going over the cap throws `BOT_ROOM_LIMIT`. The usual flow: players add the bot as a friend, the bot accepts (`friend.request`), and any of them who hosts invites it (`invite.received`, then `invite.join()`).
 
 `GameRoom`:
 - State: `id`, `title`, `mode`, `locale` (the room's main language), `multiLanguage`, `myLocale` (the language you play in), `locked`, `started`, `prompt`, `players`, `me`, `host`, `isHost`, `currentPlayer`, `used`, `isOpen`.
@@ -317,7 +317,7 @@ Everything throws `WordBombError` with a `code`, including network failures (`HT
 
 | Code | Meaning |
 |---|---|
-| `INVALID` | Bad argument, bad key format, a command or embed limit break, or a second answer to one interaction. |
+| `INVALID` | Bad argument, bad key format, a room id that isn't a 4-letter code, a command or embed limit break, or a second answer to one interaction. |
 | `AUTH_FAILED` | The key is wrong or was reset. Get a new key. |
 | `BANNED` | Banned from the site or from the room. |
 | `FORBIDDEN` | Not allowed for bots, or a privacy setting blocks it. |

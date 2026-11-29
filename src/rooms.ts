@@ -37,12 +37,15 @@ export interface RoomsContext extends Omit<GameRoomContext, "restarting"> {
   failed(e: unknown): void;
 }
 
+const ROOM_CODE = /^[A-Z]{4}$/;
+
 function normalizeId(roomId: string): string {
   const id = roomId.trim();
   return id.length === 4 ? id.toUpperCase() : id;
 }
 
 const appNoRooms = () => new WordBombError("APP_NO_ROOMS", "applications never join rooms, they get them from bot.apps");
+const notRoomCode = (roomId: unknown) => new WordBombError("INVALID", `${JSON.stringify(String(roomId).slice(0, 32))} is not a room code, codes are 4 letters like ABCD`);
 
 const unpackr = new Unpackr({ useRecords: true, structuredClone: false });
 
@@ -124,8 +127,9 @@ export class Rooms {
   }
 
   join(roomId: string, opts: JoinOptions = {}): Promise<GameRoom> {
-    const id = normalizeId(roomId);
     if (this.ctx.isApp()) return Promise.reject(appNoRooms());
+    const id = typeof roomId === "string" ? normalizeId(roomId) : "";
+    if (!ROOM_CODE.test(id)) return Promise.reject(notRoomCode(roomId));
     return this.serial(async () => this.open.get(id) ?? this.adopt(await this.connectById(id, opts), opts));
   }
 
