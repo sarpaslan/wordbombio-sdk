@@ -9,7 +9,7 @@ export type { BotActionRow, BotButton, BotEmbed, BotEmbedField, BotMessage, BotR
 export type { BotKind } from "./session.js";
 export { Lobby, Rooms, type CreateRoomOptions, type JoinOptions } from "./rooms.js";
 export { Autoplayer, type AutoplayOptions } from "./autoplay.js";
-export { WordList, type CandidateOptions } from "./words.js";
+export { WordList, Words, type CandidateOptions, type PromptMatch } from "./words.js";
 export { Comments, Dms, Friends, OwnProfile, Users } from "./social.js";
 export type { Comment, CommentThread, DirectMessage, FriendRequest, Invite, InviteResult, UserLike } from "./social.js";
 export { ImageSlot, avatarUrl, type ImageInput } from "./media.js";

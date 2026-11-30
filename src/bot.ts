@@ -16,6 +16,7 @@ import { Comments, Dms, Friends, friendRoom, OwnProfile, Users, type DirectMessa
 import { resolveTarget, type Target, type TargetName } from "./targets.js";
 import type { FriendRoom, Notification, UserRef } from "./types.js";
 import { list, num, record, str } from "./util.js";
+import { Words } from "./words.js";
 
 const NOTIFY_MAX = 200;
 
@@ -68,6 +69,7 @@ export class WordBomb extends Emitter<BotEvents> {
   readonly apps: Apps;
   readonly commands: Commands;
   readonly cosmetics: Cosmetics;
+  readonly words: Words;
   readonly avatar: ImageSlot;
   readonly banner: ImageSlot;
   readonly background: ImageSlot;
@@ -116,6 +118,7 @@ export class WordBomb extends Emitter<BotEvents> {
     this.lobby = new Lobby(this.client, locale);
     this.rooms = new Rooms(this.client, {
       locale,
+      realtime: this.realtime,
       keepAlive: opts.keepRoomsAlive !== false,
       rejoin: opts.rejoinRooms !== false,
       myName: () => this.session.me.name,
@@ -125,6 +128,7 @@ export class WordBomb extends Emitter<BotEvents> {
       failed: (e) => this.fail(e),
     });
     this.cosmetics = new Cosmetics(this.session, this.rooms, this.lobby);
+    this.words = new Words(this.realtime, locale);
     this.avatar = new ImageSlot(this.http, "avatar");
     this.banner = new ImageSlot(this.http, "banner");
     this.background = new ImageSlot(this.http, "background");

@@ -16,8 +16,8 @@ usage: npx @wordbombio/sdk <command>
 environment (read from .env in the current folder too):
   WORDBOMB_BOT_KEY      your bot key from https://wordbomb.io/bots
   WORDBOMB_TARGET       prod (default) or local
-  WORDBOMB_LOCALE       default language when a word list has none, default en-US
-  WORDBOMB_WORDS        mcp: word lists that turn on autoplay, en-US=./en.txt,tr-TR=./tr.txt
+  WORDBOMB_LOCALE       your language when no word list names one, default en-US
+  WORDBOMB_WORDS        mcp: optional word lists autoplay tries before asking the server, en-US=./en.txt,tr-TR=./tr.txt
   WORDBOMB_MCP_CHANNEL  mcp: 1 pushes events as Claude Code channel messages
 `;
 

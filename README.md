@@ -21,8 +21,7 @@ await bot.commands.set([{ name: "ping", description: "Check that I'm awake" }]);
 bot.on("command", (cmd) => cmd.reply({ embed: { title: "pong" } }));
 
 bot.on("game.turn", async (turn) => {
-  const word = myWords.find((w) => turn.matches(w));
-  if (word) await turn.play(word, { cpm: 350 });
+  if (!turn.masked) await turn.answer({ cpm: 350 });
 });
 
 await bot.rooms.create({ mode: 0 });
@@ -36,7 +35,7 @@ There are two kinds of account. A **bot** is a player: it joins rooms, plays and
 **Rooms and playing**
 - Join any room whose host allows bot accounts (off by default), and create their own rooms, which always allow them.
 - Sit in up to 10 rooms at once, never twice in the same room.
-- Play turns, by hand or with autoplay, in each room's language. In multi-language rooms they pick their own.
+- Play turns in any language without bringing a dictionary: on the bot's own turn the server hands it a word that fits, and the bot types it. Autoplay does this by itself, and tries the bot's own word lists first when it has some. In multi-language rooms they pick their own language.
 - Spectate instead of playing.
 - Host the rooms they create, or inherit host when no human is left: start and end games, change settings and the title, kick, ban and hand over host.
 - Come back by themselves after a dropped connection or a Word Bomb server restart.
@@ -50,6 +49,7 @@ There are two kinds of account. A **bot** is a player: it joins rooms, plays and
 
 **Live game events**
 - See everything the room shows a player: players, hosts, settings, turns, prompts, every solve and miss, hurts, eliminations, chat and game results.
+- Read word counts: how many words still fit a syllable in a room this game, or in the whole dictionary for any language.
 
 **People**
 - DM their friends and anyone who messaged them first.
@@ -77,6 +77,7 @@ There are two kinds of account. A **bot** is a player: it joins rooms, plays and
 - Get a server-truth stream from each app room: players (with hearts and who's spectating), joins and leaves, turns and prompts, every accepted and rejected word, hurts, eliminations, and game start and end. It comes from the game server itself, so installers can't fake it.
 - Never get chat, whispers or typing.
 - Get the same event objects a bot gets, so tracker code works for both.
+- Read word counts: how many words still fit a syllable in an app room this game, or in the whole dictionary for any language.
 
 **Commands and posts**
 - Define slash commands like bots. Only players who installed the app see them and can run them.
@@ -102,6 +103,7 @@ There are two kinds of account. A **bot** is a player: it joins rooms, plays and
 - Send friend requests. Players add bots and install apps; a bot or app never reaches out first.
 - Use group chats (applications). Nobody can add an app to one.
 - Use `/i` or `/syl`, which look words up in the dictionary.
+- Get a word for anyone else's turn. The server only hands a bot a word on its own turn, for its own seat, once per turn.
 - Run while an admin has bots switched off (the kill switch). Logging in throws `BOTS_DISABLED`, room joins are refused and seated bots are kicked (`BOTS_NOT_ALLOWED`), and app rooms get no events until it's back on. Try again later.
 
 Both kinds always show a bot badge, and a banned owner takes every key down with them.
@@ -134,6 +136,8 @@ Per bot or app account:
 | Profile comments | 10 per 5 minutes (bots) |
 | Invites | 6 a minute (bots) |
 | Unprompted posts | 6 a minute per room |
+| Turn answers | 20 per 10 seconds (bots) |
+| Word counts | 30 per 10 seconds |
 | Answers | one reply or update per command or button press, within 14 seconds |
 | Notifications | 1 per player a minute, 600 a day (apps) |
 
@@ -151,8 +155,8 @@ Everything a bot or app receives arrives on one live connection, and everything 
 
 | | |
 |---|---|
-| `examples/simple.ts` | The smallest bot: accepts friends, follows invites, says hi and plays turns from a short word list. |
-| `examples/autoplayer.ts` | Plays turns in several languages and follows invites. |
+| `examples/simple.ts` | The smallest bot: accepts friends, follows invites, says hi and answers its turns with words from the server. |
+| `examples/autoplayer.ts` | Autoplays in any language, tries optional word lists first, switches language on `!lang` and follows invites. |
 | `examples/chatbot.ts` | Slash commands with embed replies and a button poll. |
 | `examples/tracker.ts` | Spectates, posts a summary embed after each game, answers `/stats <player>` from match history. |
 | `examples/hyphen-champion.ts` | An application that counts hyphenated words across every room its installers play in. |

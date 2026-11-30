@@ -1,9 +1,19 @@
 import { readFile } from "node:fs/promises";
+import { upperFor } from "./feed.js";
+import { requireRealtime, type Realtime } from "./realtime.js";
+
+export type PromptMatch = "contains" | "startsWith" | "endsWith";
 
 export interface CandidateOptions {
-  match?: "contains" | "startsWith";
+  match?: PromptMatch;
   used?: ReadonlySet<string>;
   minLength?: number;
+}
+
+export function fits(word: string, prompt: string, match: PromptMatch = "contains"): boolean {
+  if (match === "startsWith") return word.startsWith(prompt);
+  if (match === "endsWith") return word.endsWith(prompt);
+  return word.includes(prompt);
 }
 
 export class WordList {
@@ -63,8 +73,19 @@ export class WordList {
     const out: string[] = [];
     for (const w of this.words) {
       if (w.length < min || opts.used?.has(w)) continue;
-      if (opts.match === "startsWith" ? w.startsWith(p) : w.includes(p)) out.push(w);
+      if (fits(w, p, opts.match)) out.push(w);
     }
     return out;
+  }
+}
+
+export class Words {
+  constructor(
+    private readonly realtime: Realtime | null,
+    private readonly language: string,
+  ) {}
+
+  async count(syllable: string, language = this.language): Promise<number> {
+    return requireRealtime(this.realtime).count({ p: upperFor(syllable, language), l: language });
   }
 }

@@ -18,7 +18,7 @@ import {
   type Solve,
 } from "./feed.js";
 import type { ButtonInteraction, CommandInteraction, InteractionSink, Interactions, RoomChannel } from "./interactions.js";
-import type { Realtime } from "./realtime.js";
+import { requireRealtime, type Realtime } from "./realtime.js";
 import type { GameRoom } from "./room.js";
 import type { Player } from "./types.js";
 import { list, num, record, str } from "./util.js";
@@ -81,6 +81,7 @@ interface AppRoomControls {
 }
 
 interface AppRoomContext {
+  realtime: Realtime | null;
   channel(room: AppRoom, sink: InteractionSink<AppRoom>): RoomChannel;
   bind(room: AppRoom, controls: AppRoomControls): void;
 }
@@ -105,6 +106,7 @@ export class AppRoom extends Emitter<AppRoomEvents> {
   private readonly channel: RoomChannel;
   private readonly feedHost: FeedHost;
   private readonly sink: FeedSink;
+  private readonly realtime: Realtime | null;
   private modeId = 0;
   private lang = "en-US";
   private running = false;
@@ -118,6 +120,7 @@ export class AppRoom extends Emitter<AppRoomEvents> {
     ctx: AppRoomContext,
   ) {
     super();
+    this.realtime = ctx.realtime;
     this.feedHost = {
       used: this.used,
       me: () => "",
@@ -188,8 +191,17 @@ export class AppRoom extends Emitter<AppRoomEvents> {
   }
 
   async post(message: BotMessage): Promise<string> {
-    if (!this.open) throw new WordBombError("NOT_IN_ROOM", `app room ${this.id} is closed`);
+    this.assertOpen();
     return this.channel.post(message);
+  }
+
+  async wordsLeft(syllable: string): Promise<number> {
+    this.assertOpen();
+    return requireRealtime(this.realtime).count({ p: upperFor(syllable, this.lang), k: this.id });
+  }
+
+  private assertOpen(): void {
+    if (!this.open) throw new WordBombError("NOT_IN_ROOM", `app room ${this.id} is closed`);
   }
 
   private toPlayer(seat: Seat): Player {
@@ -348,7 +360,7 @@ export class Apps extends Emitter<AppEvents> {
 
   constructor(
     private readonly interactions: Interactions,
-    realtime: Realtime | null,
+    private readonly realtime: Realtime | null,
   ) {
     super();
     realtime?.on("event", ({ e, d }) => {
@@ -421,6 +433,7 @@ export class Apps extends Emitter<AppEvents> {
     if (existing) return existing.controls;
     const holder: { controls?: AppRoomControls } = {};
     const room = new AppRoom(key, {
+      realtime: this.realtime,
       channel: (r, sink) => this.interactions.attach(r, sink, false),
       bind: (_, controls) => {
         holder.controls = controls;

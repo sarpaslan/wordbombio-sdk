@@ -20,8 +20,10 @@ import {
   type Solve,
 } from "./feed.js";
 import type { ButtonInteraction, CommandInteraction, InteractionSink, RoomChannel } from "./interactions.js";
+import { requireRealtime, type Realtime, type WordEdge, type WordRules } from "./realtime.js";
 import type { Player, RoomConfig } from "./types.js";
 import { num, sleep, str } from "./util.js";
+import { fits, type PromptMatch } from "./words.js";
 
 export interface SchemaMap<T> {
   get(key: string): T | undefined;
@@ -59,12 +61,20 @@ export interface RawState {
   guests?: boolean;
   ba?: boolean;
   sc?: number;
+  cat?: string;
   teamMode?: boolean;
   bk?: string;
 }
 
+const ORIGINAL_MODE = 0;
 const CHAIN_MODE = 1;
 const STARTS_WITH_CHAIN_STYLES = new Set([2, 3]);
+const EDGE_SCENARIOS: Record<number, PromptMatch> = { 27: "startsWith", 46: "startsWith", 47: "endsWith", 49: "endsWith" };
+const MIN_LENGTH_SCENARIOS: Record<number, number> = { 4: 8 };
+const WIRE_EDGES: Partial<Record<PromptMatch, WordEdge>> = { startsWith: "starts", endsWith: "ends" };
+const ANSWER_RETRY_GAP = 250;
+const ANSWER_RETRY_FOR = 2500;
+const SEEN_MAX = 500;
 const SUBMIT_TIMEOUT = 2500;
 const SETTINGS_GAP = 300;
 const LANGUAGE_TIMEOUT = 3000;
@@ -82,7 +92,8 @@ export interface Turn {
   locale: string;
   masked: boolean;
   mode: number;
-  match: "contains" | "startsWith";
+  match: PromptMatch;
+  minLength: number;
   deadline: number;
   used: ReadonlySet<string>;
   timeLeftMs(): number;
@@ -90,6 +101,7 @@ export interface Turn {
   matches(word: string): boolean;
   submit(word: string): Promise<SubmitOutcome>;
   play(word: string, opts?: PlayOptions): Promise<SubmitOutcome>;
+  answer(opts?: PlayOptions): Promise<SubmitOutcome>;
 }
 
 export interface ChatMessage {
@@ -211,6 +223,7 @@ interface Pending {
 export interface GameRoomContext {
   myName(): string;
   keepAlive: boolean;
+  realtime: Realtime | null;
   channel(room: GameRoom, sink: InteractionSink<GameRoom>): RoomChannel;
   restarting(info: RestartInfo): void;
 }
@@ -475,7 +488,16 @@ export class GameRoom extends Emitter<RoomEvents> {
     return this.playFor(this.turnSerial, word, opts);
   }
 
-  autoplay(opts: AutoplayOptions): Autoplayer {
+  answer(opts: PlayOptions = {}): Promise<SubmitOutcome> {
+    return this.answerFor(this.turnSerial, opts);
+  }
+
+  async wordsLeft(syllable: string): Promise<number> {
+    this.assertOpen();
+    return requireRealtime(this.ctx.realtime).count({ p: this.upper(syllable), k: this.botKey, ...this.rules() });
+  }
+
+  autoplay(opts: AutoplayOptions = {}): Autoplayer {
     return new Autoplayer(this, opts);
   }
 
@@ -511,6 +533,42 @@ export class GameRoom extends Emitter<RoomEvents> {
   private async playFor(serial: number, word: string, opts: PlayOptions): Promise<SubmitOutcome> {
     if (!(await this.typeFor(serial, word, opts))) return { ok: false, word, reason: this.open ? "turnOver" : "left" };
     return this.submitFor(serial, word);
+  }
+
+  private async answerFor(serial: number, opts: PlayOptions): Promise<SubmitOutcome> {
+    const over = (): SubmitOutcome => ({ ok: false, word: "", reason: this.open ? "turnOver" : "left" });
+    if (!this.open || serial !== this.turnSerial || !this.turnKey) return over();
+    if (this.prompt.startsWith("#")) throw new WordBombError("INVALID", "masked prompts can't be answered");
+    const realtime = requireRealtime(this.ctx.realtime);
+    const request = { k: this.botKey, ...this.rules(), x: this.used.size ? [...this.used].slice(-SEEN_MAX) : undefined };
+    const giveUpAt = Date.now() + ANSWER_RETRY_FOR;
+    let word = "";
+    while (!word) {
+      try {
+        word = await realtime.answer(request);
+      } catch (e) {
+        if (!(e instanceof WordBombError) || e.code !== "NOT_YOUR_TURN" || Date.now() + ANSWER_RETRY_GAP > giveUpAt) throw e;
+        await sleep(ANSWER_RETRY_GAP);
+        if (!this.open || serial !== this.turnSerial) return over();
+      }
+    }
+    return this.playFor(serial, word, opts);
+  }
+
+  private get promptMatch(): PromptMatch {
+    const s = this.state;
+    const mode = num(s?.mode);
+    if (mode === CHAIN_MODE) return STARTS_WITH_CHAIN_STYLES.has(num(s?.cs)) ? "startsWith" : "contains";
+    return (mode === ORIGINAL_MODE && EDGE_SCENARIOS[num(s?.sc)]) || "contains";
+  }
+
+  private get minLength(): number {
+    const s = this.state;
+    return (num(s?.mode) === ORIGINAL_MODE && MIN_LENGTH_SCENARIOS[num(s?.sc)]) || 0;
+  }
+
+  private rules(): WordRules {
+    return { l: this.myLocale, e: WIRE_EDGES[this.promptMatch], c: str(this.state?.cat) || undefined, n: this.minLength || undefined };
   }
 
   private get state(): RawState | undefined {
@@ -694,7 +752,8 @@ export class GameRoom extends Emitter<RoomEvents> {
     const serial = ++this.turnSerial;
     const prompt = str(s.letter);
     const mode = num(s.mode);
-    const match = mode === CHAIN_MODE && STARTS_WITH_CHAIN_STYLES.has(num(s.cs)) ? "startsWith" : "contains";
+    const match = this.promptMatch;
+    const minLength = this.minLength;
     const deadline = Date.now() + Math.max(0, num(s.time)) * 1000;
     const upperPrompt = this.upper(prompt);
     const turn: Turn = {
@@ -704,16 +763,18 @@ export class GameRoom extends Emitter<RoomEvents> {
       masked: prompt.startsWith("#"),
       mode,
       match,
+      minLength,
       deadline,
       used: this.used,
       timeLeftMs: () => Math.max(0, deadline - Date.now()),
       active: () => this.open && serial === this.turnSerial,
       matches: (word) => {
         const w = this.upper(word);
-        return !this.used.has(w) && (match === "startsWith" ? w.startsWith(upperPrompt) : w.includes(upperPrompt));
+        return !this.used.has(w) && w.length >= minLength && fits(w, upperPrompt, match);
       },
       submit: (word) => this.submitFor(serial, word),
       play: (word, opts) => this.playFor(serial, word, opts ?? {}),
+      answer: (opts) => this.answerFor(serial, opts ?? {}),
     };
     this.emit("game.turn", turn);
   }

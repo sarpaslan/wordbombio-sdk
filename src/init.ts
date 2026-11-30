@@ -9,10 +9,11 @@ const key = process.env.WORDBOMB_BOT_KEY;
 const target = process.env.WORDBOMB_TARGET === "local" ? "local" : "prod";
 if (!key) throw new Error("put WORDBOMB_BOT_KEY in .env (create a key at https://wordbomb.io/bots)");
 
+const locale = process.env.WORDBOMB_LOCALE || "en-US";
 const spec = process.env.WORDBOMB_WORDS;
-const words = spec ? await WordList.fromSpec(spec) : [new WordList(["HELLO", "WORLD", "BOMB", "WORD"])];
+const words = spec ? await WordList.fromSpec(spec, locale) : undefined;
 
-const bot = await WordBomb.connect({ key, target, locale: words[0]?.locale });
+const bot = await WordBomb.connect({ key, target, locale: words?.[0]?.locale ?? locale });
 console.log(\`logged in as \${bot.me.name}\`);
 
 bot.on("dm.message", async (message) => {
@@ -33,7 +34,7 @@ bot.on("command", (cmd) => {
 
 bot.on("room.joined", ({ room }) => {
   console.log(\`joined room \${room.id}\`);
-  room.autoplay({ words, cpm: 300, learn: true });
+  room.autoplay({ words, cpm: 300 });
 });
 
 bot.on("error", (e) => console.error(e.message));
@@ -44,7 +45,7 @@ await bot.rooms.create({ mode: 0, private: false });
 const ENV_EXAMPLE = `WORDBOMB_BOT_KEY=
 WORDBOMB_TARGET=prod
 WORDBOMB_LOCALE=en-US
-# one word list per language you play, one word per line: en-US=./en.txt,tr-TR=./tr.txt
+# optional: word lists autoplay tries before asking the server, one per language, one word per line: en-US=./en.txt,tr-TR=./tr.txt
 WORDBOMB_WORDS=
 `;
 

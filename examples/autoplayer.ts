@@ -3,26 +3,22 @@ import { WordBomb, WordList, type GameRoom } from "../src/index.js";
 const key = process.env.WORDBOMB_BOT_KEY;
 const target = process.env.WORDBOMB_TARGET === "local" ? "local" : "prod";
 const spec = process.env.WORDBOMB_WORDS;
-if (!key || !spec) {
-  console.error("set WORDBOMB_BOT_KEY and WORDBOMB_WORDS (one list per language: en-US=./en.txt,tr-TR=./tr.txt), then: npm run example [room id]");
+const locale = process.env.WORDBOMB_LOCALE || undefined;
+if (!key) {
+  console.error("set WORDBOMB_BOT_KEY (and optionally WORDBOMB_WORDS, word lists to try first: en-US=./en.txt,tr-TR=./tr.txt), then: npm run example [room id]");
   process.exit(1);
 }
 
-const lists = await WordList.fromSpec(spec);
+const lists = spec ? await WordList.fromSpec(spec, locale) : [];
 const speaks = lists.map((list) => list.locale);
-const bot = await WordBomb.connect({ key, target, locale: speaks[0] });
-console.log(`logged in as ${bot.me.name}, plays ${lists.map((l) => `${l.locale} (${l.size} words)`).join(", ")}`);
+const bot = await WordBomb.connect({ key, target, locale: speaks[0] ?? locale });
+const source = lists.length ? `tries ${lists.map((l) => `${l.locale} (${l.size} words)`).join(", ")} first, then asks the server` : "plays every language with words from the server";
+console.log(`logged in as ${bot.me.name}, ${source}`);
 
 function describe(room: GameRoom): string {
   const c = room.config;
   const language = c.multiLanguage ? `multi-language, I play ${room.myLocale}` : c.language;
   return `${room.id}: mode ${c.mode}, ${language}, ${c.hearts} hearts, ${room.players.length} players`;
-}
-
-function checkLanguage(room: GameRoom): void {
-  const c = room.config;
-  if (c.multiLanguage || speaks.includes(c.language)) return;
-  room.say(`I only play ${speaks.join(", ")}. Switch the room language or turn on multi-language and I'll join in.`);
 }
 
 bot.on("friend.request", (request) => {
@@ -40,15 +36,9 @@ bot.on("room.joined", ({ room }) => {
   room.autoplay({ words: lists, cpm: 350, learn: true });
 });
 
-bot.on("room.ready", ({ room }) => {
-  console.log(`joined ${describe(room)} (in ${bot.rooms.all.length} rooms now)`);
-  checkLanguage(room);
-});
+bot.on("room.ready", ({ room }) => console.log(`joined ${describe(room)} (in ${bot.rooms.all.length} rooms now)`));
 
-bot.on("room.settings", ({ room }) => {
-  console.log(`settings changed in ${describe(room)}`);
-  checkLanguage(room);
-});
+bot.on("room.settings", ({ room }) => console.log(`settings changed in ${describe(room)}`));
 
 bot.on("room.language", ({ room, player }) => {
   if (player.isMe) console.log(`${room.id}: I play ${player.language} now`);
@@ -57,13 +47,12 @@ bot.on("room.language", ({ room, player }) => {
 bot.on("chat.message", (m) => {
   const text = m.text.trim();
   if (text === "!lang") {
-    m.reply(`I play ${m.room.myLocale} here and know ${speaks.join(", ")}`);
+    m.reply(`I play ${m.room.myLocale} here${speaks.length ? `, my word lists are ${speaks.join(", ")}` : ""}`);
     return;
   }
   if (!text.startsWith("!lang ")) return;
   const want = text.slice(6).trim();
   if (!m.room.multiLanguage) m.reply("this room isn't multi-language, the host picks the language");
-  else if (!speaks.includes(want)) m.reply(`I don't have words for ${want}`);
   else if (m.room.started) m.reply("I can switch after this game");
   else void m.room.setLanguage(want).then((ok) => m.reply(ok ? `switched to ${want}` : `couldn't switch to ${want}`));
 });

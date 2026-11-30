@@ -1,12 +1,55 @@
 import { Emitter } from "./emitter.js";
-import { REALTIME_CLOSE, WordBombError } from "./errors.js";
+import { REALTIME_CLOSE, WordBombError, type ErrorCode } from "./errors.js";
 import type { Session } from "./session.js";
-import { num, record } from "./util.js";
+import { num, record, str } from "./util.js";
 
 const MIN_BACKOFF = 5000;
 const MAX_BACKOFF = 120000;
 const FAST_RETRY = 1000;
 const REQUEST_TIMEOUT = 8000;
+const SYLLABLE_MAX = 30;
+
+const WORD_REFUSALS: Record<string, [ErrorCode, string]> = {
+  room: ["NOT_IN_ROOM", "the server isn't following this room for you yet"],
+  turn: ["NOT_YOUR_TURN", "the server hasn't seen your turn yet"],
+  used: ["INVALID", "this turn already got its answer, each turn gets one"],
+  masked: ["INVALID", "masked prompts can't be answered"],
+  none: ["NOT_FOUND", "no word fits this prompt"],
+  down: ["WORDS_DOWN", "the server can't look words up right now, try again shortly"],
+  limited: ["RATE_LIMITED", "too many answers or counts, slow down"],
+  invalid: ["INVALID", "the server refused this syllable or language"],
+};
+
+export type WordEdge = "starts" | "ends";
+
+export interface WordRules {
+  l?: string;
+  e?: WordEdge;
+  c?: string;
+  n?: number;
+}
+
+export interface AnswerRequest extends WordRules {
+  k: string;
+  x?: string[];
+}
+
+export interface CountRequest extends WordRules {
+  p: string;
+  k?: string;
+}
+
+export function requireRealtime(realtime: Realtime | null): Realtime {
+  if (!realtime) throw new WordBombError("REALTIME_DOWN", "answers and word counts need the realtime connection (connect with realtime: true)");
+  return realtime;
+}
+
+function wordRefusal(e: string, reply: Record<string, unknown>): WordBombError {
+  const reason = str(reply.reason) || str(reply.error);
+  const known = WORD_REFUSALS[reason];
+  if (known) return new WordBombError(known[0], `${e}: ${known[1]}`);
+  return new WordBombError("FORBIDDEN", `the server refused ${e}${reason ? `: ${reason}` : ""}`);
+}
 
 export interface RealtimeEvents {
   event: { e: string; d: unknown };
@@ -114,6 +157,21 @@ export class Realtime extends Emitter<RealtimeEvents> {
       });
       ws.send(JSON.stringify({ e, d, i }));
     });
+  }
+
+  async answer(d: AnswerRequest): Promise<string> {
+    const r = record(await this.request("bot:answer", d));
+    const w = str(r.w);
+    if (w) return w;
+    throw wordRefusal("bot:answer", r);
+  }
+
+  async count(d: CountRequest): Promise<number> {
+    const p = d.p.trim();
+    if (!p || p.length > SYLLABLE_MAX) throw new WordBombError("INVALID", `a syllable is 1 to ${SYLLABLE_MAX} characters`);
+    const r = record(await this.request("bot:count", { ...d, p }));
+    if (typeof r.n === "number" && Number.isFinite(r.n)) return r.n;
+    throw wordRefusal("bot:count", r);
   }
 
   private opened(): Promise<void> {

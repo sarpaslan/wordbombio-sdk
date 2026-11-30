@@ -19,7 +19,9 @@ export type ErrorCode =
   | "APP_NO_ROOMS"
   | "BOTS_DISABLED"
   | "KICKED"
-  | "LINK_DROPPED";
+  | "LINK_DROPPED"
+  | "NOT_YOUR_TURN"
+  | "WORDS_DOWN";
 
 export class WordBombError extends Error {
   override readonly name = "WordBombError";

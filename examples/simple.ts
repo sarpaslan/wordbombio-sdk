@@ -7,8 +7,6 @@ if (!key) {
   process.exit(1);
 }
 
-const words = ["BOMB", "WORD", "HELLO", "WORLD", "GAME", "PLAY", "LETTER", "SIMPLE", "FRIEND", "QUICK"];
-
 const bot = await WordBomb.connect({ key, target });
 console.log(`logged in as ${bot.me.name}`);
 
@@ -23,9 +21,7 @@ bot.on("room.player.joined", ({ room, player }) => {
 });
 
 bot.on("game.turn", async (turn) => {
-  if (turn.masked) return;
-  const word = words.find((w) => turn.matches(w));
-  if (word) await turn.play(word, { cpm: 300 });
+  if (!turn.masked) await turn.answer({ cpm: 300 });
 });
 
 bot.on("error", (e) => console.error(e.message));
