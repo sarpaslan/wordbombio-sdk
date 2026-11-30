@@ -1,7 +1,7 @@
 import { WordBombError } from "./errors.js";
 import type { MissReason } from "./feed.js";
 import type { GameRoom, Turn } from "./room.js";
-import { sleep } from "./util.js";
+import { charDelay, sleep } from "./util.js";
 import { WordList } from "./words.js";
 
 export interface AutoplayOptions {
@@ -23,19 +23,25 @@ const localeKey = (locale: string) => locale.toLowerCase();
 
 const isList = (value: unknown): value is WordList => value instanceof WordList;
 
-function pick(words: string[]): string | undefined {
+const weight = (word: string) => 1 / Math.pow(word.length, 1.6);
+
+function take(words: string[], maxLength: number): string | undefined {
   let total = 0;
-  const weights = words.map((w) => {
-    const weight = 1 / Math.pow(w.length, 1.6);
-    total += weight;
-    return weight;
-  });
+  for (const w of words) if (w.length <= maxLength) total += weight(w);
   let r = Math.random() * total;
+  let at = -1;
   for (let i = 0; i < words.length; i++) {
-    r -= weights[i] ?? 0;
-    if (r <= 0) return words[i];
+    const w = words[i]!;
+    if (w.length > maxLength) continue;
+    at = i;
+    r -= weight(w);
+    if (r <= 0) break;
   }
-  return words[words.length - 1];
+  if (at < 0) return undefined;
+  const word = words[at]!;
+  words[at] = words[words.length - 1]!;
+  words.pop();
+  return word;
 }
 
 function toLists(words: AutoplayOptions["words"], locale: string): WordList[] {
@@ -51,7 +57,7 @@ export class Autoplayer {
   readonly lists = new Map<string, WordList>();
   cpm: number;
   private readonly offs: Array<() => void>;
-  private running = true;
+  private readonly halt = new AbortController();
   private syncing = false;
 
   constructor(
@@ -78,7 +84,7 @@ export class Autoplayer {
   }
 
   get isRunning(): boolean {
-    return this.running;
+    return !this.halt.signal.aborted;
   }
 
   get languages(): string[] {
@@ -94,14 +100,14 @@ export class Autoplayer {
   }
 
   stop(): void {
-    if (!this.running) return;
-    this.running = false;
+    if (this.halt.signal.aborted) return;
+    this.halt.abort();
     for (const off of this.offs) off();
   }
 
   private syncLanguage(): void {
     const room = this.room;
-    if (this.syncing || !this.running || this.opts.pickLanguage === false || !room.isOpen || !room.multiLanguage || room.started) return;
+    if (this.syncing || !this.isRunning || this.opts.pickLanguage === false || !room.isOpen || !room.multiLanguage || room.started) return;
     if (this.listFor(room.myLocale)) return;
     const want = this.listFor(room.locale)?.locale ?? this.languages[0];
     if (!want) return;
@@ -115,25 +121,24 @@ export class Autoplayer {
   }
 
   private async play(turn: Turn): Promise<void> {
-    if (!this.running || turn.masked || !turn.prompt || !PLAYABLE_MODES.has(turn.mode)) return;
+    if (!this.isRunning || turn.masked || !turn.prompt || !PLAYABLE_MODES.has(turn.mode)) return;
     const [min, max] = this.opts.thinkMs ?? [400, 1200];
     await sleep(Math.min(rand(min, max), turn.timeLeftMs() * 0.4));
     const list = this.listFor(turn.locale);
     if (list && (await this.fromList(turn, list))) return;
-    if (!this.running || !turn.active()) return;
-    await turn.answer({ cpm: this.cpm }).catch((e: unknown) => {
+    if (!this.isRunning || !turn.active()) return;
+    await turn.answer({ cpm: this.cpm, signal: this.halt.signal }).catch((e: unknown) => {
       if (!(e instanceof WordBombError) || e.code !== "NOT_FOUND") throw e;
     });
   }
 
   private async fromList(turn: Turn, list: WordList): Promise<boolean> {
-    const tried = new Set<string>();
+    const options = list.candidates(turn.prompt, { match: turn.match, used: turn.used, minLength: turn.minLength || undefined });
     for (let attempt = 0; attempt < (this.opts.attempts ?? 3); attempt++) {
-      if (!this.running || !turn.active()) return true;
-      const word = pick(list.candidates(turn.prompt, { match: turn.match, used: turn.used, minLength: turn.minLength || undefined }).filter((w) => !tried.has(w)));
-      if (!word || (word.length * 60000) / this.cpm > turn.timeLeftMs()) return false;
-      tried.add(word);
-      const outcome = await turn.play(word, { cpm: this.cpm });
+      if (!this.isRunning || !turn.active()) return true;
+      const word = take(options, Math.floor(turn.timeLeftMs() / charDelay(this.cpm)));
+      if (!word) return false;
+      const outcome = await turn.play(word, { cpm: this.cpm, signal: this.halt.signal });
       if (outcome.ok) return true;
       if (outcome.reason === "notAWord" && this.opts.forgetInvalid !== false) list.remove(word);
       if (TURN_DONE.has(outcome.reason)) return true;

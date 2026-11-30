@@ -22,8 +22,8 @@ import {
 import type { ButtonInteraction, CommandInteraction, InteractionSink, RoomChannel } from "./interactions.js";
 import { requireRealtime, type Realtime, type WordEdge, type WordRules } from "./realtime.js";
 import type { Player, RoomConfig } from "./types.js";
-import { num, sleep, str } from "./util.js";
-import { fits, type PromptMatch } from "./words.js";
+import { charDelay, num, sleep, str } from "./util.js";
+import { promptFit, type PromptFit, type PromptMatch } from "./words.js";
 
 export interface SchemaMap<T> {
   get(key: string): T | undefined;
@@ -62,14 +62,17 @@ export interface RawState {
   ba?: boolean;
   sc?: number;
   cat?: string;
+  cp?: { match?: number } | null;
   teamMode?: boolean;
   bk?: string;
 }
 
 const ORIGINAL_MODE = 0;
 const CHAIN_MODE = 1;
+const CUSTOM_SCENARIO = 0;
 const STARTS_WITH_CHAIN_STYLES = new Set([2, 3]);
 const EDGE_SCENARIOS: Record<number, PromptMatch> = { 27: "startsWith", 46: "startsWith", 47: "endsWith", 49: "endsWith" };
+const CUSTOM_PROMPT_MATCHES: Record<number, PromptMatch> = { 1: "startsWith", 2: "endsWith" };
 const MIN_LENGTH_SCENARIOS: Record<number, number> = { 4: 8 };
 const WIRE_EDGES: Partial<Record<PromptMatch, WordEdge>> = { startsWith: "starts", endsWith: "ends" };
 const ANSWER_RETRY_GAP = 250;
@@ -84,6 +87,7 @@ export type SubmitOutcome = { ok: true; word: string } | { ok: false; word: stri
 
 export interface PlayOptions {
   cpm?: number;
+  signal?: AbortSignal;
 }
 
 export interface Turn {
@@ -228,6 +232,13 @@ export interface GameRoomContext {
   restarting(info: RestartInfo): void;
 }
 
+function sameConfig(a: RoomConfig, b: RoomConfig | null): boolean {
+  if (!b) return false;
+  let key: keyof RoomConfig;
+  for (key in a) if (a[key] !== b[key]) return false;
+  return true;
+}
+
 export class GameRoom extends Emitter<RoomEvents> {
   readonly used = new Set<string>();
   private readonly channel: RoomChannel;
@@ -235,7 +246,7 @@ export class GameRoom extends Emitter<RoomEvents> {
   private botKey = "";
   private known = new Map<string, Player>();
   private hostSession = "";
-  private configKey = "";
+  private lastConfig: RoomConfig | null = null;
   private turnKey = "";
   private turnSerial = 0;
   private pending: Pending | null = null;
@@ -508,15 +519,21 @@ export class GameRoom extends Emitter<RoomEvents> {
   }
 
   private async typeFor(serial: number, text: string, opts: PlayOptions): Promise<boolean> {
-    const delay = 60000 / Math.min(Math.max(opts.cpm ?? 300, 60), 3000);
-    if (!this.open || serial !== this.turnSerial) return false;
+    const delay = charDelay(opts.cpm);
+    if (!this.live(serial, opts)) return false;
     this.clearInput();
+    const start = Date.now();
+    let typed = 0;
     for (const ch of text) {
-      if (!this.open || serial !== this.turnSerial) return false;
+      if (!this.live(serial, opts)) return false;
       this.send("word", { t: "a", a: ch });
-      await sleep(delay);
+      await sleep(Math.max(0, start + ++typed * delay - Date.now()));
     }
-    return this.open && serial === this.turnSerial;
+    return this.live(serial, opts);
+  }
+
+  private live(serial: number, opts: PlayOptions): boolean {
+    return this.open && serial === this.turnSerial && !opts.signal?.aborted;
   }
 
   private submitFor(serial: number, word: string): Promise<SubmitOutcome> {
@@ -537,7 +554,7 @@ export class GameRoom extends Emitter<RoomEvents> {
 
   private async answerFor(serial: number, opts: PlayOptions): Promise<SubmitOutcome> {
     const over = (): SubmitOutcome => ({ ok: false, word: "", reason: this.open ? "turnOver" : "left" });
-    if (!this.open || serial !== this.turnSerial || !this.turnKey) return over();
+    if (!this.live(serial, opts) || !this.turnKey) return over();
     if (this.prompt.startsWith("#")) throw new WordBombError("INVALID", "masked prompts can't be answered");
     const realtime = requireRealtime(this.ctx.realtime);
     const request = { k: this.botKey, ...this.rules(), x: this.used.size ? [...this.used].slice(-SEEN_MAX) : undefined };
@@ -549,7 +566,7 @@ export class GameRoom extends Emitter<RoomEvents> {
       } catch (e) {
         if (!(e instanceof WordBombError) || e.code !== "NOT_YOUR_TURN" || Date.now() + ANSWER_RETRY_GAP > giveUpAt) throw e;
         await sleep(ANSWER_RETRY_GAP);
-        if (!this.open || serial !== this.turnSerial) return over();
+        if (!this.live(serial, opts)) return over();
       }
     }
     return this.playFor(serial, word, opts);
@@ -559,7 +576,9 @@ export class GameRoom extends Emitter<RoomEvents> {
     const s = this.state;
     const mode = num(s?.mode);
     if (mode === CHAIN_MODE) return STARTS_WITH_CHAIN_STYLES.has(num(s?.cs)) ? "startsWith" : "contains";
-    return (mode === ORIGINAL_MODE && EDGE_SCENARIOS[num(s?.sc)]) || "contains";
+    if (mode !== ORIGINAL_MODE) return "contains";
+    const scenario = num(s?.sc);
+    return EDGE_SCENARIOS[scenario] ?? (scenario === CUSTOM_SCENARIO && s?.cp ? CUSTOM_PROMPT_MATCHES[num(s.cp.match)] : undefined) ?? "contains";
   }
 
   private get minLength(): number {
@@ -703,7 +722,7 @@ export class GameRoom extends Emitter<RoomEvents> {
       this.ready = true;
       this.known = this.snapshot();
       this.hostSession = str(s.host);
-      this.configKey = JSON.stringify(this.config);
+      this.lastConfig = this.config;
       this.emit("room.ready", { room: this });
     } else {
       this.diff();
@@ -716,9 +735,9 @@ export class GameRoom extends Emitter<RoomEvents> {
     const next = this.snapshot();
     const before = this.known;
     this.known = next;
-    const config = JSON.stringify(this.config);
-    if (config !== this.configKey) {
-      this.configKey = config;
+    const config = this.config;
+    if (!sameConfig(config, this.lastConfig)) {
+      this.lastConfig = config;
       this.emit("room.settings", { room: this });
     }
     for (const [sid, player] of next) {
@@ -748,18 +767,20 @@ export class GameRoom extends Emitter<RoomEvents> {
     }
     const key = `${num(s.turn)}:${str(s.letter)}`;
     if (key === this.turnKey) return;
+    this.endTurn();
     this.turnKey = key;
-    const serial = ++this.turnSerial;
+    const serial = this.turnSerial;
     const prompt = str(s.letter);
     const mode = num(s.mode);
     const match = this.promptMatch;
     const minLength = this.minLength;
     const deadline = Date.now() + Math.max(0, num(s.time)) * 1000;
-    const upperPrompt = this.upper(prompt);
+    const locale = this.myLocale;
+    let fit: PromptFit | null = null;
     const turn: Turn = {
       room: this,
       prompt,
-      locale: this.myLocale,
+      locale,
       masked: prompt.startsWith("#"),
       mode,
       match,
@@ -769,8 +790,9 @@ export class GameRoom extends Emitter<RoomEvents> {
       timeLeftMs: () => Math.max(0, deadline - Date.now()),
       active: () => this.open && serial === this.turnSerial,
       matches: (word) => {
-        const w = this.upper(word);
-        return !this.used.has(w) && w.length >= minLength && fits(w, upperPrompt, match);
+        const w = upperFor(word, locale);
+        fit ??= promptFit(upperFor(prompt, locale), match, minLength, locale);
+        return !this.used.has(w) && fit.test(w);
       },
       submit: (word) => this.submitFor(serial, word),
       play: (word, opts) => this.playFor(serial, word, opts ?? {}),
@@ -782,6 +804,7 @@ export class GameRoom extends Emitter<RoomEvents> {
   private endTurn(): void {
     this.turnKey = "";
     this.turnSerial++;
+    this.settle({ ok: false, word: this.pending?.word ?? "", reason: this.open ? "turnOver" : "left" });
   }
 
   private settle(outcome: SubmitOutcome, serverWord?: string): void {
@@ -824,7 +847,6 @@ export class GameRoom extends Emitter<RoomEvents> {
     this.botKey = "";
     this.channel.close();
     this.endTurn();
-    this.settle({ ok: false, word: this.pending?.word ?? "", reason: "left" });
     let reason: LeaveReason = "disconnected";
     if (this.leaving) reason = "left";
     else if (code === CLOSE.KICKED) reason = this.closing ? "closed" : "kicked";

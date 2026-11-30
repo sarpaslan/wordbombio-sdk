@@ -195,7 +195,11 @@ class McpBot {
   setAutoplay(on: boolean | undefined, cpm: number | undefined, rooms: GameRoom[]): string {
     if (cpm !== undefined) this.cpm = Math.min(Math.max(cpm, 60), 1200);
     if (on !== undefined) this.autoplayOn = on;
-    for (const room of rooms) this.startAutoplay(room);
+    for (const room of rooms) {
+      const player = this.autoplayers.get(room.id);
+      if (this.autoplayOn && player?.isRunning) player.cpm = this.cpm;
+      else this.startAutoplay(room);
+    }
     return this.autoplayStatus;
   }
 

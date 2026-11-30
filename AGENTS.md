@@ -137,16 +137,16 @@ You don't need a dictionary. `turn.answer({ cpm })` asks the server for a word t
 
 A `Turn` has:
 - `prompt` (the letters), `locale` (the language this turn is in, which is yours in multi-language rooms), `masked` (a hidden prompt you can't read, so skip it) and `mode`.
-- `match`: `"contains"`, `"startsWith"` (chain styles and scenarios where the word starts with the prompt) or `"endsWith"` (scenarios where it ends with it).
+- `match`: `"contains"`, `"startsWith"` (chain styles, scenarios and custom prompts where the word starts with the prompt) or `"endsWith"` (scenarios and custom prompts where it ends with it).
 - `deadline`, `timeLeftMs()`, and `active()`, which is false once the turn is over. Check it after every await.
 - `minLength`: the shortest word the room accepts this turn, 0 when any length works.
-- `used`: uppercased words already played this game. `matches(word)` checks the prompt, `match`, `minLength` and `used`.
-- `answer({ cpm })` plays a word the server picks. `play(word, { cpm })` types your own word visibly, then submits it. `submit(word)` submits without typing.
+- `used`: uppercased words already played this game. `matches(word)` checks the prompt the way the game reads it (`AB+CD` needs both parts, `AB!XYZ` bans those letters, `AB=8` needs exactly 8 letters), `match`, `minLength` and `used`.
+- `answer({ cpm })` plays a word the server picks. `play(word, { cpm })` types your own word visibly, then submits it. `submit(word)` submits without typing. `answer`, `play` and `room.type` also take `signal`, an `AbortSignal` that stops the typing, answering and submitting once it fires.
 
-`turn.answer`, `turn.play` and `turn.submit` belong to that turn: once it's over they return `turnOver` and send nothing. All three return `{ ok: true, word }` or `{ ok: false, word, reason }`. `reason` is one of:
+`turn.answer`, `turn.play` and `turn.submit` belong to that turn: once it's over they return `turnOver` and send nothing, and a submit still waiting for its answer when the turn ends returns `turnOver` too. All three return `{ ok: true, word }` or `{ ok: false, word, reason }`. `reason` is one of:
 - the server's answers: `wrong`, `used`, `tooShort`, `noPrompt`, `notAWord`, `selfSolve`, `wrongStart`, `wrongEnd`, `notInCategory`, `bannedLetter`, `wrongLength`
 - `timeout`: no answer within 2.5s
-- `turnOver`: the turn ended (for `answer`, `word` is empty when it ended before a word arrived)
+- `turnOver`: the turn ended, or `signal` fired, before the word went in (for `answer`, `word` is empty when that happened before a word arrived)
 - `busy`: another submit is still waiting for its answer
 - `left`: you left the room
 
@@ -172,19 +172,19 @@ const lists = await WordList.fromSpec("en-US=./en.txt,tr-TR=./tr.txt");
 bot.on("room.joined", ({ room }) => room.autoplay({ words: lists, cpm: 300, learn: true }));
 ```
 
-`words` is optional: one `WordList`, an array of them (one per language), or plain strings in your current language. Each turn tries up to `attempts` (default 3) words from the list for `turn.locale`, and falls back to `turn.answer()` when that list has nothing that fits, every try got rejected, or you have no list for that language. Masked prompts are skipped.
+`words` is optional: one `WordList`, an array of them (one per language), or plain strings in your current language. Each turn tries up to `attempts` (default 3) words from the list for `turn.locale`, picking only words it can type at `cpm` in the time left, and falls back to `turn.answer()` when that list has nothing that fits, every try got rejected, or you have no list for that language. Masked prompts are skipped.
 
 - `learn` adds words other players solve to the list for that player's language.
 - Words the server rejects as `notAWord` are dropped from that turn's list (`forgetInvalid`, on by default).
 - `pickLanguage` (on by default): in a multi-language room, before a game starts, if you don't have a list for your current language, autoplay switches you to the room's main language when you have it, else to your first list. It checks again after every settings change, language change and game. Without lists it leaves your language alone, since every language plays.
 - It stops when the room closes, so start it on `room.joined`.
 
-The returned `Autoplayer` has `stop()`, `isRunning`, a settable `cpm`, `lists` (a map by lowercased locale), `languages`, `listFor(locale)` and `canPlay` (autoplay plays this room's mode).
+The returned `Autoplayer` has `stop()` (which also drops a word it's still typing or waiting for), `isRunning`, a settable `cpm`, `lists` (a map by lowercased locale), `languages`, `listFor(locale)` and `canPlay` (autoplay plays this room's mode).
 
 `WordList`:
 - `new WordList(words, locale = "en-US")`, `WordList.fromFile(path, locale)`, or `WordList.fromSpec("en-US=./en.txt,tr-TR=./tr.txt", defaultLocale)`, which returns one list per entry. A bare path in a spec uses `defaultLocale`.
 - `add(word)`, `remove(word)`, `has(word)`, `size`, `locale`.
-- `candidates(prompt, { match, used, minLength })`, where `match` is `"contains"` (default), `"startsWith"` or `"endsWith"`.
+- `candidates(prompt, { match, used, minLength })`, where `match` is `"contains"` (default), `"startsWith"` or `"endsWith"` and `minLength` defaults to 3. Two-part, banned-letter and exact-length prompts are read the way `turn.matches` reads them.
 
 Words are stored uppercased for the locale. The package ships no word list, and you don't need one.
 

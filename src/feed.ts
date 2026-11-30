@@ -120,12 +120,28 @@ export const GAME_MESSAGES = ["correct", "wrong", "hurt", "eliminated", "start",
 
 export type GameMessage = (typeof GAME_MESSAGES)[number];
 
+const uppers = new Map<string, (word: string) => string>();
+
+function upperer(locale: string): (word: string) => string {
+  const language = locale.split("-")[0]!.toLowerCase();
+  if (language === "tr" || language === "az") return (word) => word.replaceAll("i", "\u0130").toUpperCase();
+  if (language !== "el" && language !== "lt") return (word) => word.toUpperCase();
+  return (word) => {
+    try {
+      return word.toLocaleUpperCase(locale);
+    } catch {
+      return word.toUpperCase();
+    }
+  };
+}
+
 export function upperFor(word: string, locale: string): string {
-  try {
-    return word.toLocaleUpperCase(locale);
-  } catch {
-    return word.toUpperCase();
+  let upper = uppers.get(locale);
+  if (!upper) {
+    upper = upperer(locale);
+    uppers.set(locale, upper);
   }
+  return upper(word);
 }
 
 export function pickPlayer(all: Player[], ref: string): Player | null {
