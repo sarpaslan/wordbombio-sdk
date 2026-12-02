@@ -92,12 +92,25 @@ Players install an application from its profile. When its live version declares 
 
 ## Modes and scenarios
 
-A version can add up to 8 game modes and 8 scenarios. You write each one's client and server code, and `npx @wordbombio/sdk publish` bundles and uploads them together with the manifest. They run inside Word Bomb's own client and game server, so they need no Bot and no events.
+A version can add up to 8 game modes and 8 scenarios. A mode brings its own rules and win condition, and a scenario sits on the original mode and can pick prompts, check answers, change starting settings and draw over the game. You write each one's server and client code, and `npx @wordbombio/sdk publish` bundles and uploads them together with the manifest. They run inside Word Bomb's own client and game server, so they need no Bot and no events.
 
+```ts
+import type { ServerScenario } from "@wordbombio/sdk/modules/server";
+
+export default {
+  prompt({ locale }) {
+    return wb.dict.available("ING", locale) ? "ING" : null;
+  },
+} satisfies ServerScenario;
+```
+
+- Each module's `server` and `client` file default-exports its hooks. Server code gets a global `wb` typed by `@wordbombio/sdk/modules/server` (dictionary, shared state, messages, and for modes scores, prompts, the timer and the finish). Client code gets one typed by `@wordbombio/sdk/modules/client` (up to four canvas layers, the room, assets and messages). Take the types with `import type`.
 - Hosts who installed the application pick them in their room settings. Players who join get a "community mode by" notice.
 - They never run in ranked, event rooms, placement or tournaments.
 - They give no word claims, discoveries, leaderboards, coins, drops or XP.
-- A version that breaks its time or memory limits gets disabled until you publish a fix.
+- Server code gets 50 ms a call and 32 MB per room. Going over either disables the version until you publish a fix. A room that spends more than 250 ms in your code in any 10 seconds ends its match, and 30 errors in one match do the same. Hooks must be synchronous on both sides. Client code that throws, returns a promise or runs slow stops on that device, and the game's own UI stays.
+
+[AGENTS.md](./AGENTS.md#modes-and-scenarios) has the full API.
 
 ## Every application
 
@@ -187,6 +200,9 @@ Modes and scenarios add entries with their own `client` and `server` code, and `
 | `examples/tracker.ts` | Spectates, posts a summary embed after each game, answers `/stats <player>` from match history. |
 | `examples/hyphen-champion.ts` | Events: counts hyphenated words across every room its players play in. |
 | `examples/publish/wordbomb.json` | The version `hyphen-champion` needs: `npx @wordbombio/sdk publish examples/publish`. |
+| `examples/modes/scramble` | Scenario: the server picks letter sets from a server data list and checks answers itself (`match: "none"`), and the client draws the letters as tiles. |
+| `examples/modes/ascent` | Scenario: a partial `base`, rarer prompts every few turns with `wb.setWpp`, and a sky that darkens as you climb. |
+| `examples/modes/duel` | Mode: everyone answers at once, longer words score more, first to the target wins, with a scoreboard on the HUD. |
 
 ## Agents
 

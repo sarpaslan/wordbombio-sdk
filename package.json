@@ -16,10 +16,27 @@
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
       }
+    },
+    "./modules/server": {
+      "types": "./src/modules/server.d.ts"
+    },
+    "./modules/client": {
+      "types": "./src/modules/client.d.ts"
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "modules/server": [
+        "./src/modules/server.d.ts"
+      ],
+      "modules/client": [
+        "./src/modules/client.d.ts"
+      ]
     }
   },
   "files": [
     "dist",
+    "src/modules",
     "README.md",
     "AGENTS.md"
   ],

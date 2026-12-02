@@ -1,0 +1,17 @@
+{
+  "serverData": "data",
+  "scenarios": [
+    {
+      "k": "scramble",
+      "name": "Scramble",
+      "desc": "Three letter tiles, any order. Find a word that uses all of them",
+      "modes": [0],
+      "match": "none",
+      "mask": false,
+      "locales": ["en-US"],
+      "layers": ["prompt"],
+      "client": "client.ts",
+      "server": "server.ts"
+    }
+  ]
+}

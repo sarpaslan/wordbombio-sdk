@@ -397,8 +397,8 @@ A mode is `{ k, name, desc?, icon?, minPlayers, maxPlayers?, turn, win, input, t
 
 A scenario is `{ k, name, desc?, icon?, modes, base?, match?, mask?, tick?, layers?, settings?, locales?, excludeLocales?, client?, server? }`:
 - `modes` lists 1 to 64 official mode ids it runs on (`MODES`), whole numbers of at least 0.
-- `base` is `{ health, t, healthGain, wpp_min, wpp_max, wpp_d }`, all six required. `health`, `t`, `wpp_min` and `wpp_max` are whole numbers of at least 0, and `healthGain` and `wpp_d` are `true` or `false`.
-- `match` is `"contains"`, `"starts"`, `"ends"` or `"none"`, and `mask` is `true` or `false`.
+- `base` takes any subset of `{ health, t, healthGain, wpp_min, wpp_max, wpp_d }`, applied when the scenario is picked. `health`, `t`, `wpp_min` and `wpp_max` are whole numbers of at least 0, and `healthGain` and `wpp_d` are `true` or `false`.
+- `match` is `"contains"`, `"starts"`, `"ends"` or `"none"`. `mask` is `true` (the default) or `false`; `false` asks for the plain prompt letters. App rooms run as practice rooms, where prompts are never masked, so `room.prompt` is always the plain prompt today.
 - `layers` works as in a mode. Without layers it has no client part, so no `client`. With layers it needs `client`.
 - `server` is optional, but `tick` needs it.
 
@@ -416,7 +416,7 @@ Every mode and scenario:
   - `choice` takes 1 to 25 `choices` of up to 32 characters each, and `default` is one of them.
 - `locales` and `excludeLocales` list Word Bomb locales: `en-US`, `pt-BR`, `tr-TR`, `fr-FR`, `es-ES`, `tl-TL`, `de-DE`, `it-IT`, `id-ID`, `sv-SE`, `ru`, `ca-CA`, `ar`, `fi`, `nl`, `mc-MC`, `ro`, `pl`, `el-GR`, `uk`, `cs`, `hi`, `cy`, `ja` and `vi`.
 - Text (`name`, `desc`, labels and choices) can't contain links, line breaks, or control, bidi or invisible characters.
-- `client` and `server` are paths to entry files, relative to `wordbomb.json`. TypeScript and JavaScript both work. Each entry's default export is that module's implementation. The CLI keeps them out of the manifest it uploads.
+- `client` and `server` are paths to entry files, relative to `wordbomb.json`. TypeScript and JavaScript both work. Each entry's default export is that module's implementation (see Modes and scenarios). The CLI keeps them out of the manifest it uploads.
 - A field the format doesn't have is refused, so a typo can't slip through.
 
 Bundles:
@@ -435,7 +435,108 @@ Limits (the server checks them again, and a KB is 1024 bytes):
 
 Anything wrong throws `INVALID` naming the field or file, before anything is uploaded. If another publish of the same application started while yours was uploading, the newer one replaces yours: yours doesn't go live and throws `HTTP` (status 404 or 409) saying so. Publish again. Publishing needs `esbuild`, which the CLI loads only when it bundles, so applications that never publish don't load it.
 
-Modes and scenarios run inside Word Bomb's own client and game server, so they need no Bot and no events. Hosts who installed the application pick them in room settings, and players who join get a "community mode by" notice. They never run in ranked, event rooms, placement or tournaments, and they give no word claims, discoveries, leaderboards, coins, drops or XP. A version that goes over its time or memory limits gets disabled until you publish a fix.
+## Modes and scenarios
+
+A **mode** brings its own rules and win condition. A **scenario** sits on an official mode and changes part of it: prompts, how answers are checked, starting settings, or what players see. For now scenarios only run on mode 0 (original), so a scenario needs `0` in `modes` to be offered.
+
+- Hosts who installed the application pick them in room settings and set the module's `settings` there. Players who join get a "community mode by" notice and load the code from the CDN, so they don't install anything.
+- They need no Bot and no events. Word Bomb's own bots never play them, and applications with Bot can.
+- They never run in ranked, event rooms, placement or tournaments, and they give no word claims, discoveries, leaderboards, match history, replays, coins, drops or XP.
+
+### Writing a module
+
+Each `server` and `client` entry default-exports one object of hooks. Every hook is optional. Take the types with `import type` (a plain import would leave something to bundle) and check the object with `satisfies`:
+
+```ts
+import type { ServerScenario } from "@wordbombio/sdk/modules/server";
+
+export default {
+  prompt({ locale }) {
+    return wb.dict.available("ING", locale) ? "ING" : null;
+  },
+} satisfies ServerScenario;
+```
+
+- `@wordbombio/sdk/modules/server` exports `ServerModule` (also named `ServerMode` and `ServerScenario`), `ServerWb`, `PlayerInfo`, `Settings` and `Wpp`, and declares the server's global `wb`.
+- `@wordbombio/sdk/modules/client` exports `ClientModule`, `ClientWb`, `RoomView`, `Layer` and `Settings`, and declares the client's global `wb`. It needs `"lib": ["ES2022", "DOM"]`.
+- A tsconfig that includes both sides sees both sides' `wb`. Give each side its own tsconfig so the compiler catches a call from the wrong side.
+- `Settings` holds the host's values for the module's `settings`, by key.
+
+### Server code
+
+`server.js` runs in its own V8 isolate inside the game server: plain JavaScript, no Node, network or timers. Each room gets its own copy when a match starts (`setup`), dropped when it ends (`dispose`). Hooks must be synchronous: a hook that returns a promise counts as an error, and calls made after it returns are dropped.
+
+```ts
+interface ServerModule {
+  setup?(c: { locales: string[]; settings: Settings; seed: number; players: PlayerInfo[] }): void
+  prompt?(c: { turn: number; locale: string; sid: string | null }): string | null | undefined
+  check?(c: { word: string; prompt: string; locale: string; sid: string }): boolean
+  solve?(c: { sid: string; word: string; prompt: string; locale: string }): void
+  wrong?(c: { sid: string; word: string }): void
+  turn?(c: { turn: number }): void
+  tick?(c: { dt: number; elapsed: number }): void
+  message?(c: { sid: string; type: string; data: unknown }): void
+  join?(c: { player: PlayerInfo }): void
+  leave?(c: { sid: string }): void
+  dispose?(): void
+}
+interface PlayerInfo { sid: string; id: string; name: string; heart: number; score: number; alive: boolean; bot: boolean }
+```
+
+- `prompt` picks the next prompt: 1 to 12 letters, digits, `-` or `'`. In a mode, `null` or an invalid prompt keeps the last one. In a scenario, `null` or `undefined` uses the official prompt, and so does a prompt with no dictionary word in that language (unless `match` is `"none"`, where your `check` decides).
+- `check` decides whether `word` answers `prompt`. A mode without it takes words that contain the prompt and are in the dictionary. A scenario calls it only with `match: "none"`; `contains` (the default), `starts` and `ends` are checked by the game.
+- `solve` and `wrong` follow an accepted and a refused answer. `turn` follows each turn, after the game's own turn logic in a scenario. `tick` runs every `tick` ms of the manifest while the match runs. `message` gets what a player's client sent with `wb.room.send`. `join` and `leave` follow players.
+
+The global `wb`:
+- `wb.data(path)`: a `serverData` file's text by its path inside that folder (`wb.data("sets.txt")` reads `server/sets.txt`), or `null`.
+- `wb.dict.has(word, locale?)`, `wb.dict.count(prompt, locale?)` (dictionary words containing it), `wb.dict.available(prompt, locale?)` (not used up this match). The locale defaults to the room's.
+- `wb.state.get(key)`, `.set(key, value)`, `.delete(key)`, `.keys()`: string state that every client sees as `room.app.state` and that survives reconnects. At most 64 keys of 1 to 32 characters, values up to 2048 characters, 16 KB in all.
+- `wb.send(type, data?, to?)`: a message to every client's `message` hook, or to one player's sid. JSON `data` up to 2 KB, `type` up to 24 characters, 30 a second per room.
+- `wb.players()`: everyone in the match. `wb.players()` and `wb.state.get` read a copy taken before the hook, plus that hook's own writes.
+- `wb.log(...args)`.
+- Modes only: `wb.score(sid, delta)`, `wb.hurt(sid)`, `wb.eliminate(sid)`, `wb.prompt(text, sid?)` (with a sid, that player's prompt), `wb.time(seconds)`, `wb.finish(order?)` (ends the match, sids best first).
+- Scenarios with `base` only: `wb.wpp()` and `wb.setWpp({ min?, max?, d? })` read and write the words-per-prompt range (prompts have between `min` and `max` dictionary words, 0 for no limit) and `d`, which turns on the game's own tightening of that range.
+- Calls a module can't make, and calls over a limit, are dropped.
+
+A mode's manifest drives the game around this code: `turn: "all"` has everyone answer at once, `win` picks how the match is won (`last` standing, highest `score`, `first` to finish, `puzzle` complete), `input: "raw"` stops the input box from submitting (the client gets `key` and talks to the server with `wb.room.send`), and `timer: "app"` leaves the clock to `wb.time`. Without `wb.finish`, results go by score then survival, or by survival for `last`.
+
+### Client code
+
+`client.js` runs in a locked-down compartment on each player's page, with only the intrinsics and `wb`: no DOM, `fetch`, timers, `console` or `Intl`, and `Math.random` and `Date.now` throw (use `wb.random` and `wb.now`). `wb.layer` gives a 2D context without `canvas` or `Path2D`, sized in CSS pixels (`wb.size(layer)` gives `w`, `h` and `dpr`). `getImageData` and `putImageData` work in device pixels, so multiply by `dpr`. `wb.image` gives a handle you pass to `drawImage` and `createPattern`. A hook must not return a promise, and an error or slow work anywhere in your code, including promise callbacks, stops the app on that device. It's loaded once per page and version, so reset module state in `mount`.
+
+```ts
+interface ClientModule {
+  mount?(c: { settings: Settings; seed: number; me: string }): void
+  frame?(c: { t: number; dt: number; room: RoomView }): void
+  message?(c: { type: string; data: unknown }): void
+  key?(c: { key: string; down: boolean }): void
+  tap?(c: { x: number; y: number }): void
+  resize?(c: { layer: Layer; w: number; h: number }): void
+  unmount?(): void
+}
+type Layer = "background" | "stage" | "prompt" | "hud"
+interface RoomView {
+  me: string; started: boolean; turn: number; current: string; prompt: string; time: number; maxTime: number; locale: string
+  players: { sid: string; name: string; heart: number; score: number; alive: boolean }[]
+  app: { k: string; v: number; settings: Settings; state: Record<string, string> }
+}
+```
+
+- Each layer in the manifest's `layers` is a canvas: `background` behind the game, `stage` over the arena, `prompt` over the prompt box (declaring it hides the official prompt letters), and `hud` over the whole screen. The game copies each layer to the screen after every `frame`.
+- `wb.layer(name)` gives the layer's 2D context, already scaled for the screen, so draw in `wb.size(name)` units. `resize` fires when a layer's size changes.
+- `room` (and `wb.room.view()`) is frozen and rebuilt on each state change. `room.app.state` is the server's `wb.state`, and `room.app.settings` the host's current values.
+- `key` gets keys in `input: "raw"` modes. `tap` gets taps on the `stage` layer, only when defined.
+- `wb.room.send(type, data?)` reaches the server's `message`, 10 a second.
+- `wb.image(path)`, `wb.sound(path)` (`play(volume?)`) and `wb.json(path)` load assets, by path inside `assets/`.
+- `wb.random()` gives every player the same sequence for the match. `wb.now()` is the page clock in ms.
+
+### Limits
+
+- Server: 50 ms a call (200 ms for `setup`) and 32 MB per room. Going over either disables the version: matches using it end with "This community mode stopped", and the Versions page shows it disabled until you publish a fix. More than 250 ms in your code per room in any 10 seconds (dictionary calls included), ends only that room's match.
+- A server hook that throws counts as returning nothing. 30 throws in one match end that match.
+- Client: a hook that throws or returns a promise, an error in a promise callback, a call over 250 ms, more than 8 ms a frame on average over 60 frames, or about 3 seconds of the page under 10 fps stops the module on that device. The game's own UI stays.
+
+See `examples/modes/`: `scramble` (a scenario whose server picks letter sets from a server data list and checks answers with `match: "none"`, and whose client draws the letters as tiles), `ascent` (a scenario with a partial `base`, `turn` and `wb.setWpp`, and a background) and `duel` (a mode with `turn: "all"`, `win: "score"`, `wb.score`, `wb.finish` and a scoreboard). Publish one with `npx @wordbombio/sdk publish examples/modes/duel`.
 
 ## Social
 

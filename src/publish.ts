@@ -231,8 +231,8 @@ function scenario(root: string, value: unknown, path: string, keys: Set<string>,
   modes.forEach((m, i) => whole(m, `${path}.modes[${i}]`, 0));
   if (o.base !== undefined) {
     const base = object(o.base, `${path}.base`, BASE_FIELDS);
-    for (const field of ["health", "t", "wpp_min", "wpp_max"]) whole(base[field], `${path}.base.${field}`, 0);
-    for (const field of ["healthGain", "wpp_d"]) bool(base[field], `${path}.base.${field}`);
+    for (const field of ["health", "t", "wpp_min", "wpp_max"]) if (base[field] !== undefined) whole(base[field], `${path}.base.${field}`, 0);
+    for (const field of ["healthGain", "wpp_d"]) flag(base[field], `${path}.base.${field}`);
   }
   if (o.match !== undefined) choice(o.match, `${path}.match`, ["contains", "starts", "ends", "none"]);
   flag(o.mask, `${path}.mask`);
