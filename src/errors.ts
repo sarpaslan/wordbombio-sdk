@@ -16,7 +16,8 @@ export type ErrorCode =
   | "BOTS_NOT_ALLOWED"
   | "ALREADY_IN_ROOM"
   | "BOT_ROOM_LIMIT"
-  | "APP_NO_ROOMS"
+  | "BOT_OFF"
+  | "EVENTS_OFF"
   | "BOTS_DISABLED"
   | "KICKED"
   | "LINK_DROPPED"
@@ -36,6 +37,8 @@ export class WordBombError extends Error {
   }
 }
 
+export const BOT_OFF_TEXT = "Bot is off for this application, its owner turns it on with the Bot toggle on the Settings page in the Applications tab";
+
 export function invalid(path: string, rule: string): WordBombError {
   return new WordBombError("INVALID", `${path} ${rule}`);
 }
@@ -48,7 +51,7 @@ export const CLOSE = {
   JOIN_TOO_FAST: 4205,
   BOTS_NOT_ALLOWED: 4207,
   BOT_ROOM_LIMIT: 4208,
-  APP_NO_ROOMS: 4209,
+  BOT_OFF: 4209,
   ROOM_NOT_FOUND: 4212,
   AUTH_FAILED: 4215,
 } as const;
@@ -85,8 +88,8 @@ export function joinError(e: unknown): WordBombError {
       return new WordBombError("ALREADY_IN_ROOM", message || "this bot is already in that room", code);
     case CLOSE.BOT_ROOM_LIMIT:
       return new WordBombError("BOT_ROOM_LIMIT", message || "this bot is in as many rooms as it may be at once", code);
-    case CLOSE.APP_NO_ROOMS:
-      return new WordBombError("APP_NO_ROOMS", message || "applications never join rooms, they get them from bot.apps", code);
+    case CLOSE.BOT_OFF:
+      return new WordBombError("BOT_OFF", message || BOT_OFF_TEXT, code);
     case CLOSE.ROOM_NOT_FOUND:
       return new WordBombError("ROOM_NOT_FOUND", message || "room not found", code);
     case CLOSE.AUTH_FAILED:

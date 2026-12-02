@@ -3,18 +3,20 @@ import { WordBomb } from "./bot.js";
 import { WordBombError } from "./errors.js";
 import { init } from "./init.js";
 import { mcpOptionsFromEnv, runMcp } from "./mcp.js";
+import { publish } from "./publish.js";
 import { VERSION } from "./version.js";
 
 const HELP = `@wordbombio/sdk ${VERSION}
 
 usage: npx @wordbombio/sdk <command>
 
-  init [dir]   set up a bot project: package.json, bot.ts, .env, .mcp.json, AGENTS.md
-  whoami       log in with WORDBOMB_BOT_KEY and print the bot's name
-  mcp          run the MCP server on stdio so an agent can drive the bot
+  init [dir]      set up a project: package.json, bot.ts, .env, .mcp.json, AGENTS.md
+  whoami          log in with WORDBOMB_KEY and print the application's name and capabilities
+  publish [dir]   bundle and publish the version in dir/wordbomb.json (events, modes, scenarios)
+  mcp             run the MCP server on stdio so an agent can drive the application
 
 environment (read from .env in the current folder too):
-  WORDBOMB_BOT_KEY      your bot key from https://wordbomb.io/bots
+  WORDBOMB_KEY          your application key from the Applications tab at https://wordbomb.io/bots
   WORDBOMB_TARGET       prod (default) or local
   WORDBOMB_LOCALE       your language when no word list names one, default en-US
   WORDBOMB_WORDS        mcp: optional word lists autoplay tries before asking the server, en-US=./en.txt,tr-TR=./tr.txt
@@ -34,8 +36,14 @@ async function main(): Promise<void> {
     case "whoami": {
       const opts = mcpOptionsFromEnv();
       const bot = await WordBomb.connect({ key: opts.key, target: opts.target, realtime: false });
-      console.log(`${bot.me.name} [id ${bot.me.id}] on ${opts.target}`);
+      const { bot: seat, events } = bot.capabilities;
+      console.log(`${bot.me.name} [id ${bot.me.id}] on ${opts.target}, Bot ${seat ? "on" : "off"}, events ${events ? "on" : "off"}`);
       await bot.close();
+      return;
+    }
+    case "publish": {
+      const opts = mcpOptionsFromEnv();
+      console.log(await publish(rest[0] ?? ".", { key: opts.key, target: opts.target }));
       return;
     }
     case "version":

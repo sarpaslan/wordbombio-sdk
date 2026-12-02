@@ -5,6 +5,7 @@ import { errorText, httpError, readBody, record, str } from "./util.js";
 const KEY_PATTERN = /^wbb_(\d{17,20})_[A-Za-z0-9_-]{20,}$/;
 const REFRESH_MS = 100 * 60 * 1000;
 const RETRY_MS = 30 * 1000;
+const RECHECK_MS = 60 * 1000;
 
 export interface Me {
   id: string;
@@ -12,7 +13,12 @@ export interface Me {
   data: Record<string, unknown>;
 }
 
-export type BotKind = "bot" | "app";
+export interface Capabilities {
+  bot: boolean;
+  events: boolean;
+}
+
+const claimed = (value: unknown) => value === 1 || value === true;
 
 function claims(token: string): Record<string, unknown> {
   const part = token.split(".")[1];
@@ -26,13 +32,15 @@ function claims(token: string): Record<string, unknown> {
 
 export class Session {
   token = "";
-  kind: BotKind = "bot";
+  capabilities: Readonly<Capabilities> = { bot: false, events: false };
   readonly me: Me;
   private readonly key: string;
   private readonly listeners = new Set<(token: string) => void>();
+  private readonly capabilityListeners = new Set<(capabilities: Readonly<Capabilities>) => void>();
   private inflight: Promise<void> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private recheckedAt = 0;
 
   constructor(
     readonly target: Target,
@@ -42,13 +50,17 @@ export class Session {
   ) {
     const trimmed = key.trim();
     const match = KEY_PATTERN.exec(trimmed);
-    if (!match?.[1]) throw new WordBombError("INVALID", "a bot key looks like wbb_<bot id>_<secret>. Create one at https://wordbomb.io/bots");
+    if (!match?.[1]) throw new WordBombError("INVALID", "a key looks like wbb_<application id>_<secret>. Create an application in the Applications tab at https://wordbomb.io/bots");
     this.key = trimmed;
     this.me = { id: match[1], name: "", data: {} };
   }
 
   onToken(fn: (token: string) => void): void {
     this.listeners.add(fn);
+  }
+
+  onCapabilities(fn: (capabilities: Readonly<Capabilities>) => void): void {
+    this.capabilityListeners.add(fn);
   }
 
   refresh(): Promise<void> {
@@ -58,6 +70,13 @@ export class Session {
       });
     }
     return this.inflight;
+  }
+
+  async allows(capability: keyof Capabilities): Promise<boolean> {
+    if (this.capabilities[capability] || Date.now() - this.recheckedAt < RECHECK_MS) return this.capabilities[capability];
+    this.recheckedAt = Date.now();
+    await this.refresh();
+    return this.capabilities[capability];
   }
 
   close(): void {
@@ -79,24 +98,28 @@ export class Session {
     }
     const { data, text } = await readBody(res);
     const body = record(data);
-    if (body.banned === true) throw new WordBombError("BANNED", str(body.banReason, "this bot is banned"), res.status);
+    if (body.banned === true) throw new WordBombError("BANNED", str(body.banReason, "this application is banned"), res.status);
     if (res.status === 503) {
       const seconds = Number(res.headers.get("retry-after"));
-      throw new WordBombError("BOTS_DISABLED", `bot login 503: ${errorText(data) ?? "bots are turned off"}, try again later`, 503, Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined);
+      throw new WordBombError("BOTS_DISABLED", `login 503: ${errorText(data) ?? "bots are turned off"}, try again later`, 503, Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined);
     }
-    if (!res.ok) throw httpError("bot login", res, data, text);
+    if (!res.ok) throw httpError("login", res, data, text);
     const token = str(body.token);
-    if (!token) throw new WordBombError("AUTH_FAILED", "bot login returned no token", res.status);
+    if (!token) throw new WordBombError("AUTH_FAILED", "login returned no token", res.status);
     const user = record(body.user);
     const userData = record(user.data);
-    const claim = claims(token).app;
+    const claim = claims(token);
+    const before = this.capabilities;
+    const first = !this.token;
     this.token = token;
-    this.kind = claim === 1 || claim === true || userData.app === true || user.app === true ? "app" : "bot";
+    this.capabilities = { bot: claimed(claim.seat), events: claimed(claim.ev) };
     this.me.id = str(user.id, this.me.id);
     this.me.name = str(userData.displayName) || str(user.displayName) || str(user.username) || this.me.name;
     this.me.data = Object.keys(userData).length ? userData : user;
     for (const fn of this.listeners) fn(token);
     this.schedule(REFRESH_MS);
+    if (first || (before.bot === this.capabilities.bot && before.events === this.capabilities.events)) return;
+    for (const fn of this.capabilityListeners) fn(this.capabilities);
   }
 
   private schedule(ms: number): void {

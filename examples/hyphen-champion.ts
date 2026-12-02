@@ -2,12 +2,12 @@ import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { WordBomb, type AnyRoom, type BotEmbed, type GameEnd, type Solve } from "../src/index.js";
 
-const key = process.env.WORDBOMB_BOT_KEY;
+const key = process.env.WORDBOMB_KEY;
 const target = process.env.WORDBOMB_TARGET === "local" ? "local" : "prod";
 const SAVE = "./hyphen-champion.json";
 
 if (!key) {
-  console.error("set WORDBOMB_BOT_KEY to an application key, then: npm run example:hyphens");
+  console.error("set WORDBOMB_KEY to the key of an application with events (publish examples/publish first), then: npm run example:hyphens");
   process.exit(1);
 }
 
@@ -63,25 +63,29 @@ function onEnd({ room }: GameEnd<AnyRoom>): void {
 }
 
 const bot = await WordBomb.connect({ key, target });
-if (bot.kind !== "app") {
-  console.error(`${bot.me.name} is a bot account. Create an application in the Bots tab and use its key.`);
+if (!bot.capabilities.events) {
+  console.error(`${bot.me.name} has no events yet. Publish a version that declares them: npx @wordbombio/sdk publish examples/publish`);
   await bot.close();
   process.exit(1);
 }
 await bot.commands.set([
   { name: "hyphens", description: "Hyphenated word counts", options: [{ name: "player", description: "Whose count, the top 10 if you leave it out", type: "player" }] },
 ]);
-console.log(`logged in as the application ${bot.me.name}, ${records.size} players on record`);
+console.log(`logged in as ${bot.me.name}, ${records.size} players on record`);
 
-bot.apps.on("room.open", ({ room }) => console.log(`watching ${room.id}`));
-bot.apps.on("room.close", ({ room }) => {
+bot.on("capabilities", ({ events }) => {
+  if (!events) console.log("events are off, so no rooms are watched until a version with events is live again");
+});
+
+bot.watched.on("room.open", ({ room }) => console.log(`watching ${room.id}`));
+bot.watched.on("room.close", ({ room }) => {
   thisGame.delete(room.id);
   console.log(`stopped watching ${room.id}`);
 });
-bot.apps.on("game.solve", onSolve);
-bot.apps.on("game.end", onEnd);
+bot.watched.on("game.solve", onSolve);
+bot.watched.on("game.end", onEnd);
 
-bot.apps.on("command", async (cmd) => {
+bot.watched.on("command", async (cmd) => {
   if (cmd.name !== "hyphens") return;
   const who = cmd.player("player");
   if (!who) {

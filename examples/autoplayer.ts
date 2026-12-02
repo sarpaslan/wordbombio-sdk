@@ -1,11 +1,11 @@
 import { WordBomb, WordList, type GameRoom } from "../src/index.js";
 
-const key = process.env.WORDBOMB_BOT_KEY;
+const key = process.env.WORDBOMB_KEY;
 const target = process.env.WORDBOMB_TARGET === "local" ? "local" : "prod";
 const spec = process.env.WORDBOMB_WORDS;
 const locale = process.env.WORDBOMB_LOCALE || undefined;
 if (!key) {
-  console.error("set WORDBOMB_BOT_KEY (and optionally WORDBOMB_WORDS, word lists to try first: en-US=./en.txt,tr-TR=./tr.txt), then: npm run example [room id]");
+  console.error("set WORDBOMB_KEY (and optionally WORDBOMB_WORDS, word lists to try first: en-US=./en.txt,tr-TR=./tr.txt), then: npm run example [room id]");
   process.exit(1);
 }
 

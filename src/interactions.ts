@@ -11,6 +11,7 @@ import { list, record, str } from "./util.js";
 const REPLY_WINDOW = 14000;
 const POST_LIMIT = 6;
 const POST_WINDOW = 60000;
+const POSTED_MAX = 50;
 
 export type OptionValue = string | number | Player;
 
@@ -54,7 +55,7 @@ export interface RoomChannel {
 }
 
 interface Link {
-  subscribe: boolean;
+  posted: Set<string> | null;
   receive(e: string, frame: Record<string, unknown>): void;
 }
 
@@ -103,7 +104,9 @@ function readOptions(raw: unknown, def: CommandDef | null, players: Player[]): R
 }
 
 export class Interactions {
-  private readonly links = new Map<string, Link>();
+  private readonly seats = new Map<string, Link>();
+  private readonly watched = new Map<string, Link>();
+  private readonly posts = new Map<string, number[]>();
 
   constructor(
     private readonly realtime: Realtime | null,
@@ -111,15 +114,15 @@ export class Interactions {
     private readonly commands: Commands,
   ) {}
 
-  attach<R extends InteractionRoom>(room: R, sink: InteractionSink<R>, subscribe: boolean): RoomChannel {
+  attach<R extends InteractionRoom>(room: R, sink: InteractionSink<R>, seat: boolean): RoomChannel {
     let key = "";
-    const posts: number[] = [];
-    const link: Link = { subscribe, receive: (e, frame) => this.deliver(room, sink, e, frame) };
+    const links = seat ? this.seats : this.watched;
+    const link: Link = { posted: seat ? null : new Set(), receive: (e, frame) => this.deliver(room, sink, e, frame, link) };
     const drop = () => {
       if (!key) return;
-      if (this.links.get(key) === link) {
-        this.links.delete(key);
-        if (subscribe) this.realtime?.send("bot:unsub", { k: key });
+      if (links.get(key) === link) {
+        links.delete(key);
+        if (seat) this.realtime?.send("bot:unsub", { k: key });
       }
       key = "";
     };
@@ -129,42 +132,49 @@ export class Interactions {
         drop();
         key = next;
         if (!key) return;
-        this.links.set(key, link);
-        if (subscribe) this.realtime?.send("bot:sub", { k: key });
+        links.set(key, link);
+        if (seat) this.realtime?.send("bot:sub", { k: key });
       },
       post: async (message) => {
         const wire = wireMessage(message, this.ownAvatar());
         if (!key) throw new WordBombError("NOT_IN_ROOM", `room ${room.id} has no bot channel yet, wait for room.ready`);
-        const now = Date.now();
-        while (posts.length) {
-          const first = posts[0];
-          if (first === undefined || now - first < POST_WINDOW) break;
-          posts.shift();
-        }
-        const oldest = posts[0];
-        if (posts.length >= POST_LIMIT && oldest !== undefined) {
-          const wait = oldest + POST_WINDOW - now;
-          throw new WordBombError("RATE_LIMITED", `at most ${POST_LIMIT} posts a minute per room, next one in ${Math.ceil(wait / 1000)}s`, undefined, wait);
-        }
-        posts.push(now);
-        return this.say({ k: key, ...wire });
+        this.claimPost(key);
+        return this.say({ k: key, ...wire }, link);
       },
       close: drop,
     };
   }
 
-  resubscribe(): void {
-    for (const [key, link] of this.links) {
-      if (link.subscribe) this.realtime?.send("bot:sub", { k: key });
+  private claimPost(key: string): void {
+    const now = Date.now();
+    for (const [k, times] of this.posts) {
+      while (times.length && now - (times[0] ?? 0) >= POST_WINDOW) times.shift();
+      if (!times.length) this.posts.delete(k);
     }
+    const times = this.posts.get(key) ?? [];
+    const oldest = times[0];
+    if (times.length >= POST_LIMIT && oldest !== undefined) {
+      const wait = oldest + POST_WINDOW - now;
+      throw new WordBombError("RATE_LIMITED", `at most ${POST_LIMIT} posts a minute per room, next one in ${Math.ceil(wait / 1000)}s`, undefined, wait);
+    }
+    times.push(now);
+    this.posts.set(key, times);
+  }
+
+  resubscribe(): void {
+    for (const key of this.seats.keys()) this.realtime?.send("bot:sub", { k: key });
   }
 
   receive(e: string, d: unknown): void {
     const frame = record(d);
-    this.links.get(str(frame.k))?.receive(e, frame);
+    const key = str(frame.k);
+    const seat = this.seats.get(key);
+    const watched = this.watched.get(key);
+    const viaWatched = watched && (!seat || (e === "bot:btn" && watched.posted?.has(str(frame.m))));
+    (viaWatched ? watched : seat)?.receive(e, frame);
   }
 
-  private deliver<R extends InteractionRoom>(room: R, sink: InteractionSink<R>, e: string, frame: Record<string, unknown>): void {
+  private deliver<R extends InteractionRoom>(room: R, sink: InteractionSink<R>, e: string, frame: Record<string, unknown>, link: Link): void {
     const id = str(frame.i);
     const key = str(frame.k);
     const userId = str(frame.u);
@@ -177,7 +187,7 @@ export class Interactions {
       const def = this.commands.get(name);
       if (!name || (!def && this.commands.all.length)) return;
       const options = readOptions(frame.o, def, players);
-      const answer = this.answerer(key, id);
+      const answer = this.answerer(key, id, link);
       sink.command({
         id,
         room,
@@ -204,7 +214,7 @@ export class Interactions {
       const messageId = str(frame.m);
       const customId = str(frame.c);
       if (!messageId || !customId) return;
-      const answer = this.answerer(key, id);
+      const answer = this.answerer(key, id, link);
       sink.button({
         id,
         room,
@@ -217,7 +227,7 @@ export class Interactions {
     }
   }
 
-  private answerer(key: string, id: string): (message: BotMessage, extra: { eph?: true; up?: string }) => Promise<string> {
+  private answerer(key: string, id: string, link: Link): (message: BotMessage, extra: { eph?: true; up?: string }) => Promise<string> {
     const deadline = Date.now() + REPLY_WINDOW;
     let answered = false;
     let sending = false;
@@ -227,7 +237,7 @@ export class Interactions {
       const wire = wireMessage(message, this.ownAvatar());
       sending = true;
       try {
-        const messageId = await this.say({ k: key, i: id, ...wire, ...extra });
+        const messageId = await this.say({ k: key, i: id, ...wire, ...extra }, link);
         answered = true;
         return messageId;
       } finally {
@@ -240,11 +250,18 @@ export class Interactions {
     return avatarUrl(this.session.me.id, str(this.session.me.data.avatar));
   }
 
-  private async say(frame: Record<string, unknown>): Promise<string> {
+  private async say(frame: Record<string, unknown>, link: Link): Promise<string> {
     const rt = this.realtime;
     if (!rt) throw new WordBombError("REALTIME_DOWN", "posts and replies need the realtime connection (connect with realtime: true)");
     const r = record(await rt.request("bot:say", frame));
     const m = str(r.m);
+    const posted = link.posted;
+    const e = record(frame.e);
+    if (m && posted && list(e.components).length) {
+      posted.add(m);
+      const oldest = posted.size > POSTED_MAX ? posted.values().next().value : undefined;
+      if (oldest !== undefined) posted.delete(oldest);
+    }
     if (m) return m;
     const reason = str(r.reason) || str(r.error);
     if (reason === "limited") throw new WordBombError("RATE_LIMITED", "the server rate limited this message");

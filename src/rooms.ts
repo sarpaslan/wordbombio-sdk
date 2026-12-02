@@ -1,6 +1,6 @@
 import type { Client, Room } from "@colyseus/sdk";
 import { Unpackr } from "msgpackr";
-import { joinError, WordBombError, type ErrorCode } from "./errors.js";
+import { BOT_OFF_TEXT, joinError, WordBombError, type ErrorCode } from "./errors.js";
 import { GameRoom, type GameRoomContext, type RawState, type RestartInfo } from "./room.js";
 import type { RoomListing } from "./types.js";
 import { list, num, record, sleep, str } from "./util.js";
@@ -11,7 +11,7 @@ const REJOIN_DELAY = 2000;
 const RESTART_FIRST_DELAY = 3000;
 const RESTART_MAX_DELAY = 30000;
 const RESTART_ATTEMPTS = 10;
-const RESTART_FATAL = new Set<ErrorCode>(["BANNED", "KICKED", "BOTS_NOT_ALLOWED", "AUTH_FAILED", "APP_NO_ROOMS", "BOT_ROOM_LIMIT"]);
+const RESTART_FATAL = new Set<ErrorCode>(["BANNED", "KICKED", "BOTS_NOT_ALLOWED", "AUTH_FAILED", "BOT_OFF", "BOT_ROOM_LIMIT"]);
 
 export interface JoinOptions {
   spectate?: boolean;
@@ -32,7 +32,7 @@ export interface CreateRoomOptions {
 export interface RoomsContext extends Omit<GameRoomContext, "restarting"> {
   locale: string;
   rejoin: boolean;
-  isApp(): boolean;
+  canSeat(): Promise<boolean>;
   adopted(room: GameRoom): void;
   failed(e: unknown): void;
 }
@@ -44,7 +44,6 @@ function normalizeId(roomId: string): string {
   return id.length === 4 ? id.toUpperCase() : id;
 }
 
-const appNoRooms = () => new WordBombError("APP_NO_ROOMS", "applications never join rooms, they get them from bot.apps");
 const notRoomCode = (roomId: unknown) => new WordBombError("INVALID", `${JSON.stringify(String(roomId).slice(0, 32))} is not a room code, codes are 4 letters like ABCD`);
 
 const unpackr = new Unpackr({ useRecords: true, structuredClone: false });
@@ -126,15 +125,15 @@ export class Rooms {
     return this.open.get(normalizeId(roomId)) ?? null;
   }
 
-  join(roomId: string, opts: JoinOptions = {}): Promise<GameRoom> {
-    if (this.ctx.isApp()) return Promise.reject(appNoRooms());
+  async join(roomId: string, opts: JoinOptions = {}): Promise<GameRoom> {
     const id = typeof roomId === "string" ? normalizeId(roomId) : "";
-    if (!ROOM_CODE.test(id)) return Promise.reject(notRoomCode(roomId));
+    if (!ROOM_CODE.test(id)) throw notRoomCode(roomId);
+    if (!(await this.ctx.canSeat())) throw new WordBombError("BOT_OFF", BOT_OFF_TEXT);
     return this.serial(async () => this.open.get(id) ?? this.adopt(await this.connectById(id, opts), opts));
   }
 
-  create(opts: CreateRoomOptions = {}): Promise<GameRoom> {
-    if (this.ctx.isApp()) return Promise.reject(appNoRooms());
+  async create(opts: CreateRoomOptions = {}): Promise<GameRoom> {
+    if (!(await this.ctx.canSeat())) throw new WordBombError("BOT_OFF", BOT_OFF_TEXT);
     return this.serial(async () => {
       const room = await this.adopt(await this.connectNew(opts), {});
       if (opts.multiLanguage && opts.language) await room.settings({ language: opts.language });

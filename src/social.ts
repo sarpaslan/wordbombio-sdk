@@ -1,4 +1,4 @@
-import { WordBombError } from "./errors.js";
+import { BOT_OFF_TEXT, WordBombError } from "./errors.js";
 import type { Http } from "./http.js";
 import { avatarUrl } from "./media.js";
 import type { Realtime } from "./realtime.js";
@@ -167,6 +167,7 @@ export class Friends {
     private readonly http: Http,
     private readonly users: Users,
     private readonly realtime: Realtime | null,
+    private readonly canSeat: () => Promise<boolean>,
   ) {}
 
   async list(): Promise<{ friends: Friend[]; incoming: UserRef[] }> {
@@ -201,6 +202,7 @@ export class Friends {
 
   async invite(user: UserLike, roomId: string | null): Promise<InviteResult> {
     if (!this.realtime) throw new WordBombError("REALTIME_DOWN", "invites need the realtime connection (connect with realtime: true)");
+    if (!(await this.canSeat())) throw new WordBombError("BOT_OFF", `invites need Bot. ${BOT_OFF_TEXT}`);
     const r = record(await this.realtime.request("friend:invite", { friendId: await this.users.resolve(user), roomId }));
     return { delivered: r.delivered === true, reason: str(r.reason) || null };
   }

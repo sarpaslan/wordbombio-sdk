@@ -2,11 +2,11 @@ export { WordBomb, type BotEvents, type ConnectOptions, type ReceivedInvite } fr
 export { GameRoom, ROOM_EVENTS } from "./room.js";
 export type { ChatMessage, LeaveReason, PlayOptions, RoomClosed, RoomEvents, RoomSettings, SubmitOutcome, Turn } from "./room.js";
 export type { Eliminated, GameEnd, GameStart, Hurt, Miss, MissReason, PlayerEvent, PodiumEntry, Solve } from "./feed.js";
-export { AppRoom, Apps, APP_ROOM_EVENTS, type AnyRoom, type AppEvents, type AppRoomEvents } from "./app.js";
+export { Watched, WatchedRoom, WATCHED_ROOM_EVENTS, type AnyRoom, type WatchedEvents, type WatchedRoomEvents } from "./watched.js";
 export { Commands, type CommandDef, type CommandOptionDef, type CommandOptionType } from "./commands.js";
 export type { ButtonInteraction, CommandInteraction, OptionValue } from "./interactions.js";
 export type { BotActionRow, BotButton, BotEmbed, BotEmbedField, BotMessage, BotReply, ButtonStyle } from "./embeds.js";
-export type { BotKind } from "./session.js";
+export type { Capabilities } from "./session.js";
 export { Lobby, Rooms, type CreateRoomOptions, type JoinOptions } from "./rooms.js";
 export { Autoplayer, type AutoplayOptions } from "./autoplay.js";
 export { WordList, Words, type CandidateOptions, type PromptMatch } from "./words.js";

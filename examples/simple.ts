@@ -1,9 +1,9 @@
 import { WordBomb } from "../src/index.js";
 
-const key = process.env.WORDBOMB_BOT_KEY;
+const key = process.env.WORDBOMB_KEY;
 const target = process.env.WORDBOMB_TARGET === "local" ? "local" : "prod";
 if (!key) {
-  console.error("set WORDBOMB_BOT_KEY, then: npm run example:simple [room code]");
+  console.error("set WORDBOMB_KEY, then: npm run example:simple [room code]");
   process.exit(1);
 }
 

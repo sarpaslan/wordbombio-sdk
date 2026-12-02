@@ -20,29 +20,30 @@ import {
 import type { ButtonInteraction, CommandInteraction, InteractionSink, Interactions, RoomChannel } from "./interactions.js";
 import { requireRealtime, type Realtime } from "./realtime.js";
 import type { GameRoom } from "./room.js";
+import type { Session } from "./session.js";
 import type { Player } from "./types.js";
 import { list, num, record, str } from "./util.js";
 
-export type AnyRoom = GameRoom | AppRoom;
+export type AnyRoom = GameRoom | WatchedRoom;
 
-export interface AppRoomEvents {
-  "room.ready": { room: AppRoom };
-  "room.state": { room: AppRoom };
-  "room.close": { room: AppRoom };
-  "room.player.joined": PlayerEvent<AppRoom>;
-  "room.player.left": PlayerEvent<AppRoom>;
-  "game.start": GameStart<AppRoom>;
-  "game.solve": Solve<AppRoom>;
-  "game.miss": Miss<AppRoom>;
-  "game.hurt": Hurt<AppRoom>;
-  "game.eliminated": Eliminated<AppRoom>;
-  "game.end": GameEnd<AppRoom>;
-  "game.stop": { room: AppRoom };
-  command: CommandInteraction<AppRoom>;
-  button: ButtonInteraction<AppRoom>;
+export interface WatchedRoomEvents {
+  "room.ready": { room: WatchedRoom };
+  "room.state": { room: WatchedRoom };
+  "room.close": { room: WatchedRoom };
+  "room.player.joined": PlayerEvent<WatchedRoom>;
+  "room.player.left": PlayerEvent<WatchedRoom>;
+  "game.start": GameStart<WatchedRoom>;
+  "game.solve": Solve<WatchedRoom>;
+  "game.miss": Miss<WatchedRoom>;
+  "game.hurt": Hurt<WatchedRoom>;
+  "game.eliminated": Eliminated<WatchedRoom>;
+  "game.end": GameEnd<WatchedRoom>;
+  "game.stop": { room: WatchedRoom };
+  command: CommandInteraction<WatchedRoom>;
+  button: ButtonInteraction<WatchedRoom>;
 }
 
-const APP_ROOM_EVENT_SET = {
+const WATCHED_ROOM_EVENT_SET = {
   "room.ready": true,
   "room.state": true,
   "room.close": true,
@@ -57,12 +58,12 @@ const APP_ROOM_EVENT_SET = {
   "game.stop": true,
   command: true,
   button: true,
-} satisfies Record<keyof AppRoomEvents, true>;
+} satisfies Record<keyof WatchedRoomEvents, true>;
 
-export const APP_ROOM_EVENTS = Object.keys(APP_ROOM_EVENT_SET) as Array<keyof AppRoomEvents>;
+export const WATCHED_ROOM_EVENTS = Object.keys(WATCHED_ROOM_EVENT_SET) as Array<keyof WatchedRoomEvents>;
 
-export interface AppEvents extends AppRoomEvents {
-  "room.open": { room: AppRoom };
+export interface WatchedEvents extends WatchedRoomEvents {
+  "room.open": { room: WatchedRoom };
 }
 
 interface Seat {
@@ -75,15 +76,15 @@ interface Seat {
   eliminated: boolean;
 }
 
-interface AppRoomControls {
+interface WatchedRoomControls {
   apply(lines: string[]): void;
   close(): void;
 }
 
-interface AppRoomContext {
+interface WatchedRoomContext {
   realtime: Realtime | null;
-  channel(room: AppRoom, sink: InteractionSink<AppRoom>): RoomChannel;
-  bind(room: AppRoom, controls: AppRoomControls): void;
+  channel(room: WatchedRoom, sink: InteractionSink<WatchedRoom>): RoomChannel;
+  bind(room: WatchedRoom, controls: WatchedRoomControls): void;
 }
 
 function fields(line: string, count: number): string[] {
@@ -99,7 +100,7 @@ function fields(line: string, count: number): string[] {
   return out;
 }
 
-export class AppRoom extends Emitter<AppRoomEvents> {
+export class WatchedRoom extends Emitter<WatchedRoomEvents> {
   readonly used = new Set<string>();
   private readonly seats = new Map<string, Seat>();
   private readonly gone = new Map<string, Player>();
@@ -117,7 +118,7 @@ export class AppRoom extends Emitter<AppRoomEvents> {
 
   constructor(
     readonly id: string,
-    ctx: AppRoomContext,
+    ctx: WatchedRoomContext,
   ) {
     super();
     this.realtime = ctx.realtime;
@@ -186,7 +187,7 @@ export class AppRoom extends Emitter<AppRoomEvents> {
 
   player(ref: string): Player {
     const hit = pickPlayer(this.players, ref);
-    if (!hit) throw new WordBombError("NOT_FOUND", `nobody called "${ref}" in app room ${this.id}`);
+    if (!hit) throw new WordBombError("NOT_FOUND", `nobody called "${ref}" in watched room ${this.id}`);
     return hit;
   }
 
@@ -201,7 +202,7 @@ export class AppRoom extends Emitter<AppRoomEvents> {
   }
 
   private assertOpen(): void {
-    if (!this.open) throw new WordBombError("NOT_IN_ROOM", `app room ${this.id} is closed`);
+    if (!this.open) throw new WordBombError("NOT_IN_ROOM", `watched room ${this.id} is closed`);
   }
 
   private toPlayer(seat: Seat): Player {
@@ -353,29 +354,34 @@ export class AppRoom extends Emitter<AppRoomEvents> {
 
 const REANNOUNCE_WAIT = 10000;
 
-export class Apps extends Emitter<AppEvents> {
-  private readonly open = new Map<string, { room: AppRoom; controls: AppRoomControls }>();
+export class Watched extends Emitter<WatchedEvents> {
+  private readonly open = new Map<string, { room: WatchedRoom; controls: WatchedRoomControls }>();
   private readonly unconfirmed = new Set<string>();
   private recheckTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly interactions: Interactions,
     private readonly realtime: Realtime | null,
+    session: Session,
   ) {
     super();
     realtime?.on("event", ({ e, d }) => {
+      if ((e !== "app:ev" && e !== "app:room") || !session.capabilities.events) return;
       if (e === "app:ev") this.onEvents(d);
-      else if (e === "app:room") this.onRoom(d);
+      else this.onRoom(d);
     });
     realtime?.on("up", () => this.recheck());
     realtime?.on("closed", () => this.closeAll());
+    session.onCapabilities(({ events }) => {
+      if (!events) this.closeAll();
+    });
   }
 
-  get all(): AppRoom[] {
+  get all(): WatchedRoom[] {
     return [...this.open.values()].map((entry) => entry.room);
   }
 
-  get(id: string): AppRoom | null {
+  get(id: string): WatchedRoom | null {
     return this.open.get(id)?.room ?? null;
   }
 
@@ -428,11 +434,11 @@ export class Apps extends Emitter<AppEvents> {
     this.ensure(key).apply(lines);
   }
 
-  private ensure(key: string): AppRoomControls {
+  private ensure(key: string): WatchedRoomControls {
     const existing = this.open.get(key);
     if (existing) return existing.controls;
-    const holder: { controls?: AppRoomControls } = {};
-    const room = new AppRoom(key, {
+    const holder: { controls?: WatchedRoomControls } = {};
+    const room = new WatchedRoom(key, {
       realtime: this.realtime,
       channel: (r, sink) => this.interactions.attach(r, sink, false),
       bind: (_, controls) => {
@@ -440,10 +446,10 @@ export class Apps extends Emitter<AppEvents> {
       },
     });
     const bound = holder.controls;
-    if (!bound) throw new WordBombError("INVALID", "app room failed to bind");
+    if (!bound) throw new WordBombError("INVALID", "watched room failed to bind");
     this.open.set(key, { room, controls: bound });
-    const relay = this.emit.bind(this) as (event: keyof AppEvents, payload: unknown) => void;
-    for (const name of APP_ROOM_EVENTS) room.on(name, (payload) => relay(name, payload));
+    const relay = this.emit.bind(this) as (event: keyof WatchedEvents, payload: unknown) => void;
+    for (const name of WATCHED_ROOM_EVENTS) room.on(name, (payload) => relay(name, payload));
     room.once("room.close", () => {
       if (this.open.get(key)?.room === room) this.open.delete(key);
     });

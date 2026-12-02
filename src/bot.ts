@@ -1,5 +1,4 @@
 import { Client } from "@colyseus/sdk";
-import { Apps } from "./app.js";
 import { Commands } from "./commands.js";
 import { Cosmetics } from "./cosmetics.js";
 import { Emitter } from "./emitter.js";
@@ -11,11 +10,12 @@ import { Notifications } from "./notifications.js";
 import { Realtime } from "./realtime.js";
 import { ROOM_EVENTS, type GameRoom, type RoomEvents } from "./room.js";
 import { Lobby, Rooms } from "./rooms.js";
-import { Session, type BotKind } from "./session.js";
+import { Session, type Capabilities } from "./session.js";
 import { Comments, Dms, Friends, friendRoom, OwnProfile, Users, type DirectMessage, type FriendRequest, type Invite, type UserLike } from "./social.js";
 import { resolveTarget, type Target, type TargetName } from "./targets.js";
 import type { FriendRoom, Notification, UserRef } from "./types.js";
 import { list, num, record, str } from "./util.js";
+import { Watched } from "./watched.js";
 import { Words } from "./words.js";
 
 const NOTIFY_MAX = 200;
@@ -37,6 +37,7 @@ export interface ReceivedInvite extends Invite {
 export interface BotEvents extends RoomEvents {
   error: Error;
   banned: void;
+  capabilities: Capabilities;
   "realtime.up": void;
   "realtime.down": { code: number; retryInMs: number };
   "room.joined": { room: GameRoom };
@@ -66,7 +67,7 @@ export class WordBomb extends Emitter<BotEvents> {
   readonly notifications: Notifications;
   readonly lobby: Lobby;
   readonly rooms: Rooms;
-  readonly apps: Apps;
+  readonly watched: Watched;
   readonly commands: Commands;
   readonly cosmetics: Cosmetics;
   readonly words: Words;
@@ -84,7 +85,7 @@ export class WordBomb extends Emitter<BotEvents> {
     await bot.session.refresh();
     await Promise.all([
       bot.notifications.prime().catch((e: unknown) => bot.fail(e)),
-      bot.kind === "app" ? Promise.resolve() : bot.friends.list().catch((e: unknown) => bot.fail(e)),
+      bot.capabilities.bot ? bot.friends.list().catch((e: unknown) => bot.fail(e)) : Promise.resolve(),
     ]);
     bot.start();
     return bot;
@@ -108,13 +109,13 @@ export class WordBomb extends Emitter<BotEvents> {
     this.realtime = opts.realtime === false ? null : new Realtime(this.session, opts.clientId ?? "bot");
     this.users = new Users(this.http);
     this.dm = new Dms(this.http, this.users, this.session);
-    this.friends = new Friends(this.http, this.users, this.realtime);
+    this.friends = new Friends(this.http, this.users, this.realtime, () => this.session.allows("bot"));
     this.comments = new Comments(this.http, this.users, this.session);
     this.profile = new OwnProfile(this.http, this.users, this.session);
     this.notifications = new Notifications(this.http);
     this.commands = new Commands(this.http, this.session);
     this.interactions = new Interactions(this.realtime, this.session, this.commands);
-    this.apps = new Apps(this.interactions, this.realtime);
+    this.watched = new Watched(this.interactions, this.realtime, this.session);
     this.lobby = new Lobby(this.client, locale);
     this.rooms = new Rooms(this.client, {
       locale,
@@ -122,7 +123,7 @@ export class WordBomb extends Emitter<BotEvents> {
       keepAlive: opts.keepRoomsAlive !== false,
       rejoin: opts.rejoinRooms !== false,
       myName: () => this.session.me.name,
-      isApp: () => this.session.kind === "app",
+      canSeat: () => this.session.allows("bot"),
       channel: (room, sink) => this.interactions.attach(room, sink, true),
       adopted: (room) => this.adopt(room),
       failed: (e) => this.fail(e),
@@ -132,6 +133,7 @@ export class WordBomb extends Emitter<BotEvents> {
     this.avatar = new ImageSlot(this.http, "avatar");
     this.banner = new ImageSlot(this.http, "banner");
     this.background = new ImageSlot(this.http, "background");
+    this.session.onCapabilities((capabilities) => this.onCapabilities(capabilities));
   }
 
   get me(): Readonly<UserRef> {
@@ -142,12 +144,12 @@ export class WordBomb extends Emitter<BotEvents> {
     return this.session.token;
   }
 
-  get kind(): BotKind {
-    return this.session.kind;
+  get capabilities(): Readonly<Capabilities> {
+    return this.session.capabilities;
   }
 
   async notify(user: UserLike, text: string): Promise<void> {
-    if (this.kind !== "app") throw new WordBombError("FORBIDDEN", "only applications send notifications");
+    if (!(await this.session.allows("events"))) throw new WordBombError("EVENTS_OFF", "notifications need events: declare them in wordbomb.json and publish it with npx @wordbombio/sdk publish");
     const body = text.trim();
     if (!body || body.length > NOTIFY_MAX) throw new WordBombError("INVALID", `notification text must be 1 to ${NOTIFY_MAX} characters`);
     await this.http.post("player", "/apps/notify", { to: await this.users.resolve(user), text: body });
@@ -175,6 +177,12 @@ export class WordBomb extends Emitter<BotEvents> {
     rt.connect();
   }
 
+  private onCapabilities(capabilities: Readonly<Capabilities>): void {
+    if (capabilities.bot) this.friends.list().catch((e: unknown) => this.fail(e));
+    else this.friends.online.clear();
+    this.emit("capabilities", { ...capabilities });
+  }
+
   private fail(e: unknown): void {
     this.emit("error", e instanceof Error ? e : new WordBombError("HTTP", String(e)));
   }
@@ -197,7 +205,7 @@ export class WordBomb extends Emitter<BotEvents> {
   }
 
   private async pendingRequests(): Promise<void> {
-    if (this.kind === "app") return;
+    if (!this.capabilities.bot) return;
     const { incoming } = await this.friends.list();
     for (const from of incoming) this.request(from);
   }

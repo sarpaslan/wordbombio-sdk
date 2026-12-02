@@ -119,7 +119,7 @@ export interface ChatMessage {
   whisperBack(text: string): void;
 }
 
-export type LeaveReason = "left" | "closed" | "kicked" | "banned" | "joinTooFast" | "botsNotAllowed" | "disconnected" | "restart";
+export type LeaveReason = "left" | "closed" | "kicked" | "banned" | "joinTooFast" | "botsNotAllowed" | "botOff" | "disconnected" | "restart";
 
 export interface RestartInfo {
   roomId: string;
@@ -853,6 +853,7 @@ export class GameRoom extends Emitter<RoomEvents> {
     else if (code === CLOSE.BANNED) reason = "banned";
     else if (code === CLOSE.JOIN_TOO_FAST) reason = "joinTooFast";
     else if (code === CLOSE.BOTS_NOT_ALLOWED) reason = "botsNotAllowed";
+    else if (code === CLOSE.BOT_OFF) reason = "botOff";
     else if (this.restartPending) reason = "restart";
     else if (code === CLOSE.NORMAL || code === 1000) reason = "closed";
     this.emit("room.closed", { room: this, reason, code });

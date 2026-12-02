@@ -5,9 +5,9 @@ import { VERSION } from "./version.js";
 
 const BOT_TS = `import { WordBomb, WordList } from "@wordbombio/sdk";
 
-const key = process.env.WORDBOMB_BOT_KEY;
+const key = process.env.WORDBOMB_KEY;
 const target = process.env.WORDBOMB_TARGET === "local" ? "local" : "prod";
-if (!key) throw new Error("put WORDBOMB_BOT_KEY in .env (create a key at https://wordbomb.io/bots)");
+if (!key) throw new Error("put WORDBOMB_KEY in .env (create an application in the Applications tab at https://wordbomb.io/bots)");
 
 const locale = process.env.WORDBOMB_LOCALE || "en-US";
 const spec = process.env.WORDBOMB_WORDS;
@@ -39,10 +39,11 @@ bot.on("room.joined", ({ room }) => {
 
 bot.on("error", (e) => console.error(e.message));
 
-await bot.rooms.create({ mode: 0, private: false });
+if (bot.capabilities.bot) await bot.rooms.create({ mode: 0, private: false });
+else console.log("Bot is off: turn it on in the application's Settings page in the Applications tab to sit in rooms");
 `;
 
-const ENV_EXAMPLE = `WORDBOMB_BOT_KEY=
+const ENV_EXAMPLE = `WORDBOMB_KEY=
 WORDBOMB_TARGET=prod
 WORDBOMB_LOCALE=en-US
 # optional: word lists autoplay tries before asking the server, one per language, one word per line: en-US=./en.txt,tr-TR=./tr.txt
@@ -50,9 +51,9 @@ WORDBOMB_WORDS=
 `;
 
 const AGENTS_POINTER = `
-## Word Bomb bot
+## Word Bomb application
 
-This project is a Word Bomb bot built on \`@wordbombio/sdk\`. Before changing bot code, read \`node_modules/@wordbombio/sdk/AGENTS.md\`: it explains the API, every event name, the rules bots must follow and how to run things. The \`wordbomb\` MCP server in \`.mcp.json\` lets you drive the bot account directly.
+This project is a Word Bomb application built on \`@wordbombio/sdk\`. Before changing its code, read \`node_modules/@wordbombio/sdk/AGENTS.md\`: it explains the API, every event name, the rules applications must follow, publishing with \`wordbomb publish\` and how to run things. The \`wordbomb\` MCP server in \`.mcp.json\` lets you drive the application directly.
 `;
 
 const PACKAGE_JSON = {
@@ -139,7 +140,7 @@ export async function init(dir: string): Promise<string> {
     ...log,
     "",
     "next:",
-    "  1. create a bot at https://wordbomb.io/bots and paste its key into .env",
+    "  1. create an application in the Applications tab at https://wordbomb.io/bots, turn Bot on in its Settings page and paste its key into .env",
     "  2. npm install",
     "  3. npm start",
     "agents: the wordbomb MCP server in .mcp.json reads the same .env from this folder",

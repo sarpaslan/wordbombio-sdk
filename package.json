@@ -1,7 +1,7 @@
 {
   "name": "@wordbombio/sdk",
-  "version": "0.3.0",
-  "description": "Build official bots for Word Bomb with a bot key",
+  "version": "1.0.0",
+  "description": "Build Word Bomb applications: bots that play, game events, slash commands, modes and scenarios",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -42,11 +42,13 @@
     "wordbomb",
     "word bomb",
     "bot",
+    "application",
     "mcp",
     "sdk"
   ],
   "dependencies": {
     "@colyseus/sdk": "^0.18.2",
+    "esbuild": "^0.27.0",
     "msgpackr": "^2.0.1"
   },
   "devDependencies": {
