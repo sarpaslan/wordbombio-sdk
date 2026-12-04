@@ -64,7 +64,7 @@ function nameOf(value: unknown, path: string): string {
   return name;
 }
 
-export function textOf(value: unknown, path: string, max: number): string {
+function textOf(value: unknown, path: string, max: number): string {
   if (typeof value !== "string" || !value.trim()) throw invalid(path, "is required");
   if (value.length > max) throw invalid(path, `is ${value.length} characters, the limit is ${max}`);
   if (LINK.test(value)) throw invalid(path, "can't contain links");

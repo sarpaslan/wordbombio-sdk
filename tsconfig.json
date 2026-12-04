@@ -19,12 +19,7 @@
     "verbatimModuleSyntax": true,
     "declaration": true,
     "outDir": "dist",
-    "resolveJsonModule": true,
-    "paths": {
-      "@wordbombio/sdk/modules/*": [
-        "./src/modules/*"
-      ]
-    }
+    "resolveJsonModule": true
   },
   "include": [
     "src",

@@ -7,7 +7,7 @@ const target = process.env.WORDBOMB_TARGET === "local" ? "local" : "prod";
 const SAVE = "./hyphen-champion.json";
 
 if (!key) {
-  console.error("set WORDBOMB_KEY to the key of an application with events (publish examples/publish first), then: npm run example:hyphens");
+  console.error("set WORDBOMB_KEY to the key of an application with events on, then: npm run example:hyphens");
   process.exit(1);
 }
 
@@ -64,7 +64,7 @@ function onEnd({ room }: GameEnd<AnyRoom>): void {
 
 const bot = await WordBomb.connect({ key, target });
 if (!bot.capabilities.events) {
-  console.error(`${bot.me.name} has no events yet. Publish a version that declares them: npx @wordbombio/sdk publish examples/publish`);
+  console.error(`${bot.me.name} has events off. Turn them on with the events toggle on its Settings page in the Applications tab`);
   await bot.close();
   process.exit(1);
 }
@@ -74,7 +74,7 @@ await bot.commands.set([
 console.log(`logged in as ${bot.me.name}, ${records.size} players on record`);
 
 bot.on("capabilities", ({ events }) => {
-  if (!events) console.log("events are off, so no rooms are watched until a version with events is live again");
+  if (!events) console.log("events are off, so no rooms are watched until they're turned on again");
 });
 
 bot.watched.on("room.open", ({ room }) => console.log(`watching ${room.id}`));

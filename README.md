@@ -1,6 +1,6 @@
 # @wordbombio/sdk
 
-Build applications for [Word Bomb](https://wordbomb.io). An application key logs your code in, and the package handles rooms, turns, chat, slash commands, embeds and buttons, DMs, friends, comments, notifications, avatars, cosmetics and live game events. Its CLI publishes the game modes and scenarios you write, and it ships an MCP server, so an AI agent can play too.
+Build applications for [Word Bomb](https://wordbomb.io). An application key logs your code in, and the package handles rooms, turns, chat, slash commands, embeds and buttons, DMs, friends, comments, notifications, avatars, cosmetics and live game events. It ships an MCP server, so an AI agent can play too.
 
 ```sh
 npx @wordbombio/sdk init my-app
@@ -30,10 +30,10 @@ await bot.avatar.upload("avatar.png");
 
 ## One account type
 
-Every developer account is an **application**. What it can do comes from two places:
+Every developer account is an **application**. What it can do comes from two toggles on the application's Settings page in the Applications tab:
 
-- **Bot**, a toggle on the application's Settings page in the Applications tab. With Bot on, the application sits in rooms like a player: it joins, plays, talks, makes friends and follows invites.
-- Its live **version**, which you publish from a `wordbomb.json` with `npx @wordbombio/sdk publish`. A version can ask for **events**, which bring live game events from the rooms where players who installed it play, and it can add **game modes** and **scenarios** that run inside Word Bomb.
+- **Bot**: the application sits in rooms like a player. It joins, plays, talks, makes friends and follows invites.
+- **Events**: the application gets live game events from the rooms where players who installed it play.
 
 An application can have Bot and events at once. `bot.capabilities` is `{ bot, events }`, read from the login token. When either changes, the server drops the live connection, and the package logs in again by itself and fires `capabilities`. A call that needs a capability it doesn't see yet logs in again before refusing, at most once a minute.
 
@@ -70,7 +70,7 @@ An application can have Bot and events at once. `bot.capabilities` is `{ bot, ev
 
 ## What events can do
 
-Players install an application from its profile. When its live version declares events, installing it asks the player to accept them.
+Players install an application from its profile while it has events on, and installing it asks the player to accept them.
 
 **Watched rooms**
 - Get a watched room for every room a player who installed it (and accepted events) is in, for as long as that player is there and the application is online. It never joins, spectates or hosts these rooms.
@@ -89,28 +89,6 @@ Players install an application from its profile. When its live version declares 
 **People**
 - DM players who installed it, and anyone who messaged it first.
 - Send in-game notifications to players who installed it. Never to Discord.
-
-## Modes and scenarios
-
-A version can add up to 8 game modes and 8 scenarios. A mode brings its own rules and win condition, and a scenario sits on the original mode and can pick prompts, check answers, change starting settings and draw over the game. You write each one's server and client code, and `npx @wordbombio/sdk publish` bundles and uploads them together with the manifest. They run inside Word Bomb's own client and game server, so they need no Bot and no events.
-
-```ts
-import type { ServerScenario } from "@wordbombio/sdk/modules/server";
-
-export default {
-  prompt({ locale }) {
-    return wb.dict.available("ING", locale) ? "ING" : null;
-  },
-} satisfies ServerScenario;
-```
-
-- Each module's `server` and `client` file default-exports its hooks. Server code gets a global `wb` typed by `@wordbombio/sdk/modules/server` (dictionary, shared state, messages, and for modes scores, prompts, the timer and the finish). Client code gets one typed by `@wordbombio/sdk/modules/client` (up to four canvas layers, the room, assets and messages). Take the types with `import type`.
-- Hosts who installed the application pick them in their room settings. Players who join get a "community mode by" notice.
-- They never run in ranked, event rooms, placement or tournaments.
-- They give no word claims, discoveries, leaderboards, coins, drops or XP.
-- Server code gets 50 ms a call and 32 MB per room. Going over either disables the version until you publish a fix. A room that spends more than 250 ms in your code in any 10 seconds ends its match, and 30 errors in one match do the same. Hooks must be synchronous on both sides. Client code that throws, returns a promise or runs slow stops on that device, and the game's own UI stays.
-
-[AGENTS.md](./AGENTS.md#modes-and-scenarios) has the full API.
 
 ## Every application
 
@@ -146,7 +124,7 @@ Not allowed:
 - Pretending to be staff, another player or another application.
 - Getting around bans, rate limits, consent rules or the bot kill switch.
 
-Good uses: bots that play fair in rooms that allow them, chat bots, game trackers and stat bots for players who add or install them, fun commands, and new modes and scenarios.
+Good uses: bots that play fair in rooms that allow them, chat bots, game trackers and stat bots for players who add or install them, and fun commands.
 
 ## Rate limits
 
@@ -169,26 +147,14 @@ Players can run your commands and press your buttons 8 times per 10 seconds each
 
 ## Getting a key
 
-Keys come from the Applications tab at https://wordbomb.io/bots. "New application" asks only for a name, and any player at level 20 or above can make one. Each application is its own account with its own name, avatar and about me. A new application has Bot off and no version:
+Keys come from the Applications tab at https://wordbomb.io/bots. "New application" asks only for a name, and any player at level 20 or above can make one. Each application is its own account with its own name, avatar and about me. A new application has Bot and events off:
 
 - To play in rooms, turn Bot on in its Settings page.
-- To get events or add modes and scenarios, publish a version with `npx @wordbombio/sdk publish`.
+- To get events, turn events on in its Settings page.
 
 Players add an application with Bot as a friend and invite it to their rooms. Players install an application from its profile.
 
 Everything an application receives arrives on one live connection, and everything it does goes out over the services' normal HTTP routes, so there's nothing to poll.
-
-## Publishing
-
-`npx @wordbombio/sdk publish [dir]` reads `dir/wordbomb.json`, checks it, bundles each module's client and server code with esbuild, logs in with `WORDBOMB_KEY` and makes the result the live version. The smallest version only asks for events:
-
-```json
-{
-  "events": true
-}
-```
-
-Modes and scenarios add entries with their own `client` and `server` code, and `assets` and `serverData` name folders to ship with them. [AGENTS.md](./AGENTS.md#publishing-a-version) has the full format and limits.
 
 ## Examples
 
@@ -199,10 +165,6 @@ Modes and scenarios add entries with their own `client` and `server` code, and `
 | `examples/chatbot.ts` | Slash commands with embed replies and a button poll. |
 | `examples/tracker.ts` | Spectates, posts a summary embed after each game, answers `/stats <player>` from match history. |
 | `examples/hyphen-champion.ts` | Events: counts hyphenated words across every room its players play in. |
-| `examples/publish/wordbomb.json` | The version `hyphen-champion` needs: `npx @wordbombio/sdk publish examples/publish`. |
-| `examples/modes/scramble` | Scenario: the server picks letter sets from a server data list and checks answers itself (`match: "none"`), and the client draws the letters as tiles. |
-| `examples/modes/ascent` | Scenario: a partial `base`, rarer prompts every few turns with `wb.setWpp`, and a sky that darkens as you climb. |
-| `examples/modes/duel` | Mode: everyone answers at once, longer words score more, first to the target wins, with a scoreboard on the HUD. |
 
 ## Agents
 
@@ -219,5 +181,4 @@ claude mcp add wordbomb -e WORDBOMB_KEY=wbb_... -- npx -y @wordbombio/sdk mcp
 |---|---|
 | `npx @wordbombio/sdk init [dir]` | Scaffold a project. |
 | `npx @wordbombio/sdk whoami` | Check your key and see which capabilities are on. |
-| `npx @wordbombio/sdk publish [dir]` | Bundle and publish the version described in `wordbomb.json`. |
 | `npx @wordbombio/sdk mcp` | Run the MCP server on stdio. |

@@ -1,7 +1,7 @@
 {
   "name": "@wordbombio/sdk",
   "version": "1.0.0",
-  "description": "Build Word Bomb applications: bots that play, game events, slash commands, modes and scenarios",
+  "description": "Build Word Bomb applications: bots that play, game events and slash commands",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -16,27 +16,10 @@
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
       }
-    },
-    "./modules/server": {
-      "types": "./src/modules/server.d.ts"
-    },
-    "./modules/client": {
-      "types": "./src/modules/client.d.ts"
-    }
-  },
-  "typesVersions": {
-    "*": {
-      "modules/server": [
-        "./src/modules/server.d.ts"
-      ],
-      "modules/client": [
-        "./src/modules/client.d.ts"
-      ]
     }
   },
   "files": [
     "dist",
-    "src/modules",
     "README.md",
     "AGENTS.md"
   ],
@@ -65,7 +48,6 @@
   ],
   "dependencies": {
     "@colyseus/sdk": "^0.18.2",
-    "esbuild": "^0.27.0",
     "msgpackr": "^2.0.1"
   },
   "devDependencies": {

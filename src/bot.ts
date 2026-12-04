@@ -149,7 +149,7 @@ export class WordBomb extends Emitter<BotEvents> {
   }
 
   async notify(user: UserLike, text: string): Promise<void> {
-    if (!(await this.session.allows("events"))) throw new WordBombError("EVENTS_OFF", "notifications need events: declare them in wordbomb.json and publish it with npx @wordbombio/sdk publish");
+    if (!(await this.session.allows("events"))) throw new WordBombError("EVENTS_OFF", "notifications need events, and the application's owner turns them on with the events toggle on the Settings page in the Applications tab");
     const body = text.trim();
     if (!body || body.length > NOTIFY_MAX) throw new WordBombError("INVALID", `notification text must be 1 to ${NOTIFY_MAX} characters`);
     await this.http.post("player", "/apps/notify", { to: await this.users.resolve(user), text: body });

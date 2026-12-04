@@ -53,7 +53,7 @@ WORDBOMB_WORDS=
 const AGENTS_POINTER = `
 ## Word Bomb application
 
-This project is a Word Bomb application built on \`@wordbombio/sdk\`. Before changing its code, read \`node_modules/@wordbombio/sdk/AGENTS.md\`: it explains the API, every event name, the rules applications must follow, publishing with \`wordbomb publish\` and how to run things. The \`wordbomb\` MCP server in \`.mcp.json\` lets you drive the application directly.
+This project is a Word Bomb application built on \`@wordbombio/sdk\`. Before changing its code, read \`node_modules/@wordbombio/sdk/AGENTS.md\`: it explains the API, every event name, the rules applications must follow and how to run things. The \`wordbomb\` MCP server in \`.mcp.json\` lets you drive the application directly.
 `;
 
 const PACKAGE_JSON = {
