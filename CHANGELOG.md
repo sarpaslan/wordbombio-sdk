@@ -2,10 +2,34 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
-## 2.0.1 - 2026-12-05
+## 2.1.0 - 2026-12-05
+
+### Breaking
+
+- `cpm` is gone from `turn.play`, `turn.answer`, `room.play`, `room.answer`, `room.type` and autoplay, and so is `autoplayer.cpm`. Everything that types takes one config, `typing: { speed, jitter, typos, typoPause }`: set it once with `WordBomb.connect({ typing })` and override it on a call with `room.type(word, typing)`, `play(word, { typing })`, `answer({ typing })`, `autoplay({ typing })` or the settable `autoplayer.typing`.
+- `room.type(word, typing?)` takes the typing config as its second argument instead of `{ cpm, signal }`.
+- `room.clearInput()` returns a promise that resolves true once the clear went out, and it stops typing still going in that room.
+- `submit(word)` only sends the word `room.type` just finished typing this turn, once, and rejects with `INVALID` for anything else, so nothing gets answered without being typed. `play(word)` types and submits.
+- Setting `autoplayer.typing` checks it like any `typing` and throws `INVALID` on a bad one, instead of failing every turn after.
+- MCP `submit_word`, `answer_turn` and `autoplay` take a `typing` object instead of `cpm`. `submit_word` and `answer_turn` use the typing set with `autoplay` instead of 400 cpm.
+
+### Added
+
+- Typing that looks human: `jitter` varies each key's delay, `typos` is the chance per word of one typo on a QWERTY neighbour fixed with one backspace, and `typoPause` is how long that takes to notice. Out-of-range values are clamped, and anything that isn't a number throws `INVALID`.
+- Limits no typing config changes: at least 50 ms between keystrokes, at most one typo per word, never more than the word plus one character in the box, typing stops the moment the turn ends or the room closes, and typing that wouldn't finish before the turn's deadline drops the typo and jitter and speeds up to fit.
+- `friends.ready` fires with the friends online each time the list arrives after the live connection opens or reopens. `bot.friends.ready()` resolves the current connection's list, and without Bot it resolves `[]` at once.
+- The `Typing` type.
+
+### Changed
+
+- `room.config` has `timer` and `regen`, and `room.settings` fires when they change.
+- `bot.friends.online` is refilled from each new list, so friends who went offline while the connection was down drop out.
+- `connect` opens the live connection once the startup state has loaded, so friends' names are known when the list arrives.
+- `play` and `answer` resolve `busy` when a newer `type`, `play`, `answer` or `clearInput` takes over the input box while the turn is still on.
 
 ### Fixed
 
+- `room.settings` could lose a setting: it sent `locked`, then `mode` and `language`, then every other key, each in its own message 300 ms apart, and the server drops settings messages closer than 250 ms, so network jitter could eat one. It now sends `mode`, `language` and the first other key in one message and each remaining key only after the server confirmed the one before. It resolves once every change is in, and calls on one room queue.
 - 28-character user ids of older accounts are treated as ids again, not usernames.
 
 ## 2.0.0 - 2026-12-04
@@ -30,7 +54,7 @@ Ships with the Word Bomb applications update. There's no compatibility layer, so
 - `dm.send`, `dm.sendToChat` and `DirectMessage.reply` resolve the message id. `bot.friends.online` values are `{ name, status, room }`. `Profile.clan` is `{ id, tag } | null`.
 - Text over a limit throws `INVALID` instead of being cut short (chat 255, DMs 400, comments 500), and so do out-of-range `rooms.create` options. HTTP 400 maps to `INVALID`. A masked prompt on `turn.answer` is `NOT_FOUND`.
 - MCP `spectate` takes `on`.
-- User ids are recognised as 17 to 20 digits (and, since 2.0.1, 28-character ids of older accounts); anything else is a username.
+- User ids are recognised as 17 to 20 digits (and, since 2.1.0, 28-character ids of older accounts); anything else is a username.
 - Embed URLs over 1024 characters throw `INVALID`.
 
 ### Added

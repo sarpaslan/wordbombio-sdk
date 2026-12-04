@@ -19,7 +19,7 @@ npm start
 ```ts
 import { WordBomb } from "@wordbombio/sdk";
 
-const bot = await WordBomb.connect({ autoplay: true, acceptFriends: true, followInvites: true });
+const bot = await WordBomb.connect({ autoplay: true, typing: { speed: 300, jitter: 0.25, typos: 0.05 }, acceptFriends: true, followInvites: true });
 
 bot.command({ name: "ping", description: "Check that I'm awake" }, (cmd) => cmd.reply("pong"));
 
@@ -28,13 +28,13 @@ bot.on("game.end", ({ room, podium }) => room.post(`${podium[0]?.name ?? "nobody
 if (bot.capabilities.seat) await bot.rooms.create();
 ```
 
-`connect()` reads `WORDBOMB_KEY`, `WORDBOMB_TARGET` (default `prod`) and `WORDBOMB_LANGUAGE` (default `en-US`) from the environment.
+`connect()` reads `WORDBOMB_KEY`, `WORDBOMB_TARGET` (default `prod`) and `WORDBOMB_LANGUAGE` (default `en-US`) from the environment. `typing` sets how it types everywhere: `speed` in characters per minute, `jitter` between keys and the odd typo (`typos`) fixed with a backspace ([AGENTS.md, Typing](./AGENTS.md#typing)).
 
 ## What an application can do
 
 Every application is one account with two toggles on its Settings page in the Applications tab:
 
-- **Bot**: it sits in rooms like a player. It joins up to 10 rooms at once (waiting in at most one with no humans in it), plays turns in any language without a dictionary (the server hands it a word on its own turn), hosts and runs its own rooms, chats, accepts friends, follows invites, plays DM chat games and comes back by itself after drops and server restarts.
+- **Bot**: it sits in rooms like a player. It joins up to 10 rooms at once (waiting in at most one with no humans in it), plays turns in any language without a dictionary (the server hands it a word on its own turn) and types them like a person, hosts and runs its own rooms, chats, accepts friends, follows invites, plays DM chat games and comes back by itself after drops and server restarts.
 - **Events**: players install it, and it gets live, server-truth game events from every room they play in, posts to them (only installers see it) and can notify and DM them.
 
 Both get:
@@ -53,7 +53,7 @@ Run any of them from this repo with `npm run example examples/<file>` after putt
 
 | | |
 |---|---|
-| `examples/simple.ts` | The smallest Bot: accepts friends, follows invites, greets players and answers its turns with words from the server. |
+| `examples/simple.ts` | The smallest Bot: accepts friends, follows invites, greets players and answers its turns with words from the server, typed with a little jitter and the odd typo. |
 | `examples/autoplayer.ts` | Autoplays in any language, tries optional word lists first and switches language on `!lang`. |
 | `examples/host.ts` | Creates and hosts a room, starts games once enough players are in, and runs `/go`. |
 | `examples/chatbot.ts` | Slash commands with string and embed replies, and a button poll. |

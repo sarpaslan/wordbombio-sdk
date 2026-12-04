@@ -18,8 +18,9 @@ import { Lobby, RoomRegistry, type Rooms } from "./rooms.js";
 import { Session, type Capabilities } from "./session.js";
 import { Comments, directMessage, Dms, Friends, friendRoom, Names, OwnProfile, Users, type ChatGameKind, type DirectMessage, type FriendRequest, type Invite, type UserLike } from "./social.js";
 import { resolveTarget, type Target, type TargetName } from "./targets.js";
-import type { FriendRoom, Notification, Room, UserRef } from "./types.js";
-import { list, num, plain, record, remember, str } from "./util.js";
+import type { Friend, FriendRoom, Notification, Room, UserRef } from "./types.js";
+import { DEFAULT_TYPING, resolveTyping, type Typing } from "./typing.js";
+import { num, plain, record, remember, str } from "./util.js";
 import { WatchedRooms } from "./watched.js";
 import { Words } from "./words.js";
 
@@ -31,6 +32,7 @@ export interface ConnectOptions {
   key?: string;
   target?: TargetName | Target;
   language?: string;
+  typing?: Typing;
   autoplay?: boolean | AutoplayOptions;
   acceptFriends?: boolean;
   followInvites?: boolean;
@@ -69,6 +71,7 @@ export interface BotEvents extends SharedRoomEvents<Room>, SeatedEvents {
   "friend.online": { id: string; name: string; status: string };
   "friend.offline": { id: string; name: string };
   "friend.room": { id: string; name: string; room: FriendRoom | null };
+  "friends.ready": Friend[];
   "invite.received": ReceivedInvite;
   "chatgame.invite": ChatGameInvite;
   "chatgame.state": ChatGameEvents["state"];
@@ -116,8 +119,8 @@ export class WordBomb extends Emitter<BotEvents> {
   static async connect(opts: ConnectOptions = {}): Promise<WordBomb> {
     const bot = new WordBomb(opts);
     await bot.session.refresh();
-    bot.start();
     await Promise.all([bot.feed.prime().catch((e: unknown) => bot.fail(e)), bot.pendingRequests().catch((e: unknown) => bot.fail(e))]);
+    bot.start();
     return bot;
   }
 
@@ -126,7 +129,9 @@ export class WordBomb extends Emitter<BotEvents> {
     const env = readEnv();
     const target = resolveTarget(opts.target ?? targetName(env.target));
     this.language = opts.language?.trim() || env.language;
+    const typing = resolveTyping(DEFAULT_TYPING, opts.typing);
     this.autoplayWith = opts.autoplay === true ? {} : opts.autoplay || null;
+    if (this.autoplayWith) resolveTyping(typing, this.autoplayWith.typing, "autoplay.typing");
     this.acceptFriends = opts.acceptFriends === true;
     this.followInvites = opts.followInvites === true;
     this.session = new Session(
@@ -143,7 +148,7 @@ export class WordBomb extends Emitter<BotEvents> {
     this.realtime = opts.realtime === false ? null : new Realtime(this.session, opts.clientId ?? "bot");
     this.users = new Users(this.http, this.names);
     this.dm = new Dms(this.http, this.users, this.names, this.session);
-    this.friends = new Friends(this.http, this.users, this.names, this.realtime, () => this.session.allows("seat"));
+    this.friends = new Friends(this.http, this.users, this.names, this.realtime, this.session, (friends) => this.emit("friends.ready", friends));
     this.comments = new Comments(this.http, this.users, this.names, this.session);
     this.profile = new OwnProfile(this.http, this.users, this.session);
     this.notifications = new Notifications(this.http);
@@ -167,6 +172,7 @@ export class WordBomb extends Emitter<BotEvents> {
     this.registry = new RoomRegistry(this.client, lobby, {
       language: this.language,
       keepAlive: opts.keepRoomsAlive !== false,
+      typing,
       rejoin: opts.rejoinRooms !== false,
       realtime: this.realtime,
       interactions: this.interactions,
@@ -262,10 +268,6 @@ export class WordBomb extends Emitter<BotEvents> {
     else console.error(`[wordbomb] ${err instanceof WordBombError ? `${err.code}: ` : ""}${err.message}`);
   }
 
-  private friendName(id: string): string {
-    return this.names.get(id) || "a friend";
-  }
-
   private request(from: UserRef): void {
     if (this.requests.has(from.id)) return;
     let accepting: Promise<void> | null = null;
@@ -304,7 +306,7 @@ export class WordBomb extends Emitter<BotEvents> {
   private onInvite(data: Record<string, unknown>): void {
     const fromId = str(data.fromId);
     if (!fromId) return;
-    const from = { id: fromId, name: str(data.fromName) || this.friendName(fromId) };
+    const from = { id: fromId, name: str(data.fromName) || this.names.friend(fromId) };
     this.names.set(from.id, from.name);
     const roomId = str(data.roomId) || null;
     let joining: Promise<GameRoom> | null = null;
@@ -340,11 +342,6 @@ export class WordBomb extends Emitter<BotEvents> {
         this.onInbox(d);
         return;
       case "friends:init":
-        for (const entry of list(data.online)) {
-          const f = record(entry);
-          const fid = str(f.id);
-          if (fid) this.friends.online.set(fid, { name: this.friendName(fid), status: str(f.status, "online"), room: friendRoom(f.room) });
-        }
         if (num(data.requestsCount) > 0) this.pendingRequests().catch((err: unknown) => this.fail(err));
         return;
       case "friend:room": {
@@ -352,20 +349,20 @@ export class WordBomb extends Emitter<BotEvents> {
         const room = friendRoom(data.room);
         const presence = this.friends.online.get(id);
         if (presence) presence.room = room;
-        this.emit("friend.room", { id, name: this.friendName(id), room });
+        this.emit("friend.room", { id, name: this.names.friend(id), room });
         return;
       }
       case "friend:online": {
         if (!id) return;
         const status = str(data.status, "online");
-        this.friends.online.set(id, { name: this.friendName(id), status, room: this.friends.online.get(id)?.room ?? null });
-        this.emit("friend.online", { id, name: this.friendName(id), status });
+        this.friends.online.set(id, { name: this.names.friend(id), status, room: this.friends.online.get(id)?.room ?? null });
+        this.emit("friend.online", { id, name: this.names.friend(id), status });
         return;
       }
       case "friend:offline":
         if (!id) return;
         this.friends.online.delete(id);
-        this.emit("friend.offline", { id, name: this.friendName(id) });
+        this.emit("friend.offline", { id, name: this.names.friend(id) });
         return;
       case "friend:request": {
         const ref = this.userRef(data.friend);

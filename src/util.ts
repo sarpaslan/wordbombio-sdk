@@ -2,8 +2,16 @@ import { WordBombError } from "./errors.js";
 
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export function charDelay(cpm = 300): number {
-  return 60000 / Math.min(Math.max(cpm, 60), 3000);
+export function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
 }
 
 export function str(value: unknown, fallback = ""): string {

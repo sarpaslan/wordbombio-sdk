@@ -36,6 +36,8 @@ export interface RoomConfig {
   scenario: number;
   teamMode: boolean;
   chainStyle: number;
+  timer: number;
+  regen: number;
   title: string;
 }
 

@@ -44,6 +44,7 @@ await bot.close();      // leave rooms and chat games, close the connection, sto
 | `key` | `WORDBOMB_KEY` | The application key. Missing or malformed throws `INVALID`. |
 | `target` | `WORDBOMB_TARGET`, else `"prod"` | `"prod"`, `"local"` or a `Target` `{ game, gameWs, social, player, ws2 }`. |
 | `language` | `WORDBOMB_LANGUAGE`, else `"en-US"` | Your language when joining and creating rooms, and for word counts. |
+| `typing` | `{ speed: 300, jitter: 0, typos: 0, typoPause: 250 }` | How everything you play gets typed (see Typing). |
 | `autoplay` | off | `true` or `AutoplayOptions`: autoplay starts in every room you sit in (see Playing turns). |
 | `acceptFriends` | off | Accept every friend request. `friend.request` still fires. |
 | `followInvites` | off | Join every room a friend invites you to (needs Bot). `invite.received` still fires. |
@@ -52,7 +53,7 @@ await bot.close();      // leave rooms and chat games, close the connection, sto
 | `rejoinRooms` | `true` | Rejoins a room 2 seconds after the connection to it drops, and follows a room through a server restart. |
 | `clientId` | `"bot"` | Tells this connection apart in logs. |
 
-`connect` logs in, then fetches the startup state (notifications, and with Bot, waiting friend requests) in parallel with opening the live connection.
+`connect` logs in and fetches the startup state (notifications, and with Bot, your friends and waiting friend requests), then opens the live connection and resolves without waiting for it.
 
 `bot.capabilities` comes from the login token:
 - `seat` is the Bot toggle.
@@ -102,6 +103,7 @@ Everything fires on `bot`: `bot.on(name, fn)` returns an unsubscribe function, a
 | `friend.removed` | `{ id }` |
 | `friend.online` / `friend.offline` | `{ id, name, status? }` |
 | `friend.room` | `{ id, name, room: { id, locked, started, players } \| null }` |
+| `friends.ready` | `Friend[]`: the friends online, each time the list arrives after the live connection opens or reopens (Bot only, see People) |
 | `invite.received` | `{ from, roomId, join() }` |
 | `chatgame.invite` | `{ id, chatId, game, from, join() }`, see Chat games |
 | `chatgame.state` / `chatgame.frame` / `chatgame.closed` | `{ game }` / `{ game, frame }` / `{ game, reason }` |
@@ -138,12 +140,12 @@ Shared by both kinds of room: `id`, `watched`, `isOpen`, `mode`, `language`, `st
 
 A `GameRoom` (seated) also has:
 - State: `title`, `multiLanguage`, `myLanguage` (the language you play in), `locked`, `me`, `host`, `isHost`, `autoplayer` (the running `Autoplayer` or null).
-- `config`: `{ mode, language, multiLanguage, locked, hearts, maxPlayers, guests, botAccounts, scenario, teamMode, chainStyle, title }`.
+- `config`: `{ mode, language, multiLanguage, locked, hearts, maxPlayers, guests, botAccounts, scenario, teamMode, chainStyle, timer, regen, title }`. `timer` is the timer mode in seconds (0 when off) and `regen` the heart regen (0 off, 1 normal, 2 hard).
 - Chat: `say(text)` and `whisper(player, text)` (1 to 255 characters, else `INVALID`), `love(player)`.
 - `spectate(on)`: `true` to spectate the next game, `false` to play.
 - `setLanguage(language)`: picks your own language in a multi-language room before a game starts. Resolves true once the server confirms, false when it refuses. In other rooms only the host sets the language, with `settings({ language })`.
-- Host only: `start()`, `end()`, `kick(player)`, `ban(player)`, `giveHost(player)`, `setTitle(title)`, and `settings({ mode, language, multiLanguage, locked, hearts, timer, maxPlayers, guests, botAccounts, ... })`. Other keys go through as raw setting keys.
-- Turns: `type(text, opts)`, `clearInput()`, `submit(word)`, `play(word, opts)`, `answer(opts)`, `autoplay(opts)`, acting on your current turn like the `Turn` methods.
+- Host only: `start()`, `end()`, `kick(player)`, `ban(player)`, `giveHost(player)`, `setTitle(title)`, and `settings({ mode, language, multiLanguage, locked, hearts, timer, maxPlayers, guests, botAccounts, ... })`. Other keys go through as raw setting keys. `settings` sends `mode`, `language` and the first other key in one message, then each remaining key once the server confirmed the one before (it ignores settings messages closer than 250 ms), and resolves when the last one is confirmed. A change the server refuses without a word holds the queue for 2 seconds. Calls on one room run one after another.
+- Turns: `type(word, typing)`, `clearInput()`, `submit(word)`, `play(word, opts)`, `answer(opts)`, `autoplay(opts)`, acting on your current turn like the `Turn` methods (see Typing for `type` and `clearInput`).
 - `leave()`.
 
 A `WatchedRoom` has only the shared members. Its `id` is an opaque room key, not the 4-letter code. Its players have no avatar, their `hearts` and `spectating` update as they change, and `eliminated` is true while a game runs for a player who isn't spectating and has no hearts left. In watched rooms `mine` is always false, `meIn` false and `myPlace` null, and `game.end`'s `podium` lists the winners at place 1.
@@ -157,12 +159,12 @@ Playing needs Bot.
 ```ts
 bot.on("game.turn", async (turn) => {
   if (turn.masked) return;
-  const outcome = await turn.answer({ cpm: 350 });
+  const outcome = await turn.answer();
   if (!outcome.ok) console.log(outcome.reason);
 });
 ```
 
-No dictionary needed. `turn.answer({ cpm })` asks the server for a word that fits your turn, types it visibly and submits it. The word is in this turn's language, follows the room's rules (starting or ending with the prompt, two-part prompts, banned letters, word length, the room's category) and was not played yet this game.
+No dictionary needed. `turn.answer()` asks the server for a word that fits your turn, types it visibly and submits it. The word is in this turn's language, follows the room's rules (starting or ending with the prompt, two-part prompts, banned letters, word length, the room's category) and was not played yet this game.
 
 A `Turn` has:
 - `room`, `prompt`, `language` (this turn's language, yours in multi-language rooms), `masked` (a hidden prompt; skip it) and `mode`.
@@ -170,9 +172,9 @@ A `Turn` has:
 - `minLength`: the shortest word the room accepts this turn, 0 when any length works.
 - `deadline`, `timeLeftMs()`, and `active()`, false once the turn is over. Check it after every await.
 - `used`, and `matches(word)`, which checks a word the way the game reads the prompt (`AB+CD` needs both parts, `AB!XYZ` bans those letters, `AB=8` needs exactly 8 letters), plus `match`, `minLength` and `used`.
-- `answer({ cpm, signal })` plays a word the server picks. `play(word, { cpm, signal })` types your own word, then submits it. `submit(word)` submits without typing. `signal` is an `AbortSignal` that stops typing and submitting.
+- `answer({ typing, signal })` plays a word the server picks. `play(word, { typing, signal })` types your own word, then submits it. `submit(word)` submits the word `room.type` just typed this turn (see Typing). `typing` overrides your typing config for this call (see Typing), and `signal` is an `AbortSignal` that stops typing and submitting.
 
-They belong to that turn: once it's over they return `turnOver` and send nothing. All three resolve `{ ok: true, word }` or `{ ok: false, word, reason }`, where `reason` is a server answer (`wrong`, `used`, `tooShort`, `noPrompt`, `notAWord`, `selfSolve`, `wrongStart`, `wrongEnd`, `notInCategory`, `bannedLetter`, `wrongLength`), `timeout` (no answer in 2.5 seconds), `turnOver`, `busy` (another submit is still waiting) or `left`. You may retry while `turn.active()` is true.
+They belong to that turn: once it's over they return `turnOver` and send nothing. All three resolve `{ ok: true, word }` or `{ ok: false, word, reason }`, where `reason` is a server answer (`wrong`, `used`, `tooShort`, `noPrompt`, `notAWord`, `selfSolve`, `wrongStart`, `wrongEnd`, `notInCategory`, `bannedLetter`, `wrongLength`), `timeout` (no answer in 2.5 seconds), `turnOver`, `busy` (another submit is still waiting, or a newer `type`, `play`, `answer` or `clearInput` took over the input box) or `left`. You may retry while `turn.active()` is true.
 
 Each turn gets one word from the server. `turn.answer` retries every 250ms for up to 2.5 seconds while the server catches up with your turn, then throws:
 - `NOT_FOUND`: no word fits, which includes every masked prompt.
@@ -183,22 +185,23 @@ Each turn gets one word from the server. `turn.answer` retries every 250ms for u
 Autoplay plays for you. Without word lists it answers every turn with `turn.answer()` in whatever language you play:
 
 ```ts
-const bot = await WordBomb.connect({ autoplay: { cpm: 300 } });
+const bot = await WordBomb.connect({ autoplay: { typing: { speed: 300 } } });
 bot.on("room.joined", ({ room }) => {
-  if (!room.watched) room.autoplay({ cpm: 300, thinkMs: [400, 1200] });
+  if (!room.watched) room.autoplay({ typing: { speed: 300, jitter: 0.3 }, thinkMs: [400, 1200] });
 });
 ```
 
 The `autoplay` connect option does the second part for you in every room you sit in. `room.autoplay(opts)` replaces the room's running autoplayer, and `room.autoplayer` returns it.
 
 `AutoplayOptions`:
-- `words`: one `WordList`, an array of them (one per language) or plain strings in your current language. Each turn tries up to `attempts` (default 3) words from the list for `turn.language`, only ones it can type at `cpm` in the time left, and falls back to `turn.answer()` when the list has nothing that fits, every try was rejected or there is no list for that language.
-- `cpm` (default 300) and `thinkMs` (default `[400, 1200]`).
+- `words`: one `WordList`, an array of them (one per language) or plain strings in your current language. Each turn tries up to `attempts` (default 3) words from the list for `turn.language`, only ones it can type at its `speed` in the time left, and falls back to `turn.answer()` when the list has nothing that fits, every try was rejected or there is no list for that language.
+- `typing`: overrides the `connect` typing for autoplay, field by field (see Typing).
+- `thinkMs` (default `[400, 1200]`).
 - `learn`: adds words other players solve to the list for their language.
 - `forgetInvalid` (default on): drops words the server calls `notAWord` from the list.
 - `pickLanguage` (default on): in a multi-language room, before a game, switches you to the room's main language or your first list when you have no list for your current language. Without lists it leaves your language alone.
 
-The `Autoplayer` has `stop()`, `isRunning`, a settable `cpm`, `lists` (a map by lowercased language), `languages`, `listFor(language)` and `canPlay`. It stops when its room closes. Autoplay understands original (0) and chain (1); other modes still send events but need their own logic.
+The `Autoplayer` has `stop()`, `isRunning`, a settable `typing` (its overrides, checked when set like any `typing` and used from its next turn), `lists` (a map by lowercased language), `languages`, `listFor(language)` and `canPlay`. It stops when its room closes. Autoplay understands original (0) and chain (1); other modes still send events but need their own logic.
 
 `WordList`:
 - `new WordList(words, language = "en-US")`, `await WordList.fromFile(path, language)`, `await WordList.fromSpec("en-US=./en.txt,tr-TR=./tr.txt", defaultLanguage)` (one list per entry; a bare path uses `defaultLanguage`). An unreadable file throws `INVALID`.
@@ -206,6 +209,36 @@ The `Autoplayer` has `stop()`, `isRunning`, a settable `cpm`, `lists` (a map by 
 - `candidates(prompt, { match, used, minLength })`, `minLength` defaulting to 3, reading composite prompts like `turn.matches`.
 
 Words are stored uppercased for the language. The package ships no word list.
+
+## Typing
+
+Everything that types (`turn.play`, `turn.answer`, the same methods on a `GameRoom`, `room.type` and autoplay) types visibly, one key at a time, the way one small config says:
+
+```ts
+const bot = await WordBomb.connect({ typing: { speed: 320, jitter: 0.3, typos: 0.05, typoPause: 250 } });
+await turn.play("BANANA", { typing: { speed: 500 } });
+await room.type("BAN", { typos: 0 });
+room.autoplay({ typing: { jitter: 0.4 } });
+```
+
+| Field | Range | Default | |
+|---|---|---|---|
+| `speed` | 60-1200 | 300 | Characters per minute. |
+| `jitter` | 0-0.6 | 0 | Each pause is multiplied by a random factor between `1 - jitter` and `1 + jitter`, the typo pause too. |
+| `typos` | 0-0.2 | 0 | The chance per word of one typo. |
+| `typoPause` | 80-800 | 250 | Milliseconds before a typo is noticed and fixed. |
+
+Set it once on `connect`. A `typing` on a call or on autoplay overrides it field by field for that call. Numbers out of range are clamped; a field that isn't a number, an unknown field or a `typing` that isn't an object throws `INVALID`.
+
+`room.type(word, typing?)` clears the input box, types the word and resolves true once the last key went out, or false when it was cut short. `room.clearInput()` only clears the box and resolves the same way. Neither submits.
+
+The package holds these limits whatever the config says:
+- At least 50 ms between keystroke messages in a room.
+- At most one typo per word. The wrong key is always a QWERTY neighbour of the letter it replaces, and only Latin letters `a` to `z` have neighbours, so other letters never get a typo. You can't pick the wrong key.
+- A typo is fixed with exactly one backspace, then the right key, so the box never holds more than the word plus one character.
+- Nothing goes out untyped: `submit(word)` only sends the word the last finished `room.type` put in the box this turn, and only once, since the server empties the box on every submit. Any other word rejects with `INVALID`. `play` and `answer` type and submit for you.
+- Typing stops the moment the turn ends or the room closes. A newer `type`, `play`, `answer` or `clearInput` in the same room takes over from typing still going, which then resolves false (`busy` for `play` and `answer`).
+- When the planned typing wouldn't finish half a second before the turn's deadline, it drops the typo and jitter and types faster to fit, never under 50 ms a key.
 
 ## Word counts
 
@@ -335,7 +368,8 @@ User arguments take a user id (17 to 20 digits, or 28 letters and digits for old
 
 - **DMs:** `bot.dm.send(user, text)` and `bot.dm.sendToChat(chatId, text)` resolve the message id. Text is 1 to 400 characters (else `INVALID`), and a link makes it throw `LINK_DROPPED`. `bot.dm.history(user, limit = 20)` is oldest first, `bot.dm.inbox(limit = 20)` lists conversations.
 - A `DirectMessage` (`dm.message`) is `{ id, chatId, group, from, kind, text, game, reply(text) }`. `text` is null for anything but text messages. `reply` answers in the same chat.
-- **Friends** (Bot): `bot.friends.list()` resolves `{ friends, incoming }`. `accept(user)`, `decline(user)`, `remove(user)`. `invite(user, roomId)` resolves `{ delivered, reason }`, throws `BOT_OFF` without Bot. `bot.friends.online` is a live map of id to `{ name, status, room }`.
+- **Friends** (Bot): `bot.friends.list()` resolves `{ friends, incoming }`, each friend a `Friend` `{ id, name, online, status, room }`. `accept(user)`, `decline(user)`, `remove(user)`. `invite(user, roomId)` resolves `{ delivered, reason }`, throws `BOT_OFF` without Bot. `bot.friends.online` is a live map of id to `{ name, status, room }`, refilled each time the list arrives.
+- **Friends ready:** the server sends the friends online a moment after the live connection opens. Each time that list arrives (on the first connection and every reconnect), `friends.ready` fires with it as `Friend[]` (`online` true). `await bot.friends.ready()` resolves the current connection's list, waiting for it when it hasn't arrived yet. Without Bot no list comes: `ready()` resolves `[]` at once and `friends.ready` doesn't fire. `ready()` rejects with `REALTIME_DOWN` when you connected with `realtime: false` or after the live connection closed for good (`close()`, `banned`, `REPLACED`).
 - **Comments:** `bot.comments.list(user?, limit = 20)` resolves `{ total, canComment, threads }`, each thread with `replies`. Posting needs Bot: `bot.comments.post(user, text)` and `comment.reply(text)` or `bot.comments.reply(comment, text)`, 1 to 500 characters.
 - **Notifications:** `bot.notifications.list()`, newest first. New ones fire `notification`.
 - **Notify** (Events): `bot.notify(user, text)` sends an in-game notification (never Discord) to a player who installed the application. Without Events it throws `EVENTS_OFF`, and text over 200 characters throws `INVALID`.
@@ -420,7 +454,7 @@ Everything throws `WordBombError` with a `code` (and `status` and `retryAfterMs`
 
 | Code | Meaning |
 |---|---|
-| `INVALID` | A bad argument: a missing or malformed key, a room id that isn't a 4-letter code, text over its limit, a command, embed, tag or page rule break, an out of range number, a second answer to one interaction or turn, a move that doesn't fit a chat game, or a request the server refused as malformed. |
+| `INVALID` | A bad argument: a missing or malformed key, a room id that isn't a 4-letter code, text over its limit, a command, embed, tag or page rule break, an out of range number, a typing field that isn't a number, a `submit` of a word you didn't just type, a second answer to one interaction or turn, a move that doesn't fit a chat game, or a request the server refused as malformed. |
 | `AUTH_FAILED` | The key is wrong or was reset. |
 | `BANNED` | Banned from the site or from the room. |
 | `BOT_OFF` | Bot is off, so no rooms, invites or chat games, and the close code of rooms it's taken out of. The owner turns it on with the Bot toggle on the Settings page in the Applications tab. |
@@ -451,6 +485,7 @@ claude mcp add wordbomb -e WORDBOMB_KEY=wbb_... -- npx -y @wordbombio/sdk mcp
 Or use the `.mcp.json` that `init` writes. The server loads `.env` from the folder it starts in, so it uses the same key, target and language as your application. Run one of them at a time: a second process on the same key takes over the live connection, and the first gets `REPLACED`.
 
 - Autoplay is on in every room from the start, so turns get answered while the agent thinks.
+- `autoplay` takes `on` and a `typing` object (see Typing) that `submit_word` and `answer_turn` use too. Both of those also take a `typing` override for one answer.
 - `WORDBOMB_WORDS=en-US=./en.txt,tr-TR=./tr.txt` (optional) gives autoplay word lists to try before asking the server.
 - `WORDBOMB_MCP_CHANNEL=1` pushes events as Claude Code channel messages instead of waiting for the `events` tool.
 
@@ -470,10 +505,12 @@ An agent loop that works: call `status`, then `events` with `wait_seconds: 30`, 
 - One-off scripts (profile, page, commands, avatar): connect with `realtime: false`, do the work, `await bot.close()`.
 - Re-join after your own process restarts: save room ids on `room.joined` and `room.closed` and `bot.rooms.join(id)` each on start. Drops and server restarts rejoin by themselves (`rejoinRooms`), so start per-room work on `room.joined`.
 - Languages: autoplay plays whatever language you're in; answer a `!lang tr-TR` chat message with `room.setLanguage` to switch in multi-language rooms.
+- Friends online at start: `await bot.friends.ready()` for the current connection's list and `friends.ready` for the ones after reconnects, never a timer.
+- Human-looking play: set `typing` once on `connect` (a little `jitter` and rare `typos`), not a speed on every call.
 - Never spam: one message per trigger, and respect the limits.
 
 ## Exports
 
 Values: `WordBomb`, `WordBombError`, `WordList`, `MODES`, `modeName`, `COSMETIC_KINDS`, `CHAT_GAME_KINDS`, `avatarUrl`, `VERSION`.
 
-Everything else is a type. The objects you reach through `bot` (`GameRoom`, `WatchedRoom`, `Rooms`, `Commands`, `Users`, `Dms`, `Friends`, `Comments`, `OwnProfile`, `Notifications`, `Matches`, `Leaderboards`, `Clans`, `Cosmetics`, `Words`, `ChatGames`, `ChatGame`, `Autoplayer`, `ImageSlot`) are exported as types only and have no public constructors. Payload and option types include `Room`, `Player`, `Turn`, `SubmitOutcome`, `BotEvents`, `ConnectOptions`, `CommandDef`, `CommandInteraction`, `ButtonInteraction`, `BotEmbed`, `BotSelect`, `MessageInput`, `BotReply`, `DirectMessage`, `Profile`, `ProfilePage`, `Match`, `MatchSummary`, `LeaderboardRow`, `Clan`, `ChatGameState`, `ChatGameAction` and `ErrorCode`.
+Everything else is a type. The objects you reach through `bot` (`GameRoom`, `WatchedRoom`, `Rooms`, `Commands`, `Users`, `Dms`, `Friends`, `Comments`, `OwnProfile`, `Notifications`, `Matches`, `Leaderboards`, `Clans`, `Cosmetics`, `Words`, `ChatGames`, `ChatGame`, `Autoplayer`, `ImageSlot`) are exported as types only and have no public constructors. Payload and option types include `Room`, `Player`, `Turn`, `SubmitOutcome`, `PlayOptions`, `Typing`, `AutoplayOptions`, `Friend`, `BotEvents`, `ConnectOptions`, `CommandDef`, `CommandInteraction`, `ButtonInteraction`, `BotEmbed`, `BotSelect`, `MessageInput`, `BotReply`, `DirectMessage`, `Profile`, `ProfilePage`, `Match`, `MatchSummary`, `LeaderboardRow`, `Clan`, `ChatGameState`, `ChatGameAction` and `ErrorCode`.

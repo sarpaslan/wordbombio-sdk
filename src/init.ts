@@ -6,7 +6,7 @@ import { VERSION } from "./version.js";
 
 const BOT_TS = `import { WordBomb } from "@wordbombio/sdk";
 
-const bot = await WordBomb.connect({ autoplay: true, acceptFriends: true, followInvites: true });
+const bot = await WordBomb.connect({ typing: { speed: 300, jitter: 0.25, typos: 0.05 }, autoplay: true, acceptFriends: true, followInvites: true });
 console.log(\`logged in as \${bot.me.name}\`);
 
 bot.command({ name: "ping", description: "Check that the bot is awake" }, (cmd) => cmd.reply("pong"));

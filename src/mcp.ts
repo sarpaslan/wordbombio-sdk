@@ -10,6 +10,7 @@ import type { ButtonInteraction, CommandInteraction, OptionValue } from "./inter
 import type { GameRoom, SubmitOutcome } from "./room.js";
 import { CHAT_GAME_KINDS, type Comment } from "./social.js";
 import { modeName, type CosmeticKind, type ImageKind, type Player, type ProfilePage, type Room, type UserRef } from "./types.js";
+import { DEFAULT_TYPING, resolveTyping, type Typing } from "./typing.js";
 import { list, num, record, remember, str } from "./util.js";
 import { VERSION } from "./version.js";
 import { WordList } from "./words.js";
@@ -54,6 +55,10 @@ function outcomeText(outcome: SubmitOutcome): string {
   return outcome.word ? `${outcome.word} not accepted: ${outcome.reason}` : `not answered: ${outcome.reason}`;
 }
 
+function typingText(t: Required<Typing>): string {
+  return `typing ${Math.round(t.speed)} cpm, jitter ${t.jitter}, typos ${t.typos}, typo pause ${Math.round(t.typoPause)}ms`;
+}
+
 function optionText(value: OptionValue): string {
   return typeof value === "object" ? who(value) : String(value);
 }
@@ -76,6 +81,17 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 const s = (description: string) => ({ type: "string", description });
 const n = (description: string) => ({ type: "number", description });
 const b = (description: string) => ({ type: "boolean", description });
+
+const typingArg = (description: string) => ({
+  type: "object",
+  description: `${description}. Out of range values are clamped`,
+  properties: {
+    speed: n("characters per minute, 60-1200, default 300"),
+    jitter: n("0-0.6, each key's delay varies by up to this share, default 0"),
+    typos: n("0-0.2, chance per word of one typo fixed with a backspace, default 0"),
+    typoPause: n("ms before a typo gets fixed, 80-800, default 250"),
+  },
+});
 
 function arg(args: Record<string, unknown>, name: string): string {
   const value = str(args[name]).trim();
@@ -102,6 +118,8 @@ function configLine(room: GameRoom): string {
     c.botAccounts ? "bots ok" : "no other bots",
     c.teamMode ? "teams" : "",
     c.scenario ? `scenario ${c.scenario}` : "",
+    c.timer ? `timer ${c.timer}s` : "",
+    c.regen === 0 ? "no heart regen" : c.regen === 2 ? "hard heart regen" : "",
   ]
     .filter(Boolean)
     .join(", ");
@@ -140,7 +158,7 @@ class McpBot {
   readonly ready: Promise<WordBomb>;
   private lists: WordList[] = [];
   private autoplayOn = true;
-  private cpm = 300;
+  private typing: Required<Typing> = { ...DEFAULT_TYPING };
   private readonly buffer: string[] = [];
   private readonly waiters = new Set<() => void>();
   private readonly comments = new Map<string, Comment>();
@@ -191,7 +209,7 @@ class McpBot {
   }
 
   private startAutoplay(room: GameRoom): void {
-    if (this.autoplayOn && room.isOpen) room.autoplay({ words: this.lists, cpm: this.cpm, learn: true });
+    if (this.autoplayOn && room.isOpen) room.autoplay({ words: this.lists, typing: this.typing, learn: true });
     else room.autoplayer?.stop();
   }
 
@@ -199,20 +217,24 @@ class McpBot {
     return !!room.autoplayer?.canPlay;
   }
 
-  setAutoplay(on: boolean | undefined, cpm: number | undefined, rooms: GameRoom[]): string {
-    if (cpm !== undefined) this.cpm = Math.min(Math.max(cpm, 60), 1200);
+  setAutoplay(on: boolean | undefined, typing: unknown, rooms: GameRoom[]): string {
+    this.typing = resolveTyping(this.typing, typing);
     if (on !== undefined) this.autoplayOn = on;
     for (const room of rooms) {
       const player = room.autoplayer;
-      if (this.autoplayOn && player) player.cpm = this.cpm;
+      if (this.autoplayOn && player) player.typing = this.typing;
       else this.startAutoplay(room);
     }
     return this.autoplayStatus;
   }
 
+  typingFor(typing: unknown): Required<Typing> {
+    return resolveTyping(this.typing, typing);
+  }
+
   get autoplayStatus(): string {
     const words = this.lists.map((list) => `${list.language} ${list.size} words`).join(", ");
-    return `autoplay ${this.autoplayOn ? "on" : "off"} (${this.cpm} cpm, ${words ? `your lists first (${words}), then ` : ""}words from the server)`;
+    return `autoplay ${this.autoplayOn ? "on" : "off"} (${typingText(this.typing)}, ${words ? `your lists first (${words}), then ` : ""}words from the server)`;
   }
 
   rememberComment(c: Comment): void {
@@ -479,23 +501,25 @@ function tools(state: McpBot): Record<string, Tool> {
     },
     submit_word: {
       description: "Answer your current turn in a room. Types the word visibly, then submits it, and says whether it was accepted.",
-      inputSchema: inRoom({ word: s("the word"), cpm: n("typing speed, default 400") }, ["word"]),
+      inputSchema: inRoom({ word: s("the word"), typing: typingArg("overrides the autoplay tool's typing for this answer") }, ["word"]),
       async run(args) {
-        return outcomeText(await (await room(args)).play(arg(args, "word"), { cpm: optionalNumber(args, "cpm") ?? 400 }));
+        const typing = state.typingFor(args.typing);
+        return outcomeText(await (await room(args)).play(arg(args, "word"), { typing }));
       },
     },
     answer_turn: {
       description: "Answer your current turn in a room with a word the server picks for you in your language, following the room's rules. Types it visibly, then submits it, and says whether it was accepted. One per turn.",
-      inputSchema: inRoom({ cpm: n("typing speed, default 400") }),
+      inputSchema: inRoom({ typing: typingArg("overrides the autoplay tool's typing for this answer") }),
       async run(args) {
-        return outcomeText(await (await room(args)).answer({ cpm: optionalNumber(args, "cpm") ?? 400 }));
+        const typing = state.typingFor(args.typing);
+        return outcomeText(await (await room(args)).answer({ typing }));
       },
     },
     autoplay: {
-      description: "Let the bot answer turns by itself in every room (on from the start), in any language: from its word lists first when WORDBOMB_WORDS is set, else with words the server picks. Set on and/or typing speed.",
-      inputSchema: obj({ on: b("on or off"), cpm: n("typing speed in characters per minute, 60-1200") }),
+      description: "Let the bot answer turns by itself in every room (on from the start), in any language: from its word lists first when WORDBOMB_WORDS is set, else with words the server picks. Set on and/or typing, which submit_word and answer_turn use too.",
+      inputSchema: obj({ on: b("on or off"), typing: typingArg("how the bot types, changing only the fields you pass") }),
       async run(args) {
-        return state.setAutoplay(typeof args.on === "boolean" ? args.on : undefined, optionalNumber(args, "cpm"), seated(await bot()));
+        return state.setAutoplay(typeof args.on === "boolean" ? args.on : undefined, args.typing, seated(await bot()));
       },
     },
     words_left: {

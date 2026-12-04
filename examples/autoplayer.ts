@@ -6,7 +6,7 @@ const speaks = lists.map((list) => list.language);
 
 const bot = await WordBomb.connect({
   language: speaks[0],
-  autoplay: { words: lists, cpm: 350, learn: true },
+  autoplay: { words: lists, typing: { speed: 350, jitter: 0.3, typos: 0.04 }, learn: true },
   acceptFriends: true,
   followInvites: true,
 });

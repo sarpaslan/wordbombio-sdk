@@ -3,7 +3,7 @@ import { WordBomb } from "@wordbombio/sdk";
 const MIN_PLAYERS = 2;
 const BREAK_MS = 15000;
 
-const bot = await WordBomb.connect({ autoplay: { cpm: 260 } });
+const bot = await WordBomb.connect({ typing: { speed: 260, jitter: 0.2 }, autoplay: true });
 const room = await bot.rooms.create({ mode: 0, hearts: 2, maxPlayers: 8 });
 room.setTitle(`${bot.me.name}'s table`);
 console.log(`hosting room ${room.id}`);

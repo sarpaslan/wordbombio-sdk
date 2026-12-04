@@ -35,6 +35,10 @@ export class Names {
   get(id: string): string {
     return this.names.get(id) ?? "";
   }
+
+  friend(id: string): string {
+    return this.names.get(id) || "a friend";
+  }
 }
 
 export interface Achievements {
@@ -242,16 +246,85 @@ export interface FriendPresence {
   room: FriendRoom | null;
 }
 
+interface Arrival {
+  readonly promise: Promise<Friend[]>;
+  settled: boolean;
+  resolve(friends: Friend[]): void;
+  reject(e: Error): void;
+}
+
+function arrival(): Arrival {
+  let resolve: (friends: Friend[]) => void = () => {};
+  let reject: (e: Error) => void = () => {};
+  const promise = new Promise<Friend[]>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  promise.catch(() => {});
+  const next: Arrival = {
+    promise,
+    settled: false,
+    resolve: (friends) => {
+      next.settled = true;
+      resolve(friends);
+    },
+    reject: (e) => {
+      next.settled = true;
+      reject(e);
+    },
+  };
+  return next;
+}
+
 export class Friends {
   readonly online = new Map<string, FriendPresence>();
+  private arrival = arrival();
+  private ended = false;
 
   constructor(
     private readonly http: Http,
     private readonly users: Users,
     private readonly names: Names,
     private readonly realtime: Realtime | null,
-    private readonly canSeat: () => Promise<boolean>,
-  ) {}
+    private readonly session: Session,
+    announce: (friends: Friend[]) => void,
+  ) {
+    if (!realtime) return;
+    realtime.on("event", ({ e, d }) => {
+      if (e === "friends:init") announce(this.arrived(record(d).online));
+    });
+    realtime.on("up", () => {
+      if (this.session.capabilities.seat) return;
+      this.online.clear();
+      this.next().resolve([]);
+    });
+    realtime.on("down", () => this.next());
+    const ended = () => {
+      this.ended = true;
+      this.next().reject(new WordBombError("REALTIME_DOWN", "the realtime connection closed for good, so no friends list is coming"));
+    };
+    realtime.on("closed", ended);
+    realtime.on("banned", ended);
+    realtime.on("replaced", ended);
+  }
+
+  ready(): Promise<Friend[]> {
+    if (!this.realtime) return Promise.reject(new WordBombError("REALTIME_DOWN", "the friends list comes over the realtime connection (connect without realtime: false)"));
+    if (!this.ended && !this.session.capabilities.seat) return Promise.resolve([]);
+    return this.arrival.promise;
+  }
+
+  private arrived(online: unknown): Friend[] {
+    this.online.clear();
+    for (const entry of list(online)) {
+      const f = record(entry);
+      const id = str(f.id);
+      if (id) this.online.set(id, { name: this.names.friend(id), status: str(f.status, "online"), room: friendRoom(f.room) });
+    }
+    const friends = [...this.online].map(([id, p]) => ({ id, name: p.name, online: true, status: p.status, room: p.room }));
+    this.next().resolve(friends);
+    return friends;
+  }
 
   async list(): Promise<{ friends: Friend[]; incoming: UserRef[] }> {
     const [friends, requests] = await Promise.all([this.http.get("player", "/friends"), this.http.get("player", "/friends/requests")]);
@@ -285,9 +358,14 @@ export class Friends {
 
   async invite(user: UserLike, roomId: string | null): Promise<InviteResult> {
     if (!this.realtime) throw new WordBombError("REALTIME_DOWN", "invites need the realtime connection (connect without realtime: false)");
-    if (!(await this.canSeat())) throw new WordBombError("BOT_OFF", `invites need Bot. ${BOT_OFF_TEXT}`);
+    if (!(await this.session.allows("seat"))) throw new WordBombError("BOT_OFF", `invites need Bot. ${BOT_OFF_TEXT}`);
     const r = record(await this.realtime.request("friend:invite", { friendId: await this.users.resolve(user), roomId }));
     return { delivered: r.delivered === true, reason: str(r.reason) || null };
+  }
+
+  private next(): Arrival {
+    if (this.arrival.settled) this.arrival = arrival();
+    return this.arrival;
   }
 }
 

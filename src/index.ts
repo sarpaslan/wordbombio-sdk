@@ -9,6 +9,7 @@ export type { BotActionRow, BotButton, BotEmbed, BotEmbedField, BotMessage, BotR
 export type { Capabilities } from "./session.js";
 export type { CreateRoomOptions, JoinOptions, Rooms } from "./rooms.js";
 export type { Autoplayer, AutoplayOptions } from "./autoplay.js";
+export type { Typing } from "./typing.js";
 export { WordList } from "./words.js";
 export type { CandidateOptions, PromptMatch, Words } from "./words.js";
 export { CHAT_GAME_KINDS } from "./social.js";

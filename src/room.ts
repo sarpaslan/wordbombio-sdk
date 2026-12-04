@@ -7,7 +7,8 @@ import { feed, GAME_MESSAGES, pickPlayer, upperFor, type FeedHost, type FeedSink
 import type { Interactions } from "./interactions.js";
 import { requireRealtime, type Realtime, type WordEdge, type WordRules } from "./realtime.js";
 import type { Player, RoomConfig } from "./types.js";
-import { charDelay, num, plain, sleep, str } from "./util.js";
+import { KEY_GAP_MIN, planTyping, resolveTyping, TYPING_MARGIN, type KeyEdit, type Typing } from "./typing.js";
+import { num, pause, plain, sleep, str } from "./util.js";
 import { promptFit, type PromptFit, type PromptMatch } from "./words.js";
 
 interface SchemaMap<T> {
@@ -35,6 +36,8 @@ export interface RawState {
   letter?: string;
   turn?: number;
   time?: number;
+  t?: number;
+  regen?: number;
   mode?: number;
   locale?: string;
   mlang?: boolean;
@@ -65,6 +68,7 @@ const ANSWER_RETRY_FOR = 2500;
 const SEEN_MAX = 500;
 const SUBMIT_TIMEOUT = 2500;
 const SETTINGS_GAP = 300;
+const SETTINGS_ACK_TIMEOUT = 2000;
 const LANGUAGE_TIMEOUT = 3000;
 const CHAT_MAX = 255;
 const BOT_ROLE = -1;
@@ -72,7 +76,7 @@ const BOT_ROLE = -1;
 export type SubmitOutcome = { ok: true; word: string } | { ok: false; word: string; reason: MissReason };
 
 export interface PlayOptions {
-  cpm?: number;
+  typing?: Typing;
   signal?: AbortSignal;
 }
 
@@ -162,6 +166,7 @@ interface Pending {
 
 export interface GameRoomContext {
   keepAlive: boolean;
+  typing: Readonly<Required<Typing>>;
   realtime: Realtime | null;
   interactions: Interactions;
   myName(): string;
@@ -193,6 +198,13 @@ export class GameRoom extends Emitter<GameRoomEvents> {
   private lastConfig: RoomConfig | null = null;
   private turnKey = "";
   private turnSerial = 0;
+  private turnDeadline = 0;
+  private keys: AbortController | null = null;
+  private lastKeyAt = 0;
+  private typed: { serial: number; key: string } | null = null;
+  private settingsQueue: Promise<void> = Promise.resolve();
+  private settingsAt = 0;
+  private readonly settingAcks = new Set<(changed: boolean) => void>();
   private pending: Pending | null = null;
   private current: Autoplayer | null = null;
   private ready = false;
@@ -277,6 +289,8 @@ export class GameRoom extends Emitter<GameRoomEvents> {
       scenario: num(s?.sc),
       teamMode: s?.teamMode === true,
       chainStyle: num(s?.mode) === CHAIN_MODE ? num(s?.cs) : 0,
+      timer: num(s?.t),
+      regen: num(s?.regen, 1),
       title: str(s?.title),
     };
   }
@@ -375,24 +389,12 @@ export class GameRoom extends Emitter<GameRoomEvents> {
     this.send("command", { command: "title", args: { title } });
   }
 
-  async settings(patch: RoomSettings): Promise<void> {
-    const { mode, language, locked, ...rest } = patch;
-    if (locked !== undefined) {
-      this.send("settings", { locked });
-      await sleep(SETTINGS_GAP);
-    }
-    const head: Record<string, unknown> = {};
-    if (mode !== undefined) head.mode = mode;
-    if (language !== undefined) head.language = language;
-    if (Object.keys(head).length) {
-      this.send("settings", head);
-      await sleep(SETTINGS_GAP);
-    }
-    for (const [name, value] of Object.entries(rest)) {
-      if (value === undefined) continue;
-      this.send("settings", { key: SETTING_KEYS[name] ?? name, value });
-      await sleep(SETTINGS_GAP);
-    }
+  settings(patch: RoomSettings): Promise<void> {
+    const run = this.settingsQueue.then(async () => {
+      for (const message of this.settingMessages(patch)) await this.setting(message);
+    });
+    this.settingsQueue = run.catch(() => {});
+    return run;
   }
 
   setLanguage(language: string): Promise<boolean> {
@@ -421,12 +423,12 @@ export class GameRoom extends Emitter<GameRoomEvents> {
     });
   }
 
-  clearInput(): void {
-    this.send("word", { t: "r", w: "" });
+  clearInput(): Promise<boolean> {
+    return this.typeFor(this.turnSerial, "", {});
   }
 
-  type(text: string, opts: PlayOptions = {}): Promise<boolean> {
-    return this.typeFor(this.turnSerial, text, opts);
+  type(word: string, typing?: Typing): Promise<boolean> {
+    return this.typeFor(this.turnSerial, word, { typing });
   }
 
   submit(word: string): Promise<SubmitOutcome> {
@@ -448,9 +450,10 @@ export class GameRoom extends Emitter<GameRoomEvents> {
   }
 
   autoplay(opts: AutoplayOptions = {}): Autoplayer {
+    const next = new Autoplayer(this, opts, this.ctx.typing);
     this.current?.stop();
-    this.current = new Autoplayer(this, opts);
-    return this.current;
+    this.current = next;
+    return next;
   }
 
   async leave(): Promise<void> {
@@ -478,28 +481,95 @@ export class GameRoom extends Emitter<GameRoomEvents> {
     });
   }
 
-  private async typeFor(serial: number, text: string, opts: PlayOptions): Promise<boolean> {
-    const delay = charDelay(opts.cpm);
-    if (!this.live(serial, opts)) return false;
-    this.clearInput();
-    const start = Date.now();
-    let typed = 0;
-    for (const ch of text) {
-      if (!this.live(serial, opts)) return false;
-      this.send("word", { t: "a", a: ch });
-      await sleep(Math.max(0, start + ++typed * delay - Date.now()));
-    }
-    return this.live(serial, opts);
+  private settingMessages(patch: RoomSettings): Array<Record<string, unknown>> {
+    const { mode, language, locked, ...rest } = patch;
+    const keys = Object.entries(rest).flatMap(([name, value]) => (value === undefined ? [] : [{ key: SETTING_KEYS[name] ?? name, value }]));
+    const head: Record<string, unknown> = this.started ? {} : { ...keys.shift() };
+    if (mode !== undefined) head.mode = mode;
+    if (language !== undefined) head.language = language;
+    const out: Array<Record<string, unknown>> = locked === undefined || locked === this.locked ? [] : [{ locked }];
+    if (Object.keys(head).length) out.push(head);
+    return [...out, ...keys];
   }
 
-  private live(serial: number, opts: PlayOptions): boolean {
-    return this.open && serial === this.turnSerial && !opts.signal?.aborted;
+  private async setting(message: Record<string, unknown>): Promise<void> {
+    await sleep(Math.max(0, this.settingsAt - Date.now()));
+    this.assertOpen();
+    const locked = message.locked;
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.settingAcks.delete(check);
+        offPopup();
+        offServer();
+        offClosed();
+        resolve();
+      };
+      const check = (changed: boolean) => {
+        if (locked === undefined ? changed : this.locked === locked) finish();
+      };
+      const timer = setTimeout(finish, SETTINGS_ACK_TIMEOUT);
+      const offPopup = this.on("room.popup", ({ text }) => {
+        if (text === "only_host_can_change") finish();
+      });
+      const offServer = this.on("room.server", ({ text }) => {
+        if (text === "sn_language_inactive") finish();
+      });
+      const offClosed = this.on("room.closed", finish);
+      this.settingAcks.add(check);
+      this.raw.send("settings", message);
+    });
+    this.settingsAt = Date.now() + SETTINGS_GAP;
+  }
+
+  private async typeFor(serial: number, text: string, opts: PlayOptions): Promise<boolean> {
+    const typing = resolveTyping(this.ctx.typing, opts.typing);
+    if (!this.live(serial, opts.signal)) return false;
+    this.keys?.abort();
+    const keys = new AbortController();
+    this.keys = keys;
+    this.typed = null;
+    const stop = () => keys.abort();
+    opts.signal?.addEventListener("abort", stop);
+    try {
+      if (!(await this.press(serial, { t: "r", w: "" }, Date.now(), keys.signal))) return false;
+      const budget = this.turnKey ? this.turnDeadline - Date.now() - TYPING_MARGIN : Infinity;
+      let at = Date.now();
+      for (const { gap, edit } of planTyping(text, typing, this.myLanguage, budget)) {
+        at += gap;
+        if (!(await this.press(serial, edit, at, keys.signal))) return false;
+      }
+      if (text) this.typed = { serial, key: this.upper(text) };
+      return true;
+    } finally {
+      opts.signal?.removeEventListener("abort", stop);
+      if (this.keys === keys) this.keys = null;
+    }
+  }
+
+  private async press(serial: number, edit: KeyEdit, at: number, signal: AbortSignal): Promise<boolean> {
+    const due = Math.max(at, this.lastKeyAt + KEY_GAP_MIN);
+    while (!signal.aborted && Date.now() < due) await pause(due - Date.now(), signal);
+    if (signal.aborted || !this.live(serial)) return false;
+    this.lastKeyAt = Date.now();
+    this.raw.send("word", edit);
+    return true;
+  }
+
+  private live(serial: number, signal?: AbortSignal): boolean {
+    return this.open && serial === this.turnSerial && !signal?.aborted;
+  }
+
+  private holds(serial: number, word: string): boolean {
+    return this.typed?.serial === serial && this.typed.key === this.upper(word);
   }
 
   private submitFor(serial: number, word: string): Promise<SubmitOutcome> {
     this.assertOpen();
     if (serial !== this.turnSerial) return Promise.resolve({ ok: false, word, reason: "turnOver" });
+    if (!this.holds(serial, word)) return Promise.reject(new WordBombError("INVALID", "submit only sends the word room.type just typed this turn, once: type it first, or use play(word)"));
     if (this.pending) return Promise.resolve({ ok: false, word, reason: "busy" });
+    this.typed = null;
     return new Promise<SubmitOutcome>((resolve) => {
       const timer = setTimeout(() => this.settle({ ok: false, word, reason: "timeout" }), SUBMIT_TIMEOUT);
       this.pending = { word, key: this.upper(word), resolve, timer };
@@ -508,13 +578,14 @@ export class GameRoom extends Emitter<GameRoomEvents> {
   }
 
   private async playFor(serial: number, word: string, opts: PlayOptions): Promise<SubmitOutcome> {
-    if (!(await this.typeFor(serial, word, opts))) return { ok: false, word, reason: this.open ? "turnOver" : "left" };
-    return this.submitFor(serial, word);
+    if ((await this.typeFor(serial, word, opts)) && this.holds(serial, word)) return this.submitFor(serial, word);
+    return { ok: false, word, reason: !this.open ? "left" : this.live(serial, opts.signal) ? "busy" : "turnOver" };
   }
 
   private async answerFor(serial: number, opts: PlayOptions): Promise<SubmitOutcome> {
+    const typing = resolveTyping(this.ctx.typing, opts.typing);
     const over = (): SubmitOutcome => ({ ok: false, word: "", reason: this.open ? "turnOver" : "left" });
-    if (!this.live(serial, opts) || !this.turnKey) return over();
+    if (!this.live(serial, opts.signal) || !this.turnKey) return over();
     if (this.prompt.startsWith("#")) throw new WordBombError("NOT_FOUND", "masked prompts have no answer");
     if (!this.key) throw new WordBombError("NOT_IN_ROOM", `room ${this.id} has no key yet`);
     const realtime = requireRealtime(this.ctx.realtime);
@@ -527,10 +598,10 @@ export class GameRoom extends Emitter<GameRoomEvents> {
       } catch (e) {
         if (!(e instanceof WordBombError) || e.code !== "NOT_YOUR_TURN" || Date.now() + ANSWER_RETRY_GAP > giveUpAt) throw e;
         await sleep(ANSWER_RETRY_GAP);
-        if (!this.live(serial, opts)) return over();
+        if (!this.live(serial, opts.signal)) return over();
       }
     }
-    return this.playFor(serial, word, opts);
+    return this.playFor(serial, word, { typing, signal: opts.signal });
   }
 
   private get promptMatch(): PromptMatch {
@@ -618,6 +689,7 @@ export class GameRoom extends Emitter<GameRoomEvents> {
       const args = Array.isArray(m.args) ? m.args.filter((arg): arg is string | number => typeof arg === "string" || typeof arg === "number") : [];
       this.emit("room.server", { room: this, text, args });
     });
+    r.onMessage("st-change", () => this.acked(true));
     r.onMessage("popup", (m: PopupPayload) => this.emit("room.popup", { room: this, title: str(m.title), text: str(m.message) }));
     r.onMessage("love", (m: LovePayload) => this.emit("love.received", { room: this, from: this.lookup(m.from) }));
     r.onMessage("afk-warning", (m: AfkPayload) => {
@@ -691,6 +763,11 @@ export class GameRoom extends Emitter<GameRoomEvents> {
     }
     this.emit("room.state", { room: this });
     this.checkTurn();
+    this.acked(false);
+  }
+
+  private acked(changed: boolean): void {
+    for (const check of [...this.settingAcks]) check(changed);
   }
 
   private diff(): void {
@@ -736,6 +813,7 @@ export class GameRoom extends Emitter<GameRoomEvents> {
     const match = this.promptMatch;
     const minLength = this.minLength;
     const deadline = Date.now() + Math.max(0, num(s.time)) * 1000;
+    this.turnDeadline = deadline;
     const language = this.myLanguage;
     let fit: PromptFit | null = null;
     this.emit("game.turn", {
@@ -764,6 +842,8 @@ export class GameRoom extends Emitter<GameRoomEvents> {
   private endTurn(): void {
     this.turnKey = "";
     this.turnSerial++;
+    this.keys?.abort();
+    this.typed = null;
     this.settle({ ok: false, word: this.pending?.word ?? "", reason: this.open ? "turnOver" : "left" });
   }
 
