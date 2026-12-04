@@ -29,16 +29,24 @@ export class Emitter<Events extends object> {
     this.listeners.get(event)?.delete(fn);
   }
 
+  protected listens(event: keyof Events): boolean {
+    return (this.listeners.get(event)?.size ?? 0) > 0;
+  }
+
+  protected relay(_event: keyof Events, _payload: unknown): void {}
+
   protected emit<K extends keyof Events>(event: K, payload: Events[K]): void {
     const set = this.listeners.get(event);
-    if (!set) return;
-    for (const fn of [...set] as Listener<Events[K]>[]) {
-      try {
-        const result = fn(payload);
-        if (result instanceof Promise) result.catch((e: unknown) => report(event, e));
-      } catch (e) {
-        report(event, e);
+    if (set) {
+      for (const fn of [...set] as Listener<Events[K]>[]) {
+        try {
+          const result = fn(payload);
+          if (result instanceof Promise) result.catch((e: unknown) => report(event, e));
+        } catch (e) {
+          report(event, e);
+        }
       }
     }
+    this.relay(event, payload);
   }
 }

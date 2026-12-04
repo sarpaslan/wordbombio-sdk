@@ -1,5 +1,5 @@
 import { Emitter } from "./emitter.js";
-import { REALTIME_CLOSE, WordBombError, type ErrorCode } from "./errors.js";
+import { REALTIME_CLOSE, refusal, WordBombError } from "./errors.js";
 import type { Session } from "./session.js";
 import { num, record, str } from "./util.js";
 
@@ -8,17 +8,6 @@ const MAX_BACKOFF = 120000;
 const FAST_RETRY = 1000;
 const REQUEST_TIMEOUT = 8000;
 const SYLLABLE_MAX = 30;
-
-const WORD_REFUSALS: Record<string, [ErrorCode, string]> = {
-  room: ["NOT_IN_ROOM", "the server isn't following this room for you yet"],
-  turn: ["NOT_YOUR_TURN", "the server hasn't seen your turn yet"],
-  used: ["INVALID", "this turn already got its answer, each turn gets one"],
-  masked: ["INVALID", "masked prompts can't be answered"],
-  none: ["NOT_FOUND", "no word fits this prompt"],
-  down: ["WORDS_DOWN", "the server can't look words up right now, try again shortly"],
-  limited: ["RATE_LIMITED", "too many answers or counts, slow down"],
-  invalid: ["INVALID", "the server refused this syllable or language"],
-};
 
 export type WordEdge = "starts" | "ends";
 
@@ -40,15 +29,12 @@ export interface CountRequest extends WordRules {
 }
 
 export function requireRealtime(realtime: Realtime | null): Realtime {
-  if (!realtime) throw new WordBombError("REALTIME_DOWN", "answers and word counts need the realtime connection (connect with realtime: true)");
+  if (!realtime) throw new WordBombError("REALTIME_DOWN", "this needs the realtime connection (connect without realtime: false)");
   return realtime;
 }
 
-function wordRefusal(e: string, reply: Record<string, unknown>): WordBombError {
-  const reason = str(reply.reason) || str(reply.error);
-  const known = WORD_REFUSALS[reason];
-  if (known) return new WordBombError(known[0], `${e}: ${known[1]}`);
-  return new WordBombError("FORBIDDEN", `the server refused ${e}${reason ? `: ${reason}` : ""}`);
+export function reasonOf(reply: Record<string, unknown>): string {
+  return str(reply.reason) || str(reply.error);
 }
 
 export interface RealtimeEvents {
@@ -72,6 +58,7 @@ export class Realtime extends Emitter<RealtimeEvents> {
   private backoff = MIN_BACKOFF;
   private fastRetryUsed = false;
   private retry: ReturnType<typeof setTimeout> | null = null;
+  private ready = false;
   private closed = false;
 
   constructor(
@@ -82,7 +69,7 @@ export class Realtime extends Emitter<RealtimeEvents> {
   }
 
   get isOpen(): boolean {
-    return this.ws?.readyState === WebSocket.OPEN;
+    return this.ready && this.ws?.readyState === WebSocket.OPEN;
   }
 
   connect(): void {
@@ -90,16 +77,13 @@ export class Realtime extends Emitter<RealtimeEvents> {
     const url = `${this.session.target.ws2}/?token=${encodeURIComponent(this.session.token)}&cid=${encodeURIComponent(this.clientId)}`;
     const ws = new WebSocket(url);
     this.ws = ws;
-    ws.onopen = () => {
-      this.backoff = MIN_BACKOFF;
-      this.fastRetryUsed = false;
-      this.emit("up", undefined);
-    };
+    this.ready = false;
     ws.onmessage = (ev) => this.receive(ev.data);
     ws.onerror = () => {};
     ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.ready = false;
       this.failAll(new WordBombError("REALTIME_DOWN", "the realtime connection closed before answering"));
       if (this.closed) return;
       if (ev.code === REALTIME_CLOSE.BANNED) {
@@ -132,9 +116,9 @@ export class Realtime extends Emitter<RealtimeEvents> {
     return true;
   }
 
-  async request<T>(e: string, d: unknown): Promise<T> {
+  async request(e: string, d: unknown): Promise<unknown> {
     await this.opened();
-    return new Promise<T>((resolve, reject) => {
+    return new Promise<unknown>((resolve, reject) => {
       const ws = this.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN) {
         reject(new WordBombError("REALTIME_DOWN", "the realtime connection is down, try again in a moment"));
@@ -148,7 +132,7 @@ export class Realtime extends Emitter<RealtimeEvents> {
         resolve: (reply) => {
           clearTimeout(timer);
           if (reply === null || reply === undefined) reject(new WordBombError("RATE_LIMITED", `${e} was rejected (rate limit or not allowed)`));
-          else resolve(reply as T);
+          else resolve(reply);
         },
         reject: (err) => {
           clearTimeout(timer);
@@ -163,7 +147,7 @@ export class Realtime extends Emitter<RealtimeEvents> {
     const r = record(await this.request("bot:answer", d));
     const w = str(r.w);
     if (w) return w;
-    throw wordRefusal("bot:answer", r);
+    throw refusal("bot:answer", reasonOf(r));
   }
 
   async count(d: CountRequest): Promise<number> {
@@ -171,7 +155,20 @@ export class Realtime extends Emitter<RealtimeEvents> {
     if (!p || p.length > SYLLABLE_MAX) throw new WordBombError("INVALID", `a syllable is 1 to ${SYLLABLE_MAX} characters`);
     const r = record(await this.request("bot:count", { ...d, p }));
     if (typeof r.n === "number" && Number.isFinite(r.n)) return r.n;
-    throw wordRefusal("bot:count", r);
+    throw refusal("bot:count", reasonOf(r));
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.retry) clearTimeout(this.retry);
+    this.retry = null;
+    const ws = this.ws;
+    this.ws = null;
+    this.ready = false;
+    this.failAll(new WordBombError("REALTIME_DOWN", "the bot closed"));
+    ws?.close();
+    this.emit("closed", undefined);
   }
 
   private opened(): Promise<void> {
@@ -187,18 +184,6 @@ export class Realtime extends Emitter<RealtimeEvents> {
       const offUp = this.once("up", done);
       const offClosed = this.once("closed", done);
     });
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    if (this.retry) clearTimeout(this.retry);
-    this.retry = null;
-    const ws = this.ws;
-    this.ws = null;
-    this.failAll(new WordBombError("REALTIME_DOWN", "the bot closed"));
-    ws?.close();
-    this.emit("closed", undefined);
   }
 
   private failAll(err: WordBombError): void {
@@ -224,6 +209,13 @@ export class Realtime extends Emitter<RealtimeEvents> {
     if (!e) return;
     if (e === "ping") {
       this.send("pong", {});
+      return;
+    }
+    if (e === "ready") {
+      this.ready = true;
+      this.backoff = MIN_BACKOFF;
+      this.fastRetryUsed = false;
+      this.emit("up", undefined);
       return;
     }
     this.emit("event", { e, d: frame.d });

@@ -1,29 +1,39 @@
 import { Client } from "@colyseus/sdk";
-import { Commands } from "./commands.js";
+import type { AutoplayOptions } from "./autoplay.js";
+import { ChatGames, type ChatGame, type ChatGameEvents } from "./chatgames.js";
+import { CommandRegistry, type CommandDef, type CommandHandler, type Commands } from "./commands.js";
 import { Cosmetics } from "./cosmetics.js";
 import { Emitter } from "./emitter.js";
-import { WordBombError } from "./errors.js";
+import { readEnv, requireKey, targetName } from "./env.js";
+import { EVENTS_OFF_TEXT, WordBombError } from "./errors.js";
+import type { SharedRoomEvents } from "./feed.js";
 import { Http } from "./http.js";
-import { Interactions } from "./interactions.js";
+import { Interactions, type ButtonInteraction, type CommandInteraction } from "./interactions.js";
 import { ImageSlot } from "./media.js";
-import { Notifications } from "./notifications.js";
+import { NotificationFeed, Notifications } from "./notifications.js";
+import { Clans, Leaderboards, Matches } from "./reads.js";
 import { Realtime } from "./realtime.js";
-import { ROOM_EVENTS, type GameRoom, type RoomEvents } from "./room.js";
-import { Lobby, Rooms } from "./rooms.js";
+import type { GameRoom, SeatedEvents } from "./room.js";
+import { Lobby, RoomRegistry, type Rooms } from "./rooms.js";
 import { Session, type Capabilities } from "./session.js";
-import { Comments, Dms, Friends, friendRoom, OwnProfile, Users, type DirectMessage, type FriendRequest, type Invite, type UserLike } from "./social.js";
+import { Comments, directMessage, Dms, Friends, friendRoom, Names, OwnProfile, Users, type ChatGameKind, type DirectMessage, type FriendRequest, type Invite, type UserLike } from "./social.js";
 import { resolveTarget, type Target, type TargetName } from "./targets.js";
-import type { FriendRoom, Notification, UserRef } from "./types.js";
-import { list, num, record, str } from "./util.js";
-import { Watched } from "./watched.js";
+import type { FriendRoom, Notification, Room, UserRef } from "./types.js";
+import { list, num, plain, record, remember, str } from "./util.js";
+import { WatchedRooms } from "./watched.js";
 import { Words } from "./words.js";
 
 const NOTIFY_MAX = 200;
+const REQUESTS_MAX = 200;
+const RELIST_GAP = 5000;
 
 export interface ConnectOptions {
-  key: string;
-  target: TargetName | Target;
-  locale?: string;
+  key?: string;
+  target?: TargetName | Target;
+  language?: string;
+  autoplay?: boolean | AutoplayOptions;
+  acceptFriends?: boolean;
+  followInvites?: boolean;
   realtime?: boolean;
   keepRoomsAlive?: boolean;
   rejoinRooms?: boolean;
@@ -34,17 +44,24 @@ export interface ReceivedInvite extends Invite {
   join(): Promise<GameRoom>;
 }
 
-export interface BotEvents extends RoomEvents {
+export interface ChatGameInvite {
+  id: string;
+  chatId: string;
+  game: ChatGameKind;
+  from: UserRef;
+  join(): Promise<ChatGame>;
+}
+
+export interface BotEvents extends SharedRoomEvents<Room>, SeatedEvents {
   error: Error;
   banned: void;
   capabilities: Capabilities;
   "realtime.up": void;
   "realtime.down": { code: number; retryInMs: number };
-  "room.joined": { room: GameRoom };
+  command: CommandInteraction;
+  button: ButtonInteraction;
   "dm.message": DirectMessage;
   notification: Notification;
-  "profile.comment": Notification;
-  achievement: Notification;
   "friend.request": FriendRequest;
   "friend.request.canceled": { id: string };
   "friend.added": UserRef;
@@ -53,83 +70,116 @@ export interface BotEvents extends RoomEvents {
   "friend.offline": { id: string; name: string };
   "friend.room": { id: string; name: string; room: FriendRoom | null };
   "invite.received": ReceivedInvite;
+  "chatgame.invite": ChatGameInvite;
+  "chatgame.state": ChatGameEvents["state"];
+  "chatgame.frame": ChatGameEvents["frame"];
+  "chatgame.closed": ChatGameEvents["closed"];
 }
 
 export class WordBomb extends Emitter<BotEvents> {
-  readonly target: Target;
-  readonly http: Http;
-  readonly realtime: Realtime | null;
+  readonly rooms: Rooms;
+  readonly commands: Commands;
   readonly users: Users;
   readonly dm: Dms;
   readonly friends: Friends;
   readonly comments: Comments;
   readonly profile: OwnProfile;
   readonly notifications: Notifications;
-  readonly lobby: Lobby;
-  readonly rooms: Rooms;
-  readonly watched: Watched;
-  readonly commands: Commands;
+  readonly matches: Matches;
+  readonly leaderboards: Leaderboards;
+  readonly clans: Clans;
   readonly cosmetics: Cosmetics;
   readonly words: Words;
+  readonly chatGames: ChatGames;
   readonly avatar: ImageSlot;
   readonly banner: ImageSlot;
   readonly background: ImageSlot;
   private readonly session: Session;
+  private readonly http: Http;
+  private readonly realtime: Realtime | null;
   private readonly client: Client;
+  private readonly registry: RoomRegistry;
+  private readonly commandRegistry: CommandRegistry;
   private readonly interactions: Interactions;
+  private readonly watched: WatchedRooms;
+  private readonly feed: NotificationFeed;
+  private readonly names = new Names();
+  private readonly requests = new Map<string, FriendRequest>();
+  private readonly language: string;
+  private readonly autoplayWith: AutoplayOptions | null;
+  private readonly acceptFriends: boolean;
+  private readonly followInvites: boolean;
+  private listedAt = 0;
   private closed = false;
-  private readonly requested = new Set<string>();
+  private readonly hub = (event: PropertyKey, payload: unknown): void => this.emit(event as keyof BotEvents, payload as never);
 
-  static async connect(opts: ConnectOptions): Promise<WordBomb> {
+  static async connect(opts: ConnectOptions = {}): Promise<WordBomb> {
     const bot = new WordBomb(opts);
     await bot.session.refresh();
-    await Promise.all([
-      bot.notifications.prime().catch((e: unknown) => bot.fail(e)),
-      bot.capabilities.bot ? bot.friends.list().catch((e: unknown) => bot.fail(e)) : Promise.resolve(),
-    ]);
     bot.start();
+    await Promise.all([bot.feed.prime().catch((e: unknown) => bot.fail(e)), bot.pendingRequests().catch((e: unknown) => bot.fail(e))]);
     return bot;
   }
 
   private constructor(opts: ConnectOptions) {
     super();
-    this.target = resolveTarget(opts.target);
-    const locale = opts.locale ?? "en-US";
+    const env = readEnv();
+    const target = resolveTarget(opts.target ?? targetName(env.target));
+    this.language = opts.language?.trim() || env.language;
+    this.autoplayWith = opts.autoplay === true ? {} : opts.autoplay || null;
+    this.acceptFriends = opts.acceptFriends === true;
+    this.followInvites = opts.followInvites === true;
     this.session = new Session(
-      this.target,
-      opts.key,
+      target,
+      requireKey(opts.key ?? env.key),
       (e) => this.fail(e),
-      () => this.emit("banned", undefined),
+      () => this.cutOff("banned"),
     );
-    this.client = new Client(this.target.gameWs);
+    this.client = new Client(target.gameWs);
     this.session.onToken((token) => {
       this.client.auth.token = token;
     });
     this.http = new Http(this.session);
     this.realtime = opts.realtime === false ? null : new Realtime(this.session, opts.clientId ?? "bot");
-    this.users = new Users(this.http);
-    this.dm = new Dms(this.http, this.users, this.session);
-    this.friends = new Friends(this.http, this.users, this.realtime, () => this.session.allows("bot"));
-    this.comments = new Comments(this.http, this.users, this.session);
+    this.users = new Users(this.http, this.names);
+    this.dm = new Dms(this.http, this.users, this.names, this.session);
+    this.friends = new Friends(this.http, this.users, this.names, this.realtime, () => this.session.allows("seat"));
+    this.comments = new Comments(this.http, this.users, this.names, this.session);
     this.profile = new OwnProfile(this.http, this.users, this.session);
     this.notifications = new Notifications(this.http);
-    this.commands = new Commands(this.http, this.session);
-    this.interactions = new Interactions(this.realtime, this.session, this.commands);
-    this.watched = new Watched(this.interactions, this.realtime, this.session);
-    this.lobby = new Lobby(this.client, locale);
-    this.rooms = new Rooms(this.client, {
-      locale,
+    this.feed = new NotificationFeed(this.notifications);
+    this.matches = new Matches(this.http, this.users);
+    this.leaderboards = new Leaderboards(this.http, this.users);
+    this.clans = new Clans(this.http);
+    this.commandRegistry = new CommandRegistry(this.http, this.session, (e) => this.fail(e));
+    this.commands = this.commandRegistry;
+    this.interactions = new Interactions({
       realtime: this.realtime,
-      keepAlive: opts.keepRoomsAlive !== false,
-      rejoin: opts.rejoinRooms !== false,
-      myName: () => this.session.me.name,
-      canSeat: () => this.session.allows("bot"),
-      channel: (room, sink) => this.interactions.attach(room, sink, true),
-      adopted: (room) => this.adopt(room),
+      session: this.session,
+      commands: this.commandRegistry,
+      sendToChat: (chatId, text) => this.dm.sendToChat(chatId, text),
+      command: (cmd) => this.emit("command", cmd),
+      button: (btn) => this.emit("button", btn),
       failed: (e) => this.fail(e),
     });
-    this.cosmetics = new Cosmetics(this.session, this.rooms, this.lobby);
-    this.words = new Words(this.realtime, locale);
+    this.watched = new WatchedRooms({ realtime: this.realtime, interactions: this.interactions, hub: this.hub, events: () => this.session.capabilities.events });
+    const lobby = new Lobby(this.client, this.language);
+    this.registry = new RoomRegistry(this.client, lobby, {
+      language: this.language,
+      keepAlive: opts.keepRoomsAlive !== false,
+      rejoin: opts.rejoinRooms !== false,
+      realtime: this.realtime,
+      interactions: this.interactions,
+      watched: this.watched,
+      hub: this.hub,
+      myName: () => this.session.me.name,
+      canSeat: () => this.session.allows("seat"),
+      failed: (e) => this.fail(e),
+    });
+    this.rooms = this.registry;
+    this.cosmetics = new Cosmetics(this.session, (type, payload) => this.registry.broadcast(type, payload), lobby);
+    this.words = new Words(this.realtime, this.language);
+    this.chatGames = new ChatGames({ http: this.http, users: this.users, session: this.session, realtime: this.realtime, language: () => this.language, hub: this.hub });
     this.avatar = new ImageSlot(this.http, "avatar");
     this.banner = new ImageSlot(this.http, "banner");
     this.background = new ImageSlot(this.http, "background");
@@ -140,74 +190,127 @@ export class WordBomb extends Emitter<BotEvents> {
     return { id: this.session.me.id, name: this.session.me.name };
   }
 
-  get token(): string {
-    return this.session.token;
+  get capabilities(): Readonly<Capabilities> {
+    return { ...this.session.capabilities };
   }
 
-  get capabilities(): Readonly<Capabilities> {
-    return this.session.capabilities;
+  command(def: CommandDef, handler: CommandHandler): void {
+    this.commandRegistry.define(def, handler);
   }
 
   async notify(user: UserLike, text: string): Promise<void> {
-    if (!(await this.session.allows("events"))) throw new WordBombError("EVENTS_OFF", "notifications need events, and the application's owner turns them on with the events toggle on the Settings page in the Applications tab");
-    const body = text.trim();
-    if (!body || body.length > NOTIFY_MAX) throw new WordBombError("INVALID", `notification text must be 1 to ${NOTIFY_MAX} characters`);
+    if (!(await this.session.allows("events"))) throw new WordBombError("EVENTS_OFF", `notifications need events: ${EVENTS_OFF_TEXT}`);
+    const body = plain(text, "notification text", NOTIFY_MAX);
     await this.http.post("player", "/apps/notify", { to: await this.users.resolve(user), text: body });
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    await this.rooms.leaveAll().catch(() => {});
+    for (const game of this.chatGames.all) game.leave();
+    await this.registry.leaveAll().catch(() => {});
     this.realtime?.close();
+    this.watched.closeAll();
     this.session.close();
   }
 
   private start(): void {
+    const autoplay = this.autoplayWith;
+    if (autoplay) {
+      this.on("room.joined", ({ room }) => {
+        if (!room.watched) room.autoplay(autoplay);
+      });
+    }
     const rt = this.realtime;
     if (!rt) return;
     rt.on("event", ({ e, d }) => this.onRealtime(e, d));
     rt.on("up", () => {
       this.interactions.resubscribe();
+      this.watched.recheck();
+      this.chatGames.rejoin();
       this.emit("realtime.up", undefined);
     });
     rt.on("down", (info) => this.emit("realtime.down", info));
-    rt.on("banned", () => this.emit("banned", undefined));
-    rt.on("replaced", () => this.fail(new WordBombError("REPLACED", "another process connected with this key, so this one stopped getting DMs, invites and commands")));
+    rt.on("banned", () => this.cutOff("banned"));
+    rt.on("replaced", () => this.cutOff("replaced"));
+    rt.on("closed", () => this.chatGames.closeAll());
     rt.connect();
   }
 
   private onCapabilities(capabilities: Readonly<Capabilities>): void {
-    if (capabilities.bot) this.friends.list().catch((e: unknown) => this.fail(e));
-    else this.friends.online.clear();
+    if (capabilities.seat) {
+      this.listedAt = 0;
+      this.pendingRequests().catch((e: unknown) => this.fail(e));
+    } else {
+      this.friends.online.clear();
+      this.chatGames.closeAll();
+    }
+    if (!capabilities.events) this.watched.closeAll();
     this.emit("capabilities", { ...capabilities });
   }
 
-  private fail(e: unknown): void {
-    this.emit("error", e instanceof Error ? e : new WordBombError("HTTP", String(e)));
+  private cutOff(why: "banned" | "replaced"): void {
+    this.chatGames.closeAll();
+    this.watched.closeAll();
+    if (why === "banned") this.emit("banned", undefined);
+    else this.fail(new WordBombError("REPLACED", "another process connected with this key, so this one stopped getting DMs, invites, commands, chat games and watched rooms"));
   }
 
-  private adopt(room: GameRoom): void {
-    const relay = this.emit.bind(this) as (event: keyof BotEvents, payload: unknown) => void;
-    for (const name of ROOM_EVENTS) room.on(name, (payload) => relay(name, payload));
-    this.emit("room.joined", { room });
+  private fail(e: unknown): void {
+    const err = e instanceof Error ? e : new WordBombError("HTTP", String(e));
+    if (this.listens("error")) this.emit("error", err);
+    else console.error(`[wordbomb] ${err instanceof WordBombError ? `${err.code}: ` : ""}${err.message}`);
   }
 
   private friendName(id: string): string {
-    return this.users.nameOf(id) || "a friend";
+    return this.names.get(id) || "a friend";
   }
 
   private request(from: UserRef): void {
-    if (this.requested.has(from.id)) return;
-    this.requested.add(from.id);
-    const req = this.friends.friendRequest(from);
-    this.emit("friend.request", { ...req, decline: () => { this.requested.delete(from.id); return req.decline(); } });
+    if (this.requests.has(from.id)) return;
+    let accepting: Promise<void> | null = null;
+    const req: FriendRequest = {
+      from,
+      accept: () => (accepting ??= this.friends.accept(from).finally(() => this.requests.delete(from.id))),
+      decline: () => {
+        this.requests.delete(from.id);
+        return this.friends.decline(from);
+      },
+    };
+    remember(this.requests, from.id, req, REQUESTS_MAX);
+    if (this.acceptFriends) req.accept().catch((e: unknown) => this.fail(e));
+    this.emit("friend.request", req);
   }
 
   private async pendingRequests(): Promise<void> {
-    if (!this.capabilities.bot) return;
+    if (!this.session.capabilities.seat || Date.now() - this.listedAt < RELIST_GAP) return;
+    this.listedAt = Date.now();
     const { incoming } = await this.friends.list();
     for (const from of incoming) this.request(from);
+  }
+
+  private onInbox(d: unknown): void {
+    const message = directMessage(d, this.session.me.id, this.names, this.dm);
+    if (!message) return;
+    const game = message.group ? null : message.game;
+    if (game) {
+      const ref = { id: message.id, chatId: message.chatId, game };
+      this.emit("chatgame.invite", { ...ref, from: message.from, join: () => this.chatGames.join(ref) });
+      return;
+    }
+    if (!this.interactions.dm(message)) this.emit("dm.message", message);
+  }
+
+  private onInvite(data: Record<string, unknown>): void {
+    const fromId = str(data.fromId);
+    if (!fromId) return;
+    const from = { id: fromId, name: str(data.fromName) || this.friendName(fromId) };
+    this.names.set(from.id, from.name);
+    const roomId = str(data.roomId) || null;
+    let joining: Promise<GameRoom> | null = null;
+    const join = () => (joining ??= roomId ? this.rooms.join(roomId) : Promise.reject(new WordBombError("INVALID", "this invite has no room")));
+    if (this.followInvites && roomId && this.session.capabilities.seat) join().catch((e: unknown) => this.fail(e));
+    this.emit("invite.received", { from, roomId, join });
   }
 
   private onRealtime(e: string, d: unknown): void {
@@ -218,29 +321,31 @@ export class WordBomb extends Emitter<BotEvents> {
       case "bot:btn":
         this.interactions.receive(e, d);
         return;
+      case "app:room":
+      case "app:ev":
+        this.watched.receive(e, d);
+        return;
+      case "cg:state":
+      case "cg:tick":
+        this.chatGames.receive(e, d);
+        return;
       case "notif":
-        this.notifications
+        this.feed
           .poll((fresh) => {
-            for (const n of fresh) {
-              this.emit("notification", n);
-              if (n.kind === "profile_comment" || n.kind === "comment_reply") this.emit("profile.comment", n);
-              if (n.kind === "achievement") this.emit("achievement", n);
-            }
+            for (const n of fresh) this.emit("notification", n);
           })
           .catch((err: unknown) => this.fail(err));
         return;
-      case "inbox": {
-        const message = this.dm.fromRealtime(d);
-        if (message) this.emit("dm.message", message);
+      case "inbox":
+        this.onInbox(d);
         return;
-      }
       case "friends:init":
         for (const entry of list(data.online)) {
           const f = record(entry);
           const fid = str(f.id);
-          if (fid) this.friends.online.set(fid, { status: str(f.status, "online"), room: friendRoom(f.room) });
+          if (fid) this.friends.online.set(fid, { name: this.friendName(fid), status: str(f.status, "online"), room: friendRoom(f.room) });
         }
-        if (num(data.requestsCount) > 0) this.pendingRequests().catch((e: unknown) => this.fail(e));
+        if (num(data.requestsCount) > 0) this.pendingRequests().catch((err: unknown) => this.fail(err));
         return;
       case "friend:room": {
         if (!id) return;
@@ -250,11 +355,13 @@ export class WordBomb extends Emitter<BotEvents> {
         this.emit("friend.room", { id, name: this.friendName(id), room });
         return;
       }
-      case "friend:online":
+      case "friend:online": {
         if (!id) return;
-        this.friends.online.set(id, { status: str(data.status, "online"), room: this.friends.online.get(id)?.room ?? null });
-        this.emit("friend.online", { id, name: this.friendName(id), status: str(data.status, "online") });
+        const status = str(data.status, "online");
+        this.friends.online.set(id, { name: this.friendName(id), status, room: this.friends.online.get(id)?.room ?? null });
+        this.emit("friend.online", { id, name: this.friendName(id), status });
         return;
+      }
       case "friend:offline":
         if (!id) return;
         this.friends.online.delete(id);
@@ -267,13 +374,13 @@ export class WordBomb extends Emitter<BotEvents> {
       }
       case "friend:request_canceled":
         if (!id) return;
-        this.requested.delete(id);
+        this.requests.delete(id);
         this.emit("friend.request.canceled", { id });
         return;
       case "friend:added": {
         const ref = this.userRef(data.friend);
         if (!ref) return;
-        this.requested.delete(ref.id);
+        this.requests.delete(ref.id);
         this.emit("friend.added", ref);
         return;
       }
@@ -282,19 +389,9 @@ export class WordBomb extends Emitter<BotEvents> {
         this.friends.online.delete(id);
         this.emit("friend.removed", { id });
         return;
-      case "friend:invite": {
-        const fromId = str(data.fromId);
-        if (!fromId) return;
-        const from = { id: fromId, name: str(data.fromName) || this.friendName(fromId) };
-        this.users.remember(from.id, from.name);
-        const roomId = str(data.roomId) || null;
-        this.emit("invite.received", {
-          from,
-          roomId,
-          join: () => (roomId ? this.rooms.join(roomId) : Promise.reject(new WordBombError("INVALID", "this invite has no room"))),
-        });
+      case "friend:invite":
+        this.onInvite(data);
         return;
-      }
     }
   }
 
@@ -303,7 +400,7 @@ export class WordBomb extends Emitter<BotEvents> {
     const id = str(f.id);
     if (!id) return null;
     const ref = { id, name: str(f.displayName) || str(f.name) || "someone" };
-    this.users.remember(ref.id, ref.name);
+    this.names.set(ref.id, ref.name);
     return ref;
   }
 }

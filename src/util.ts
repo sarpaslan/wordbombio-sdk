@@ -23,6 +23,36 @@ export function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
+export function time(value: unknown): number {
+  if (typeof value === "number") return value;
+  const parsed = Date.parse(str(value));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function plain(value: unknown, what: string, max: number): string {
+  if (typeof value !== "string") throw new WordBombError("INVALID", `${what} must be a string`);
+  const text = value.trim();
+  if (!text) throw new WordBombError("INVALID", `${what} is empty`);
+  if (text.length > max) throw new WordBombError("INVALID", `${what} is ${text.length} characters, the limit is ${max}`);
+  return text;
+}
+
+export function wholeNumber(value: number | undefined, what: string, min: number, max: number): number | undefined {
+  if (value === undefined) return undefined;
+  if (!Number.isInteger(value) || value < min || value > max) throw new WordBombError("INVALID", `${what} must be a whole number from ${min} to ${max}`);
+  return value;
+}
+
+export function remember<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next();
+    if (oldest.done) return;
+    map.delete(oldest.value);
+  }
+}
+
 export async function readBody(res: Response): Promise<{ data: unknown; text: string }> {
   const text = await res.text();
   if (!text) return { data: null, text };
@@ -50,6 +80,7 @@ export function httpError(what: string, res: Response, data: unknown, text: stri
     const seconds = Number(res.headers.get("retry-after"));
     return new WordBombError("RATE_LIMITED", message, 429, Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined);
   }
+  if (res.status === 400) return new WordBombError("INVALID", message, 400);
   if (res.status === 401) return new WordBombError("AUTH_FAILED", message, 401);
   if (res.status === 403) return new WordBombError("FORBIDDEN", message, 403);
   if (res.status === 404) return new WordBombError("NOT_FOUND", message, 404);
@@ -61,5 +92,5 @@ export function chatIdWith(myId: string, userId: string): string {
 }
 
 export function isUserId(ref: string): boolean {
-  return /^\d{10,}$/.test(ref) || ref.length > 16;
+  return /^\d{17,20}$/.test(ref);
 }

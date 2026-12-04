@@ -14,7 +14,7 @@ export interface Me {
 }
 
 export interface Capabilities {
-  bot: boolean;
+  seat: boolean;
   events: boolean;
 }
 
@@ -32,10 +32,10 @@ function claims(token: string): Record<string, unknown> {
 
 export class Session {
   token = "";
-  capabilities: Readonly<Capabilities> = { bot: false, events: false };
+  capabilities: Readonly<Capabilities> = { seat: false, events: false };
   readonly me: Me;
   private readonly key: string;
-  private readonly listeners = new Set<(token: string) => void>();
+  private readonly tokenListeners = new Set<(token: string) => void>();
   private readonly capabilityListeners = new Set<(capabilities: Readonly<Capabilities>) => void>();
   private inflight: Promise<void> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -48,15 +48,14 @@ export class Session {
     private readonly onError: (e: Error) => void,
     private readonly onBanned: () => void,
   ) {
-    const trimmed = key.trim();
-    const match = KEY_PATTERN.exec(trimmed);
+    const match = KEY_PATTERN.exec(key);
     if (!match?.[1]) throw new WordBombError("INVALID", "a key looks like wbb_<application id>_<secret>. Create an application in the Applications tab at https://wordbomb.io/bots");
-    this.key = trimmed;
+    this.key = key;
     this.me = { id: match[1], name: "", data: {} };
   }
 
   onToken(fn: (token: string) => void): void {
-    this.listeners.add(fn);
+    this.tokenListeners.add(fn);
   }
 
   onCapabilities(fn: (capabilities: Readonly<Capabilities>) => void): void {
@@ -112,13 +111,13 @@ export class Session {
     const before = this.capabilities;
     const first = !this.token;
     this.token = token;
-    this.capabilities = { bot: claimed(claim.seat), events: claimed(claim.ev) };
+    this.capabilities = { seat: claimed(claim.seat), events: claimed(claim.ev) };
     this.me.id = str(user.id, this.me.id);
     this.me.name = str(userData.displayName) || str(user.displayName) || str(user.username) || this.me.name;
     this.me.data = Object.keys(userData).length ? userData : user;
-    for (const fn of this.listeners) fn(token);
+    for (const fn of this.tokenListeners) fn(token);
     this.schedule(REFRESH_MS);
-    if (first || (before.bot === this.capabilities.bot && before.events === this.capabilities.events)) return;
+    if (first || (before.seat === this.capabilities.seat && before.events === this.capabilities.events)) return;
     for (const fn of this.capabilityListeners) fn(this.capabilities);
   }
 

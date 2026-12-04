@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Game bugs
+    url: https://wordbomb.io
+    about: Bugs in Word Bomb itself, not in this package, are reported on wordbomb.io.
+  - name: Bans and appeals
+    url: https://wordbomb.io
+    about: Bans of your account or application, and appeals, go through wordbomb.io, not GitHub.
+  - name: Security issue
+    url: https://github.com/sarpaslan/wordbombio-sdk/security/advisories/new
+    about: Report vulnerabilities privately, never in a public issue.

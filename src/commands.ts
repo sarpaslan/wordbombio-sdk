@@ -1,5 +1,6 @@
 import { invalid, WordBombError } from "./errors.js";
 import type { Http } from "./http.js";
+import type { CommandInteraction } from "./interactions.js";
 import type { Session } from "./session.js";
 import { list, num, record, str } from "./util.js";
 
@@ -19,6 +20,8 @@ export interface CommandDef {
   options?: CommandOptionDef[];
 }
 
+export type CommandHandler = (cmd: CommandInteraction) => unknown;
+
 const NAME = /^[a-z0-9_-]{1,32}$/;
 const MAX_COMMANDS = 25;
 const MAX_OPTIONS = 10;
@@ -26,7 +29,7 @@ const MAX_CHOICES = 25;
 const MAX_CHOICE = 50;
 const MAX_DESCRIPTION = 100;
 const OPTION_TYPES: readonly CommandOptionType[] = ["string", "number", "player", "message", "choice"];
-const LINK = /https?:\/\/[^\s]+|[a-z0-9][-a-z0-9]*\.(com|gg|io|net|org|fun|xyz|dev|app|me|tv|cc|co|us|uk|ru|de|fr|pro|link|click|info|biz|ws|top|site|online|live|store|space|tech|world)\b/i;
+export const LINK = /https?:\/\/[^\s]+|[a-z0-9][-a-z0-9]*\.(com|gg|io|net|org|fun|xyz|dev|app|me|tv|cc|co|us|uk|ru|de|fr|pro|link|click|info|biz|ws|top|site|online|live|store|space|tech|world)\b/i;
 const HIDDEN = /[\u{0}-\u{1F}\u{7F}-\u{9F}\u{A0}\u{200B}\u{200C}\u{FEFF}\u{202A}-\u{202E}\u{2066}-\u{2069}]|(?<!\p{Extended_Pictographic}[\u{FE0F}\p{Emoji_Modifier}]?)\u{200D}|\u{200D}(?!\p{Extended_Pictographic})/u;
 const BUILT_IN = new Set([
   "admin",
@@ -105,20 +108,25 @@ function optionsOf(value: unknown, path: string): CommandOptionDef[] {
   });
 }
 
+function commandOf(entry: unknown, at: string): CommandDef {
+  const c = record(entry);
+  const name = nameOf(c.name, `${at}.name`);
+  if (BUILT_IN.has(name)) throw invalid(`${at}.name`, `/${name} is a built-in command`);
+  const def: CommandDef = { name, description: textOf(c.description, `${at}.description`, MAX_DESCRIPTION) };
+  const options = optionsOf(c.options, `${at}.options`);
+  if (options.length) def.options = options;
+  return def;
+}
+
 export function normalizeCommands(input: unknown): CommandDef[] {
   if (!Array.isArray(input)) throw invalid("commands", "must be an array");
   if (input.length > MAX_COMMANDS) throw invalid("commands", `has ${input.length} commands, the limit is ${MAX_COMMANDS}`);
   const names = new Set<string>();
   return input.map((entry, index) => {
     const at = `commands[${index}]`;
-    const c = record(entry);
-    const name = nameOf(c.name, `${at}.name`);
-    if (BUILT_IN.has(name)) throw invalid(`${at}.name`, `/${name} is a built-in command`);
-    if (names.has(name)) throw invalid(`${at}.name`, `/${name} is defined twice`);
-    names.add(name);
-    const def: CommandDef = { name, description: textOf(c.description, `${at}.description`, MAX_DESCRIPTION) };
-    const options = optionsOf(c.options, `${at}.options`);
-    if (options.length) def.options = options;
+    const def = commandOf(entry, at);
+    if (names.has(def.name)) throw invalid(`${at}.name`, `/${def.name} is defined twice`);
+    names.add(def.name);
     return def;
   });
 }
@@ -139,15 +147,20 @@ function canonical(value: unknown): string {
   );
 }
 
-export class Commands {
+export class CommandRegistry {
   private current: CommandDef[] = [];
+  private readonly defined = new Map<string, CommandDef>();
+  private readonly handlers = new Map<string, CommandHandler>();
   private readonly byName = new Map<string, CommandDef>();
   private v = 0;
   private queue: Promise<unknown> = Promise.resolve();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private pending: Promise<number> | null = null;
 
   constructor(
     private readonly http: Http,
     private readonly session: Session,
+    private readonly failed: (e: unknown) => void,
   ) {}
 
   get all(): readonly CommandDef[] {
@@ -177,6 +190,46 @@ export class Commands {
     return run;
   }
 
+  flush(): Promise<number> {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+      this.upload();
+    }
+    return this.pending ?? this.queue.then(() => this.v);
+  }
+
+  define(def: CommandDef, handler: CommandHandler): void {
+    const clean = commandOf(def, "command");
+    if (this.defined.has(clean.name)) throw invalid("command.name", `/${clean.name} is defined twice`);
+    if (this.defined.size >= MAX_COMMANDS) throw invalid("command", `would be command ${this.defined.size + 1}, the limit is ${MAX_COMMANDS}`);
+    this.defined.set(clean.name, clean);
+    this.handlers.set(clean.name, handler);
+    this.byName.set(clean.name, clean);
+    this.timer ??= setTimeout(() => {
+      this.timer = null;
+      this.upload();
+    }, 0);
+  }
+
+  handler(name: string): CommandHandler | null {
+    return this.handlers.get(name) ?? null;
+  }
+
+  private upload(): void {
+    const run = this.set([...this.defined.values()]);
+    this.pending = run;
+    run.then(
+      () => {
+        if (this.pending === run) this.pending = null;
+      },
+      (e: unknown) => {
+        if (this.pending === run) this.pending = null;
+        this.failed(e);
+      },
+    );
+  }
+
   private async sync(clean: CommandDef[]): Promise<number> {
     const remote = await this.remote();
     if (canonical(remote.cmds) !== canonical(clean)) {
@@ -190,6 +243,7 @@ export class Commands {
     this.current = clean;
     this.byName.clear();
     for (const def of clean) this.byName.set(def.name, def);
+    for (const def of this.defined.values()) if (!this.byName.has(def.name)) this.byName.set(def.name, def);
     this.v = remote.v;
     return this.v;
   }
@@ -204,3 +258,5 @@ export class Commands {
     }
   }
 }
+
+export type Commands = Omit<CommandRegistry, "define" | "handler">;

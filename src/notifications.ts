@@ -22,37 +22,41 @@ function toNotification(entry: unknown): Notification {
   text = text.replace("{name}", fromName || "someone");
   const kind = kindOf(type, key, data);
   if (kind === "achievement" && (data.name || data.id)) text = `achievement unlocked: ${str(data.name) || str(data.id)}`;
-  return {
-    at: num(n.ts),
-    kind,
-    type,
-    key,
-    text,
-    from: fromId ? { id: fromId, name: fromName } : null,
-    data,
-  };
+  return { at: num(n.ts), kind, type, key, text, from: fromId ? { id: fromId, name: fromName } : null, data };
 }
 
 export class Notifications {
-  private lastSeen = 0;
-  private running = false;
-  private again = false;
-
   constructor(private readonly http: Http) {}
 
   async list(): Promise<Notification[]> {
     const r = record(await this.http.get("player", "/notifications"));
-    const all = list(r.n).map(toNotification).sort((a, b) => b.at - a.at);
-    for (const n of all) this.lastSeen = Math.max(this.lastSeen, n.at);
-    return all;
+    return list(r.n).map(toNotification).sort((a, b) => b.at - a.at);
   }
+}
 
-  async prime(): Promise<void> {
-    await this.list();
-    if (!this.lastSeen) this.lastSeen = Date.now();
+export class NotificationFeed {
+  private lastSeen = 0;
+  private primed: Promise<void> | null = null;
+  private running = false;
+  private again = false;
+
+  constructor(private readonly notifications: Notifications) {}
+
+  prime(): Promise<void> {
+    this.primed ??= this.notifications.list().then(
+      (all) => {
+        this.lastSeen = all[0]?.at || Date.now();
+      },
+      (e: unknown) => {
+        this.lastSeen = Date.now();
+        throw e;
+      },
+    );
+    return this.primed;
   }
 
   async poll(deliver: (fresh: Notification[]) => void): Promise<void> {
+    await this.prime().catch(() => {});
     if (this.running) {
       this.again = true;
       return;
@@ -62,7 +66,8 @@ export class Notifications {
       do {
         this.again = false;
         const since = this.lastSeen;
-        const all = await this.list();
+        const all = await this.notifications.list();
+        for (const n of all) this.lastSeen = Math.max(this.lastSeen, n.at);
         const fresh = all.filter((n) => n.at > since).sort((a, b) => a.at - b.at);
         if (fresh.length) deliver(fresh);
       } while (this.again);

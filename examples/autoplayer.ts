@@ -1,44 +1,31 @@
-import { WordBomb, WordList, type GameRoom } from "../src/index.js";
+import { WordBomb, WordList, type GameRoom } from "@wordbombio/sdk";
 
-const key = process.env.WORDBOMB_KEY;
-const target = process.env.WORDBOMB_TARGET === "local" ? "local" : "prod";
 const spec = process.env.WORDBOMB_WORDS;
-const locale = process.env.WORDBOMB_LOCALE || undefined;
-if (!key) {
-  console.error("set WORDBOMB_KEY (and optionally WORDBOMB_WORDS, word lists to try first: en-US=./en.txt,tr-TR=./tr.txt), then: npm run example [room id]");
-  process.exit(1);
-}
+const lists = spec ? await WordList.fromSpec(spec, process.env.WORDBOMB_LANGUAGE || "en-US") : [];
+const speaks = lists.map((list) => list.language);
 
-const lists = spec ? await WordList.fromSpec(spec, locale) : [];
-const speaks = lists.map((list) => list.locale);
-const bot = await WordBomb.connect({ key, target, locale: speaks[0] ?? locale });
-const source = lists.length ? `tries ${lists.map((l) => `${l.locale} (${l.size} words)`).join(", ")} first, then asks the server` : "plays every language with words from the server";
+const bot = await WordBomb.connect({
+  language: speaks[0],
+  autoplay: { words: lists, cpm: 350, learn: true },
+  acceptFriends: true,
+  followInvites: true,
+});
+const source = lists.length ? `tries ${lists.map((l) => `${l.language} (${l.size} words)`).join(", ")} first, then asks the server` : "plays every language with words from the server";
 console.log(`logged in as ${bot.me.name}, ${source}`);
 
 function describe(room: GameRoom): string {
   const c = room.config;
-  const language = c.multiLanguage ? `multi-language, I play ${room.myLocale}` : c.language;
+  const language = c.multiLanguage ? `multi-language, I play ${room.myLanguage}` : c.language;
   return `${room.id}: mode ${c.mode}, ${language}, ${c.hearts} hearts, ${room.players.length} players`;
 }
 
-bot.on("friend.request", (request) => {
-  console.log(`friend request from ${request.from.name}, accepting`);
-  void request.accept();
+bot.on("room.ready", ({ room }) => {
+  if (!room.watched) console.log(`joined ${describe(room)} (in ${bot.rooms.seated.length} rooms now)`);
 });
 
-bot.on("invite.received", (invite) => {
-  if (!invite.roomId) return;
-  console.log(`${invite.from.name} invited me to ${invite.roomId}`);
-  invite.join().catch((e: Error) => console.log(`could not join ${invite.roomId}: ${e.message}`));
+bot.on("room.settings", ({ room }) => {
+  if (!room.watched) console.log(`settings changed in ${describe(room)}`);
 });
-
-bot.on("room.joined", ({ room }) => {
-  room.autoplay({ words: lists, cpm: 350, learn: true });
-});
-
-bot.on("room.ready", ({ room }) => console.log(`joined ${describe(room)} (in ${bot.rooms.all.length} rooms now)`));
-
-bot.on("room.settings", ({ room }) => console.log(`settings changed in ${describe(room)}`));
 
 bot.on("room.language", ({ room, player }) => {
   if (player.isMe) console.log(`${room.id}: I play ${player.language} now`);
@@ -47,7 +34,7 @@ bot.on("room.language", ({ room, player }) => {
 bot.on("chat.message", (m) => {
   const text = m.text.trim();
   if (text === "!lang") {
-    m.reply(`I play ${m.room.myLocale} here${speaks.length ? `, my word lists are ${speaks.join(", ")}` : ""}`);
+    m.reply(`I play ${m.room.myLanguage} here${speaks.length ? `, my word lists are ${speaks.join(", ")}` : ""}`);
     return;
   }
   if (!text.startsWith("!lang ")) return;
@@ -61,13 +48,13 @@ bot.on("game.miss", ({ room, word, reason, mine }) => {
   if (mine) console.log(`${room.id}: missed ${word} (${reason})`);
 });
 
-bot.on("game.end", ({ room, myPlace }) => console.log(`${room.id}: game over, placed ${myPlace ?? "-"}`));
+bot.on("game.end", ({ room, myPlace }) => {
+  if (!room.watched) console.log(`${room.id}: game over, placed ${myPlace ?? "-"}`);
+});
 
 bot.on("room.closed", ({ room, reason }) => console.log(`${room.id}: left (${reason})`));
 
-bot.on("error", (e) => console.error(e.message));
-
-const roomId = process.argv[2];
-if (roomId) await bot.rooms.join(roomId);
+const code = process.argv[2];
+if (code) await bot.rooms.join(code);
 else await bot.rooms.create({ mode: 0, multiLanguage: speaks.length > 1, language: speaks[0] });
 console.log("waiting for friends and invites; every invite joins another room");

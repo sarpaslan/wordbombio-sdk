@@ -1,51 +1,54 @@
 {
   "name": "@wordbombio/sdk",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Build Word Bomb applications: bots that play, game events and slash commands",
+  "keywords": [
+    "wordbomb",
+    "word-game",
+    "game-bot",
+    "chatbot",
+    "slash-commands",
+    "mcp-server",
+    "typescript"
+  ],
+  "homepage": "https://github.com/sarpaslan/wordbombio-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/sarpaslan/wordbombio-sdk/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sarpaslan/wordbombio-sdk.git"
+  },
+  "license": "MIT",
   "type": "module",
-  "main": "./dist/index.cjs",
-  "module": "./dist/index.js",
-  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.js"
-      },
-      "require": {
-        "types": "./dist/index.d.cts",
-        "default": "./dist/index.cjs"
-      }
-    }
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "wordbomb": "dist/cli.js"
   },
   "files": [
     "dist",
     "README.md",
-    "AGENTS.md"
+    "AGENTS.md",
+    "CHANGELOG.md"
   ],
+  "sideEffects": false,
   "engines": {
-    "node": ">=22.9"
+    "node": ">=22.12"
   },
   "scripts": {
-    "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "tsup",
-    "typecheck": "tsc --noEmit",
-    "example": "node --env-file-if-exists=.env --import tsx examples/autoplayer.ts",
-    "example:simple": "node --env-file-if-exists=.env --import tsx examples/simple.ts",
-    "example:chat": "node --env-file-if-exists=.env --import tsx examples/chatbot.ts",
-    "example:tracker": "node --env-file-if-exists=.env --import tsx examples/tracker.ts",
-    "example:hyphens": "node --env-file-if-exists=.env --import tsx examples/hyphen-champion.ts",
+    "typecheck": "tsc",
+    "example": "node --env-file-if-exists=.env --import tsx",
     "mcp": "tsx src/cli.ts mcp",
     "prepublishOnly": "npm run typecheck && npm run build"
   },
-  "keywords": [
-    "wordbomb",
-    "word bomb",
-    "bot",
-    "application",
-    "mcp",
-    "sdk"
-  ],
   "dependencies": {
     "@colyseus/sdk": "^0.18.2",
     "msgpackr": "^2.0.1"
@@ -57,10 +60,7 @@
     "typescript": "^5.9.0"
   },
   "publishConfig": {
-    "access": "public"
-  },
-  "bin": {
-    "wordbomb": "dist/cli.js"
-  },
-  "license": "MIT"
+    "access": "public",
+    "provenance": true
+  }
 }

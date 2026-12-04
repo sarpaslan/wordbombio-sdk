@@ -1,7 +1,7 @@
 import { WordBombError } from "./errors.js";
-import type { Lobby, Rooms } from "./rooms.js";
+import type { Lobby } from "./rooms.js";
 import type { Session } from "./session.js";
-import type { CosmeticKind } from "./types.js";
+import type { Collection, CosmeticKind } from "./types.js";
 import { num } from "./util.js";
 
 interface KindSpec {
@@ -23,32 +23,44 @@ const KINDS: Record<CosmeticKind, KindSpec> = {
 
 export const COSMETIC_KINDS = Object.keys(KINDS) as CosmeticKind[];
 
+function ownedIn(data: Record<string, unknown>, kind: CosmeticKind): number[] {
+  const raw = data[KINDS[kind].owned];
+  if (typeof raw === "string") return raw.split(",").filter(Boolean).map(Number);
+  return Array.isArray(raw) ? raw.map((v) => num(v)) : [];
+}
+
+function equippedIn(data: Record<string, unknown>, kind: CosmeticKind): number {
+  const spec = KINDS[kind];
+  return num(data[spec.equipped], spec.none ?? 0);
+}
+
+export function collectionFrom(data: Record<string, unknown>): Collection {
+  const out: Partial<Collection> = {};
+  for (const kind of COSMETIC_KINDS) out[kind] = { owned: ownedIn(data, kind), equipped: equippedIn(data, kind) };
+  return out as Collection;
+}
+
 export class Cosmetics {
   constructor(
     private readonly session: Session,
-    private readonly rooms: Rooms,
+    private readonly broadcast: (type: string, payload: unknown) => number,
     private readonly lobby: Lobby,
   ) {}
 
   owned(kind: CosmeticKind): number[] {
-    const raw = this.session.me.data[KINDS[kind].owned];
-    if (typeof raw === "string") return raw.split(",").filter(Boolean).map(Number);
-    return Array.isArray(raw) ? raw.map((v) => num(v)) : [];
+    return ownedIn(this.session.me.data, kind);
   }
 
   equipped(kind: CosmeticKind): number {
-    const spec = KINDS[kind];
-    return num(this.session.me.data[spec.equipped], spec.none ?? 0);
+    return equippedIn(this.session.me.data, kind);
   }
 
   async equip(kind: CosmeticKind, id: number): Promise<void> {
     const spec = KINDS[kind];
     const off = spec.none !== undefined && id === spec.none;
     if (!off && id !== 0 && !this.owned(kind).includes(id)) await this.session.refresh();
-    if (!off && id !== 0 && !this.owned(kind).includes(id)) throw new WordBombError("FORBIDDEN", `this bot does not own ${kind} ${id}`);
-    const rooms = this.rooms.all.filter((room) => room.isOpen);
-    for (const room of rooms) room.raw.send(spec.message, { id });
-    if (!rooms.length) await this.lobby.send(spec.message, { id });
+    if (!off && id !== 0 && !this.owned(kind).includes(id)) throw new WordBombError("FORBIDDEN", `this application does not own ${kind} ${id}`);
+    if (!this.broadcast(spec.message, { id })) await this.lobby.send(spec.message, { id });
     this.session.me.data[spec.equipped] = id;
   }
 }

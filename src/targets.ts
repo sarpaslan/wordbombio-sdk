@@ -25,6 +25,10 @@ export const TARGETS = {
 
 export type TargetName = keyof typeof TARGETS;
 
+export function isTargetName(value: string): value is TargetName {
+  return Object.hasOwn(TARGETS, value);
+}
+
 export function resolveTarget(target: TargetName | Target): Target {
   return typeof target === "string" ? TARGETS[target] : target;
 }

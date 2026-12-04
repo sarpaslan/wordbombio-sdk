@@ -19,7 +19,7 @@ const TURN_DONE = new Set<MissReason>(["timeout", "turnOver", "busy", "left"]);
 
 const rand = (min: number, max: number) => min + Math.random() * (max - min);
 
-const localeKey = (locale: string) => locale.toLowerCase();
+const languageKey = (language: string) => language.toLowerCase();
 
 const isList = (value: unknown): value is WordList => value instanceof WordList;
 
@@ -44,13 +44,13 @@ function take(words: string[], maxLength: number): string | undefined {
   return word;
 }
 
-function toLists(words: AutoplayOptions["words"], locale: string): WordList[] {
+function toLists(words: AutoplayOptions["words"], language: string): WordList[] {
   if (!words) return [];
   if (words instanceof WordList) return [words];
   const items = [...words];
   const lists = items.filter(isList);
   if (lists.length === items.length) return lists;
-  return [new WordList(items.filter((w): w is string => typeof w === "string"), locale)];
+  return [new WordList(items.filter((w): w is string => typeof w === "string"), language)];
 }
 
 export class Autoplayer {
@@ -64,7 +64,7 @@ export class Autoplayer {
     readonly room: GameRoom,
     private readonly opts: AutoplayOptions = {},
   ) {
-    for (const list of toLists(opts.words, room.myLocale)) this.lists.set(localeKey(list.locale), list);
+    for (const list of toLists(opts.words, room.myLanguage)) this.lists.set(languageKey(list.language), list);
     this.cpm = opts.cpm ?? 300;
     this.offs = [
       room.on("game.turn", (turn) => {
@@ -80,7 +80,8 @@ export class Autoplayer {
       room.on("game.stop", () => this.syncLanguage()),
       room.on("room.closed", () => this.stop()),
     ];
-    void room.settled().then(() => this.syncLanguage());
+    if (room.me) this.syncLanguage();
+    else this.offs.push(room.once("room.ready", () => this.syncLanguage()));
   }
 
   get isRunning(): boolean {
@@ -88,15 +89,15 @@ export class Autoplayer {
   }
 
   get languages(): string[] {
-    return [...this.lists.values()].map((list) => list.locale);
+    return [...this.lists.values()].map((list) => list.language);
   }
 
   get canPlay(): boolean {
     return PLAYABLE_MODES.has(this.room.mode);
   }
 
-  listFor(locale: string): WordList | undefined {
-    return this.lists.get(localeKey(locale));
+  listFor(language: string): WordList | undefined {
+    return this.lists.get(languageKey(language));
   }
 
   stop(): void {
@@ -108,8 +109,8 @@ export class Autoplayer {
   private syncLanguage(): void {
     const room = this.room;
     if (this.syncing || !this.isRunning || this.opts.pickLanguage === false || !room.isOpen || !room.multiLanguage || room.started) return;
-    if (this.listFor(room.myLocale)) return;
-    const want = this.listFor(room.locale)?.locale ?? this.languages[0];
+    if (this.listFor(room.myLanguage)) return;
+    const want = this.listFor(room.language)?.language ?? this.languages[0];
     if (!want) return;
     this.syncing = true;
     room
@@ -124,7 +125,7 @@ export class Autoplayer {
     if (!this.isRunning || turn.masked || !turn.prompt || !PLAYABLE_MODES.has(turn.mode)) return;
     const [min, max] = this.opts.thinkMs ?? [400, 1200];
     await sleep(Math.min(rand(min, max), turn.timeLeftMs() * 0.4));
-    const list = this.listFor(turn.locale);
+    const list = this.listFor(turn.language);
     if (list && (await this.fromList(turn, list))) return;
     if (!this.isRunning || !turn.active()) return;
     await turn.answer({ cpm: this.cpm, signal: this.halt.signal }).catch((e: unknown) => {

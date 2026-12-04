@@ -1,53 +1,24 @@
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { ENV_TEMPLATE } from "./env.js";
 import { VERSION } from "./version.js";
 
-const BOT_TS = `import { WordBomb, WordList } from "@wordbombio/sdk";
+const BOT_TS = `import { WordBomb } from "@wordbombio/sdk";
 
-const key = process.env.WORDBOMB_KEY;
-const target = process.env.WORDBOMB_TARGET === "local" ? "local" : "prod";
-if (!key) throw new Error("put WORDBOMB_KEY in .env (create an application in the Applications tab at https://wordbomb.io/bots)");
-
-const locale = process.env.WORDBOMB_LOCALE || "en-US";
-const spec = process.env.WORDBOMB_WORDS;
-const words = spec ? await WordList.fromSpec(spec, locale) : undefined;
-
-const bot = await WordBomb.connect({ key, target, locale: words?.[0]?.locale ?? locale });
+const bot = await WordBomb.connect({ autoplay: true, acceptFriends: true, followInvites: true });
 console.log(\`logged in as \${bot.me.name}\`);
 
-bot.on("dm.message", async (message) => {
-  if (message.text) await message.reply(\`hi \${message.from.name}, you said: \${message.text}\`);
+bot.command({ name: "ping", description: "Check that the bot is awake" }, (cmd) => cmd.reply("pong"));
+
+bot.on("dm.message", (message) => {
+  if (message.text) void message.reply(\`hi \${message.from.name}, you said: \${message.text}\`);
 });
 
-bot.on("friend.request", (request) => request.accept());
+bot.on("room.joined", ({ room }) => console.log(\`in room \${room.id}\`));
 
-bot.on("invite.received", (invite) => {
-  if (invite.roomId) invite.join().catch((e) => console.error(e.message));
-});
-
-await bot.commands.set([{ name: "ping", description: "Check that the bot is awake" }]);
-
-bot.on("command", (cmd) => {
-  if (cmd.name === "ping") void cmd.reply({ text: "pong" });
-});
-
-bot.on("room.joined", ({ room }) => {
-  console.log(\`joined room \${room.id}\`);
-  room.autoplay({ words, cpm: 300 });
-});
-
-bot.on("error", (e) => console.error(e.message));
-
-if (bot.capabilities.bot) await bot.rooms.create({ mode: 0, private: false });
+if (bot.capabilities.seat) await bot.rooms.create();
 else console.log("Bot is off: turn it on in the application's Settings page in the Applications tab to sit in rooms");
-`;
-
-const ENV_EXAMPLE = `WORDBOMB_KEY=
-WORDBOMB_TARGET=prod
-WORDBOMB_LOCALE=en-US
-# optional: word lists autoplay tries before asking the server, one per language, one word per line: en-US=./en.txt,tr-TR=./tr.txt
-WORDBOMB_WORDS=
 `;
 
 const AGENTS_POINTER = `
@@ -60,6 +31,7 @@ const PACKAGE_JSON = {
   name: "my-wordbomb-bot",
   private: true,
   type: "module",
+  engines: { node: ">=22.12" },
   scripts: { start: "node --env-file-if-exists=.env --import tsx bot.ts" },
   dependencies: { "@wordbombio/sdk": `^${VERSION}` },
   devDependencies: { tsx: "^4.19.2" },
@@ -131,8 +103,8 @@ export async function init(dir: string): Promise<string> {
   const log: string[] = [];
   await writeIfMissing(join(root, "package.json"), `${JSON.stringify(PACKAGE_JSON, null, 2)}\n`, log);
   await writeIfMissing(join(root, "bot.ts"), BOT_TS, log);
-  await writeIfMissing(join(root, ".env.example"), ENV_EXAMPLE, log);
-  await writeIfMissing(join(root, ".env"), ENV_EXAMPLE, log);
+  await writeIfMissing(join(root, ".env.example"), ENV_TEMPLATE, log);
+  await writeIfMissing(join(root, ".env"), ENV_TEMPLATE, log);
   await ignore(join(root, ".gitignore"), ["node_modules", ".env"], log);
   await mergeMcp(join(root, ".mcp.json"), log);
   await pointAgents(join(root, "AGENTS.md"), log);

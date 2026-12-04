@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { WordBombError } from "./errors.js";
 import { upperFor } from "./feed.js";
 import { requireRealtime, type Realtime } from "./realtime.js";
 
@@ -29,27 +30,27 @@ function aksharas(word: string): number {
   return n;
 }
 
-function letterCount(word: string, locale: string): number {
-  if (locale === "hi") return aksharas(word);
+function letterCount(word: string, language: string): number {
+  if (language === "hi") return aksharas(word);
   let n = 0;
   for (let i = 0; i < word.length; i++) {
     const c = word.charCodeAt(i);
-    if ((c & 0xfc00) !== 0xdc00 && (c !== 32 || locale !== "vi")) n++;
+    if ((c & 0xfc00) !== 0xdc00 && (c !== 32 || language !== "vi")) n++;
   }
   return n;
 }
 
-function spacelessLength(word: string, locale: string): number {
-  if (locale !== "vi") return word.length;
+function spacelessLength(word: string, language: string): number {
+  if (language !== "vi") return word.length;
   let n = word.length;
   for (let i = 0; i < word.length; i++) if (word.charCodeAt(i) === 32) n--;
   return n;
 }
 
-export function promptFit(prompt: string, match: PromptMatch = "contains", minLength = 0, locale = ""): PromptFit {
+export function promptFit(prompt: string, match: PromptMatch = "contains", minLength = 0, language = ""): PromptFit {
   if (match !== "contains") {
     const starts = match === "startsWith";
-    return { needle: "", test: (w) => (starts ? w.startsWith(prompt) : w.endsWith(prompt)) && spacelessLength(w, locale) >= minLength };
+    return { needle: "", test: (w) => (starts ? w.startsWith(prompt) : w.endsWith(prompt)) && spacelessLength(w, language) >= minLength };
   }
   let body = prompt;
   let length = 0;
@@ -76,7 +77,7 @@ export function promptFit(prompt: string, match: PromptMatch = "contains", minLe
     test: (w) => {
       for (const part of parts) if (!w.includes(part)) return false;
       for (const letter of banned) if (w.includes(letter)) return false;
-      return spacelessLength(w, locale) >= minLength && (!length || letterCount(w, locale) === length);
+      return spacelessLength(w, language) >= minLength && (!length || letterCount(w, language) === length);
     },
   };
 }
@@ -87,17 +88,22 @@ export class WordList {
 
   constructor(
     words: Iterable<string> = [],
-    readonly locale = "en-US",
+    readonly language = "en-US",
   ) {
     for (const w of words) this.add(w);
   }
 
-  static async fromFile(path: string, locale = "en-US"): Promise<WordList> {
-    const text = await readFile(path, "utf8");
-    return new WordList(text.split(/\r?\n/), locale);
+  static async fromFile(path: string, language = "en-US"): Promise<WordList> {
+    let text: string;
+    try {
+      text = await readFile(path, "utf8");
+    } catch (e) {
+      throw new WordBombError("INVALID", `could not read ${path}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return new WordList(text.split(/\r?\n/), language);
   }
 
-  static fromSpec(spec: string, defaultLocale = "en-US"): Promise<WordList[]> {
+  static fromSpec(spec: string, defaultLanguage = "en-US"): Promise<WordList[]> {
     const parts = spec
       .split(",")
       .map((part) => part.trim())
@@ -105,7 +111,7 @@ export class WordList {
     return Promise.all(
       parts.map((part) => {
         const eq = part.indexOf("=");
-        return eq > 0 ? WordList.fromFile(part.slice(eq + 1).trim(), part.slice(0, eq).trim()) : WordList.fromFile(part, defaultLocale);
+        return eq > 0 ? WordList.fromFile(part.slice(eq + 1).trim(), part.slice(0, eq).trim()) : WordList.fromFile(part, defaultLanguage);
       }),
     );
   }
@@ -115,7 +121,7 @@ export class WordList {
   }
 
   normalize(word: string): string {
-    return upperFor(word.trim(), this.locale);
+    return upperFor(word.trim(), this.language);
   }
 
   add(word: string): boolean {
@@ -137,7 +143,7 @@ export class WordList {
   }
 
   candidates(prompt: string, opts: CandidateOptions = {}): string[] {
-    const fit = promptFit(this.normalize(prompt), opts.match, opts.minLength ?? 3, this.locale);
+    const fit = promptFit(this.normalize(prompt), opts.match, opts.minLength ?? 3, this.language);
     const used = opts.used;
     const out: string[] = [];
     const needle = fit.needle;

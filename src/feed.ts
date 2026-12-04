@@ -1,5 +1,4 @@
-import type { GameRoom } from "./room.js";
-import type { Player } from "./types.js";
+import type { Player, Room } from "./types.js";
 import { list, num, record, str } from "./util.js";
 
 export type MissReason =
@@ -33,19 +32,43 @@ const MISS_REASONS: Record<number, MissReason> = {
   11: "wrongEnd",
 };
 
-export interface PlayerEvent<R = GameRoom> {
+export type LeaveReason = "left" | "closed" | "kicked" | "banned" | "joinTooFast" | "botsNotAllowed" | "botOff" | "disconnected" | "restart" | "unwatched" | "seated";
+
+export interface RoomRef<R = Room> {
+  room: R;
+}
+
+export interface RoomClosed<R = Room> {
+  room: R;
+  reason: LeaveReason;
+  code: number;
+}
+
+export interface PlayerEvent<R = Room> {
   room: R;
   player: Player;
 }
 
-export interface Solve<R = GameRoom> {
+export interface Countdown<R = Room> {
+  room: R;
+  seconds: number;
+}
+
+export interface GameStart<R = Room> {
+  room: R;
+  mode: number;
+  playing: number;
+  meIn: boolean;
+}
+
+export interface Solve<R = Room> {
   room: R;
   player: Player | null;
   word: string;
   mine: boolean;
 }
 
-export interface Miss<R = GameRoom> {
+export interface Miss<R = Room> {
   room: R;
   player: Player | null;
   word: string;
@@ -53,7 +76,7 @@ export interface Miss<R = GameRoom> {
   mine: boolean;
 }
 
-export interface Hurt<R = GameRoom> {
+export interface Hurt<R = Room> {
   room: R;
   player: Player | null;
   hearts: number;
@@ -61,17 +84,17 @@ export interface Hurt<R = GameRoom> {
   mine: boolean;
 }
 
-export interface Eliminated<R = GameRoom> {
+export interface Eliminated<R = Room> {
   room: R;
   player: Player | null;
   mine: boolean;
 }
 
-export interface GameStart<R = GameRoom> {
+export interface Finished<R = Room> {
   room: R;
-  mode: number;
-  playing: number;
-  meIn: boolean;
+  player: Player | null;
+  place: number;
+  mine: boolean;
 }
 
 export interface PodiumEntry {
@@ -80,10 +103,30 @@ export interface PodiumEntry {
   sessionId: string;
 }
 
-export interface GameEnd<R = GameRoom> {
+export interface GameEnd<R = Room> {
   room: R;
   podium: PodiumEntry[];
   myPlace: number | null;
+  matchId: string | null;
+}
+
+export interface SharedRoomEvents<R> {
+  "room.joined": RoomRef<R>;
+  "room.ready": RoomRef<R>;
+  "room.state": RoomRef<R>;
+  "room.closed": RoomClosed<R>;
+  "room.player.joined": PlayerEvent<R>;
+  "room.player.left": PlayerEvent<R>;
+  "room.settings": RoomRef<R>;
+  "game.countdown": Countdown<R>;
+  "game.start": GameStart<R>;
+  "game.solve": Solve<R>;
+  "game.miss": Miss<R>;
+  "game.hurt": Hurt<R>;
+  "game.eliminated": Eliminated<R>;
+  "game.finished": Finished<R>;
+  "game.end": GameEnd<R>;
+  "game.stop": RoomRef<R>;
 }
 
 export interface FeedHost {
@@ -97,49 +140,55 @@ export interface FeedHost {
   upper(word: string): string;
 }
 
+type Body<T> = Omit<T, "room">;
+
 export interface FeedSink {
-  start(e: Omit<GameStart, "room">): void;
+  countdown(e: Body<Countdown>): void;
+  start(e: Body<GameStart>): void;
   stop(): void;
-  solve(e: Omit<Solve, "room">): void;
-  miss(e: Omit<Miss, "room">): void;
-  hurt(e: Omit<Hurt, "room">): void;
-  eliminated(e: Omit<Eliminated, "room">): void;
-  end(e: Omit<GameEnd, "room">): void;
+  solve(e: Body<Solve>): void;
+  miss(e: Body<Miss>): void;
+  hurt(e: Body<Hurt>): void;
+  eliminated(e: Body<Eliminated>): void;
+  finished(e: Body<Finished>): void;
+  end(e: Body<GameEnd>): void;
 }
 
 export type FeedEvent =
+  | { t: "countdown"; seconds: number }
   | { t: "start" }
   | { t: "stop" }
   | { t: "solve"; s: unknown; word: string }
   | { t: "miss"; s: unknown; result: unknown; word: string }
   | { t: "hurt"; s: unknown; hearts: number; prompt: string | null }
   | { t: "eliminated"; s: unknown }
-  | { t: "end"; rows: PodiumEntry[] };
+  | { t: "finished"; s: unknown; place: number }
+  | { t: "end"; rows: PodiumEntry[]; matchId: string | null };
 
-export const GAME_MESSAGES = ["correct", "wrong", "hurt", "eliminated", "start", "stop", "winner"] as const;
+export const GAME_MESSAGES = ["correct", "wrong", "hurt", "eliminated", "finished", "countdown", "start", "stop", "winner"] as const;
 
 export type GameMessage = (typeof GAME_MESSAGES)[number];
 
 const uppers = new Map<string, (word: string) => string>();
 
-function upperer(locale: string): (word: string) => string {
-  const language = locale.split("-")[0]!.toLowerCase();
-  if (language === "tr" || language === "az") return (word) => word.replaceAll("i", "\u0130").toUpperCase();
-  if (language !== "el" && language !== "lt") return (word) => word.toUpperCase();
+function upperer(language: string): (word: string) => string {
+  const base = language.split("-")[0]!.toLowerCase();
+  if (base === "tr" || base === "az") return (word) => word.replaceAll("i", "\u0130").toUpperCase();
+  if (base !== "el" && base !== "lt") return (word) => word.toUpperCase();
   return (word) => {
     try {
-      return word.toLocaleUpperCase(locale);
+      return word.toLocaleUpperCase(language);
     } catch {
       return word.toUpperCase();
     }
   };
 }
 
-export function upperFor(word: string, locale: string): string {
-  let upper = uppers.get(locale);
+export function upperFor(word: string, language: string): string {
+  let upper = uppers.get(language);
   if (!upper) {
-    upper = upperer(locale);
-    uppers.set(locale, upper);
+    upper = upperer(language);
+    uppers.set(language, upper);
   }
   return upper(word);
 }
@@ -166,6 +215,9 @@ export function dispatch(event: FeedEvent, host: FeedHost, sink: FeedSink): void
   const me = host.me();
   const isMine = (sessionId: unknown) => !!me && str(sessionId) === me;
   switch (event.t) {
+    case "countdown":
+      sink.countdown({ seconds: event.seconds });
+      return;
     case "start":
       host.used.clear();
       sink.start({ mode: host.mode(), playing: host.playing(), meIn: host.meIn() });
@@ -192,11 +244,14 @@ export function dispatch(event: FeedEvent, host: FeedHost, sink: FeedSink): void
     case "eliminated":
       sink.eliminated({ player: host.lookup(event.s), mine: isMine(event.s) });
       return;
+    case "finished":
+      sink.finished({ player: host.lookup(event.s), place: event.place, mine: isMine(event.s) });
+      return;
     case "end": {
       let myPlace: number | null = null;
       for (const row of event.rows) if (me && row.sessionId === me) myPlace = row.place;
       const podium = event.rows.filter((row) => row.place > 0).sort((a, b) => a.place - b.place);
-      sink.end({ podium, myPlace });
+      sink.end({ podium, myPlace, matchId: event.matchId });
       return;
     }
   }
@@ -225,6 +280,12 @@ export function feed(type: GameMessage, payload: unknown, host: FeedHost, sink: 
     case "eliminated":
       dispatch({ t: "eliminated", s: m.id }, host, sink);
       return;
+    case "finished":
+      dispatch({ t: "finished", s: m.id, place: num(m.place) }, host, sink);
+      return;
+    case "countdown":
+      dispatch({ t: "countdown", seconds: num(payload) }, host, sink);
+      return;
     case "start":
       dispatch({ t: "start" }, host, sink);
       return;
@@ -232,7 +293,7 @@ export function feed(type: GameMessage, payload: unknown, host: FeedHost, sink: 
       dispatch({ t: "stop" }, host, sink);
       return;
     case "winner":
-      dispatch({ t: "end", rows: podiumRows(m) }, host, sink);
+      dispatch({ t: "end", rows: podiumRows(m), matchId: str(m.matchId) || null }, host, sink);
       return;
   }
 }

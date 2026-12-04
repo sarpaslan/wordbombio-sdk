@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in the package doesn't work the way AGENTS.md says it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste your application key.** Keys start with `wbb_`, and anyone who has yours can log in as your application. Check your code, logs and `.env` lines before posting. If a key ends up here by accident, reset it right away in the Applications tab at https://wordbomb.io/bots.
+
+        Bugs in the game itself, bans and appeals go through https://wordbomb.io, not here.
+  - type: input
+    id: version
+    attributes:
+      label: Package version
+      description: Run `npm ls @wordbombio/sdk` in your project.
+      placeholder: 2.0.0
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node version
+      description: Run `node --version`.
+      placeholder: v24.12.0
+    validations:
+      required: true
+  - type: dropdown
+    id: toggles
+    attributes:
+      label: Toggles on
+      description: Which toggles are on in the application's Settings page. `npx @wordbombio/sdk whoami` prints them.
+      options:
+        - Bot
+        - Events
+        - Bot and events
+        - Neither
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Code
+      description: The smallest piece of code that shows it. Read the key from the environment, never write it inline.
+      render: ts
+  - type: textarea
+    id: output
+    attributes:
+      label: Error output
+      description: The error code and message, or the stack trace.
+      render: text
+  - type: checkboxes
+    id: key
+    attributes:
+      label: Key check
+      options:
+        - label: Nothing in this issue contains my application key.
+          required: true

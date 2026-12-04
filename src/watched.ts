@@ -1,70 +1,13 @@
-import type { BotMessage } from "./embeds.js";
+import type { MessageInput } from "./embeds.js";
 import { Emitter } from "./emitter.js";
 import { WordBombError } from "./errors.js";
-import {
-  dispatch,
-  pickPlayer,
-  upperFor,
-  type Eliminated,
-  type FeedEvent,
-  type FeedHost,
-  type FeedSink,
-  type GameEnd,
-  type GameStart,
-  type Hurt,
-  type Miss,
-  type PlayerEvent,
-  type PodiumEntry,
-  type Solve,
-} from "./feed.js";
-import type { ButtonInteraction, CommandInteraction, InteractionSink, Interactions, RoomChannel } from "./interactions.js";
+import { dispatch, pickPlayer, upperFor, type FeedEvent, type FeedHost, type FeedSink, type PodiumEntry, type SharedRoomEvents } from "./feed.js";
+import type { Interactions } from "./interactions.js";
 import { requireRealtime, type Realtime } from "./realtime.js";
-import type { GameRoom } from "./room.js";
-import type { Session } from "./session.js";
 import type { Player } from "./types.js";
 import { list, num, record, str } from "./util.js";
 
-export type AnyRoom = GameRoom | WatchedRoom;
-
-export interface WatchedRoomEvents {
-  "room.ready": { room: WatchedRoom };
-  "room.state": { room: WatchedRoom };
-  "room.close": { room: WatchedRoom };
-  "room.player.joined": PlayerEvent<WatchedRoom>;
-  "room.player.left": PlayerEvent<WatchedRoom>;
-  "game.start": GameStart<WatchedRoom>;
-  "game.solve": Solve<WatchedRoom>;
-  "game.miss": Miss<WatchedRoom>;
-  "game.hurt": Hurt<WatchedRoom>;
-  "game.eliminated": Eliminated<WatchedRoom>;
-  "game.end": GameEnd<WatchedRoom>;
-  "game.stop": { room: WatchedRoom };
-  command: CommandInteraction<WatchedRoom>;
-  button: ButtonInteraction<WatchedRoom>;
-}
-
-const WATCHED_ROOM_EVENT_SET = {
-  "room.ready": true,
-  "room.state": true,
-  "room.close": true,
-  "room.player.joined": true,
-  "room.player.left": true,
-  "game.start": true,
-  "game.solve": true,
-  "game.miss": true,
-  "game.hurt": true,
-  "game.eliminated": true,
-  "game.end": true,
-  "game.stop": true,
-  command: true,
-  button: true,
-} satisfies Record<keyof WatchedRoomEvents, true>;
-
-export const WATCHED_ROOM_EVENTS = Object.keys(WATCHED_ROOM_EVENT_SET) as Array<keyof WatchedRoomEvents>;
-
-export interface WatchedEvents extends WatchedRoomEvents {
-  "room.open": { room: WatchedRoom };
-}
+export type WatchedRoomEvents = SharedRoomEvents<WatchedRoom>;
 
 interface Seat {
   sid: string;
@@ -76,16 +19,21 @@ interface Seat {
   eliminated: boolean;
 }
 
-interface WatchedRoomControls {
-  apply(lines: string[]): void;
-  close(): void;
+interface WatchedContext {
+  realtime: Realtime | null;
+  interactions: Interactions;
+  hub(event: PropertyKey, payload: unknown): void;
 }
 
-interface WatchedRoomContext {
-  realtime: Realtime | null;
-  channel(room: WatchedRoom, sink: InteractionSink<WatchedRoom>): RoomChannel;
-  bind(room: WatchedRoom, controls: WatchedRoomControls): void;
+export interface WatchedFeed {
+  room: WatchedRoom;
+  readonly shown: boolean;
+  apply(lines: string[]): void;
+  close(): void;
+  reveal(on: boolean): void;
 }
+
+const GONE_MAX = 64;
 
 function fields(line: string, count: number): string[] {
   const out: string[] = [];
@@ -101,27 +49,40 @@ function fields(line: string, count: number): string[] {
 }
 
 export class WatchedRoom extends Emitter<WatchedRoomEvents> {
+  readonly watched: true = true;
   readonly used = new Set<string>();
   private readonly seats = new Map<string, Seat>();
   private readonly gone = new Map<string, Player>();
-  private readonly channel: RoomChannel;
   private readonly feedHost: FeedHost;
   private readonly sink: FeedSink;
-  private readonly realtime: Realtime | null;
   private modeId = 0;
   private lang = "en-US";
   private running = false;
   private turnSession = "";
   private letters = "";
+  private snapshotted = false;
   private ready = false;
   private open = true;
+  private shown = false;
 
-  constructor(
+  static open(id: string, ctx: WatchedContext): WatchedFeed {
+    const room = new WatchedRoom(id, ctx);
+    return {
+      room,
+      get shown() {
+        return room.shown;
+      },
+      apply: (lines) => room.apply(lines),
+      close: () => room.close(),
+      reveal: (on) => room.reveal(on),
+    };
+  }
+
+  private constructor(
     readonly id: string,
-    ctx: WatchedRoomContext,
+    private readonly ctx: WatchedContext,
   ) {
     super();
-    this.realtime = ctx.realtime;
     this.feedHost = {
       used: this.used,
       me: () => "",
@@ -137,6 +98,7 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
       upper: (word) => upperFor(word, this.lang),
     };
     this.sink = {
+      countdown: (e) => this.emit("game.countdown", { room: this, ...e }),
       start: (e) => this.emit("game.start", { room: this, ...e }),
       stop: () => {
         this.running = false;
@@ -147,14 +109,9 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
       miss: (e) => this.emit("game.miss", { room: this, ...e }),
       hurt: (e) => this.emit("game.hurt", { room: this, ...e }),
       eliminated: (e) => this.emit("game.eliminated", { room: this, ...e }),
+      finished: (e) => this.emit("game.finished", { room: this, ...e }),
       end: (e) => this.emit("game.end", { room: this, ...e }),
     };
-    this.channel = ctx.channel(this, {
-      command: (interaction) => this.emit("command", interaction),
-      button: (interaction) => this.emit("button", interaction),
-    });
-    this.channel.sync(id);
-    ctx.bind(this, { apply: (lines) => this.apply(lines), close: () => this.close() });
   }
 
   get isOpen(): boolean {
@@ -165,7 +122,7 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
     return this.modeId;
   }
 
-  get locale(): string {
+  get language(): string {
     return this.lang;
   }
 
@@ -191,14 +148,30 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
     return hit;
   }
 
-  async post(message: BotMessage): Promise<string> {
+  async post(message: MessageInput): Promise<string> {
     this.assertOpen();
-    return this.channel.post(message);
+    return this.ctx.interactions.post(this, this.id, message);
   }
 
   async wordsLeft(syllable: string): Promise<number> {
     this.assertOpen();
-    return requireRealtime(this.realtime).count({ p: upperFor(syllable, this.lang), k: this.id });
+    return requireRealtime(this.ctx.realtime).count({ p: upperFor(syllable, this.lang), k: this.id });
+  }
+
+  protected override relay(event: keyof WatchedRoomEvents, payload: unknown): void {
+    if (this.shown) this.ctx.hub(event, payload);
+  }
+
+  private reveal(on: boolean): void {
+    if (on === this.shown || (on && !this.open)) return;
+    if (on) {
+      this.shown = true;
+      this.emit("room.joined", { room: this });
+      if (this.ready) this.ctx.hub("room.ready", { room: this });
+      return;
+    }
+    this.emit("room.closed", { room: this, reason: "seated", code: 0 });
+    this.shown = false;
   }
 
   private assertOpen(): void {
@@ -235,58 +208,80 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
   private close(): void {
     if (!this.open) return;
     this.open = false;
-    this.channel.close();
-    this.emit("room.close", { room: this });
+    this.emit("room.closed", { room: this, reason: "unwatched", code: 0 });
+    this.shown = false;
+  }
+
+  private leave(sid: string, seat: Seat): void {
+    const player = this.toPlayer(seat);
+    this.seats.delete(sid);
+    this.gone.set(sid, player);
+    if (this.gone.size > GONE_MAX) {
+      const oldest = this.gone.keys().next();
+      if (!oldest.done) this.gone.delete(oldest.value);
+    }
+    this.emit("room.player.left", { room: this, player });
+  }
+
+  private endSnapshot(before: Map<string, Seat> | null): void {
+    if (!before) return;
+    for (const [sid, seat] of before) if (!this.seats.has(sid)) this.leave(sid, seat);
   }
 
   private apply(lines: string[]): void {
     if (!this.open) return;
     let snapshot = false;
-    let head = false;
+    let before: Map<string, Seat> | null = null;
+    let settings = false;
     let changed = false;
-    for (const line of lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? "";
       const tag = line[0];
       if (!tag || (line.length > 1 && line[1] !== ":")) continue;
-      if (tag !== "j") snapshot = false;
+      if (snapshot && tag !== "j") {
+        this.endSnapshot(before);
+        snapshot = false;
+        before = null;
+      }
       switch (tag) {
         case "S": {
-          const [mode = "", locale = "", started = ""] = fields(line, 3);
-          this.modeId = num(mode);
-          this.lang = locale || this.lang;
+          const [mode = "", language = "", started = ""] = fields(line, 3);
+          const nextMode = num(mode);
+          const nextLanguage = language || this.lang;
+          if (this.snapshotted && (nextMode !== this.modeId || nextLanguage !== this.lang)) settings = true;
+          before = this.snapshotted ? new Map(this.seats) : null;
+          this.modeId = nextMode;
+          this.lang = nextLanguage;
           this.running = started === "1";
           this.seats.clear();
-          this.gone.clear();
           this.turnSession = "";
+          this.snapshotted = true;
           snapshot = true;
-          head = true;
           break;
         }
         case "j": {
           const [sid = "", id = "", bot = "", spec = "", life = "", name = ""] = fields(line, 6);
           if (!sid) break;
           const known = this.seats.get(sid);
-          const fresh = !known;
           const spectating = spec === "1";
           const hearts = num(life);
           const out = !spectating && (hearts <= 0 || (!!known?.eliminated && !snapshot));
           const seat: Seat = { sid, id, name: name || "Guest", bot: bot === "1", spectating, hearts, eliminated: this.running && out };
           this.seats.set(sid, seat);
           this.gone.delete(sid);
-          if (fresh && !snapshot) this.emit("room.player.joined", { room: this, player: this.toPlayer(seat) });
+          const fresh = snapshot ? !!before && !before.has(sid) : !known;
+          if (fresh) this.emit("room.player.joined", { room: this, player: this.toPlayer(seat) });
           break;
         }
         case "l": {
           const [sid = ""] = fields(line, 1);
           const seat = this.seats.get(sid);
-          if (!seat) break;
-          const player = this.toPlayer(seat);
-          this.seats.delete(sid);
-          this.gone.set(sid, player);
-          if (this.gone.size > 64) {
-            const oldest = this.gone.keys().next().value;
-            if (oldest !== undefined) this.gone.delete(oldest);
-          }
-          this.emit("room.player.left", { room: this, player });
+          if (seat) this.leave(sid, seat);
+          break;
+        }
+        case "C": {
+          const [seconds = ""] = fields(line, 1);
+          this.feed({ t: "countdown", seconds: num(seconds) });
           break;
         }
         case "g":
@@ -300,7 +295,10 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
           for (const sid of winners.split(",")) {
             if (sid) rows.push({ place: 1, name: this.lookup(sid)?.name ?? "", sessionId: sid });
           }
-          this.feed({ t: "end", rows });
+          const next = lines[i + 1] ?? "";
+          const matchId = next.startsWith("M:") ? next.slice(2) || null : null;
+          if (next.startsWith("M:")) i++;
+          this.feed({ t: "end", rows, matchId });
           this.feed({ t: "stop" });
           break;
         }
@@ -339,14 +337,22 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
           this.feed({ t: "eliminated", s: sid });
           break;
         }
+        case "f": {
+          const [sid = "", place = ""] = fields(line, 2);
+          this.feed({ t: "finished", s: sid, place: num(place) });
+          break;
+        }
         default:
           continue;
       }
       changed = true;
     }
-    if (!this.ready && (head || this.seats.size)) {
+    if (snapshot) this.endSnapshot(before);
+    if (!this.ready && (this.snapshotted || this.seats.size)) {
       this.ready = true;
       this.emit("room.ready", { room: this });
+    } else if (settings && this.ready) {
+      this.emit("room.settings", { room: this });
     }
     if (changed && this.ready) this.emit("room.state", { room: this });
   }
@@ -354,46 +360,48 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
 
 const REANNOUNCE_WAIT = 10000;
 
-export class Watched extends Emitter<WatchedEvents> {
-  private readonly open = new Map<string, { room: WatchedRoom; controls: WatchedRoomControls }>();
+interface WatchedRoomsContext extends WatchedContext {
+  events(): boolean;
+}
+
+export class WatchedRooms {
+  private readonly feeds = new Map<string, WatchedFeed>();
   private readonly unconfirmed = new Set<string>();
   private recheckTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(
-    private readonly interactions: Interactions,
-    private readonly realtime: Realtime | null,
-    session: Session,
-  ) {
-    super();
-    realtime?.on("event", ({ e, d }) => {
-      if ((e !== "app:ev" && e !== "app:room") || !session.capabilities.events) return;
-      if (e === "app:ev") this.onEvents(d);
-      else this.onRoom(d);
-    });
-    realtime?.on("up", () => this.recheck());
-    realtime?.on("closed", () => this.closeAll());
-    session.onCapabilities(({ events }) => {
-      if (!events) this.closeAll();
-    });
-  }
+  constructor(private readonly ctx: WatchedRoomsContext) {}
 
-  get all(): WatchedRoom[] {
-    return [...this.open.values()].map((entry) => entry.room);
+  get visible(): WatchedRoom[] {
+    const out: WatchedRoom[] = [];
+    for (const feed of this.feeds.values()) if (feed.shown) out.push(feed.room);
+    return out;
   }
 
   get(id: string): WatchedRoom | null {
-    return this.open.get(id)?.room ?? null;
+    const feed = this.feeds.get(id);
+    return feed?.shown ? feed.room : null;
   }
 
-  private recheck(): void {
+  receive(e: string, d: unknown): void {
+    if (!this.ctx.events()) return;
+    if (e === "app:room") this.onRoom(d);
+    else if (e === "app:ev") for (const entry of list(d)) this.onEvents(entry);
+  }
+
+  recheck(): void {
     this.stopRecheck();
-    for (const key of this.open.keys()) this.unconfirmed.add(key);
+    for (const key of this.feeds.keys()) this.unconfirmed.add(key);
     if (!this.unconfirmed.size) return;
     this.recheckTimer = setTimeout(() => {
       this.recheckTimer = null;
-      for (const key of [...this.unconfirmed]) this.open.get(key)?.controls.close();
+      for (const key of [...this.unconfirmed]) this.drop(key);
       this.unconfirmed.clear();
     }, REANNOUNCE_WAIT);
+  }
+
+  closeAll(): void {
+    this.stopRecheck();
+    for (const key of [...this.feeds.keys()]) this.drop(key);
   }
 
   private stopRecheck(): void {
@@ -402,9 +410,12 @@ export class Watched extends Emitter<WatchedEvents> {
     this.unconfirmed.clear();
   }
 
-  private closeAll(): void {
-    this.stopRecheck();
-    for (const { controls } of [...this.open.values()]) controls.close();
+  private drop(key: string): void {
+    const feed = this.feeds.get(key);
+    if (!feed) return;
+    this.feeds.delete(key);
+    this.ctx.interactions.unwatch(key, feed);
+    feed.close();
   }
 
   private onRoom(d: unknown): void {
@@ -412,48 +423,26 @@ export class Watched extends Emitter<WatchedEvents> {
     const key = str(frame.k);
     if (!key) return;
     this.unconfirmed.delete(key);
-    if (frame.open === false || frame.open === 0) this.open.get(key)?.controls.close();
+    if (frame.open === false || frame.open === 0) this.drop(key);
     else this.ensure(key);
   }
 
-  private onEvents(d: unknown): void {
-    let key: string;
-    let lines: string[];
-    if (typeof d === "string") {
-      const cut = d.indexOf("\n");
-      key = cut < 0 ? d : d.slice(0, cut);
-      lines = cut < 0 ? [] : d.slice(cut + 1).split("\n");
-    } else {
-      const frame = record(d);
-      key = str(frame.k);
-      const ev = frame.ev;
-      lines = typeof ev === "string" ? ev.split("\n") : list(ev).map((line) => str(line));
-    }
+  private onEvents(entry: unknown): void {
+    const frame = record(entry);
+    const key = str(frame.k);
+    const ev = frame.ev;
+    const lines = typeof ev === "string" ? ev.split("\n") : list(ev).map((line) => str(line));
     if (!key || !lines.length) return;
     this.unconfirmed.delete(key);
     this.ensure(key).apply(lines);
   }
 
-  private ensure(key: string): WatchedRoomControls {
-    const existing = this.open.get(key);
-    if (existing) return existing.controls;
-    const holder: { controls?: WatchedRoomControls } = {};
-    const room = new WatchedRoom(key, {
-      realtime: this.realtime,
-      channel: (r, sink) => this.interactions.attach(r, sink, false),
-      bind: (_, controls) => {
-        holder.controls = controls;
-      },
-    });
-    const bound = holder.controls;
-    if (!bound) throw new WordBombError("INVALID", "watched room failed to bind");
-    this.open.set(key, { room, controls: bound });
-    const relay = this.emit.bind(this) as (event: keyof WatchedEvents, payload: unknown) => void;
-    for (const name of WATCHED_ROOM_EVENTS) room.on(name, (payload) => relay(name, payload));
-    room.once("room.close", () => {
-      if (this.open.get(key)?.room === room) this.open.delete(key);
-    });
-    this.emit("room.open", { room });
-    return bound;
+  private ensure(key: string): WatchedFeed {
+    const existing = this.feeds.get(key);
+    if (existing) return existing;
+    const feed = WatchedRoom.open(key, this.ctx);
+    this.feeds.set(key, feed);
+    this.ctx.interactions.watch(key, feed);
+    return feed;
   }
 }

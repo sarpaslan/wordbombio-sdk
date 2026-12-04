@@ -18,11 +18,17 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "declaration": true,
-    "outDir": "dist",
-    "resolveJsonModule": true
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "paths": {
+      "@wordbombio/sdk": [
+        "./src/index.ts"
+      ]
+    }
   },
   "include": [
     "src",
-    "examples"
+    "examples",
+    "tsup.config.ts"
   ]
 }

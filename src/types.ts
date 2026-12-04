@@ -1,3 +1,8 @@
+import type { GameRoom } from "./room.js";
+import type { WatchedRoom } from "./watched.js";
+
+export type Room = GameRoom | WatchedRoom;
+
 export interface UserRef {
   id: string;
   name: string;
@@ -59,6 +64,11 @@ export interface Friend extends UserRef {
   room: FriendRoom | null;
 }
 
+export interface ProfilePage {
+  sections: Array<{ title: string; text: string }>;
+  source: string;
+}
+
 export interface Profile extends UserRef {
   username: string;
   avatar: string;
@@ -68,8 +78,11 @@ export interface Profile extends UserRef {
   wins: number;
   score: number;
   wp: number;
-  clan: string | null;
+  clan: { id: string; tag: string } | null;
   isFriend: boolean;
+  isBot: boolean;
+  tags: string[];
+  page: ProfilePage | null;
   raw: Record<string, unknown>;
 }
 
@@ -82,6 +95,7 @@ export interface Conversation {
 }
 
 export interface HistoryMessage {
+  id: string;
   senderId: string;
   mine: boolean;
   kind: string;
@@ -101,6 +115,8 @@ export interface Notification {
 }
 
 export type CosmeticKind = "bomb" | "heart" | "ghost" | "streak" | "letter" | "explosion" | "combo";
+
+export type Collection = Record<CosmeticKind, { owned: number[]; equipped: number }>;
 
 export type ImageKind = "avatar" | "banner" | "background";
 

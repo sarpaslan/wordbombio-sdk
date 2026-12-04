@@ -1,0 +1,28 @@
+name: Feature request
+description: Something the package should let applications do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The package can only do what the Word Bomb servers allow applications to do, so some requests need a server change first. Check the README's list of what applications can't do before asking. Anything the acceptable use rules forbid, like solvers or hint tools, gets closed.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you want to build
+      description: The application or feature, and who it's for.
+    validations:
+      required: true
+  - type: textarea
+    id: missing
+    attributes:
+      label: What's missing
+      description: The event, method or option you need, and how you work around it today.
+    validations:
+      required: true
+  - type: textarea
+    id: api
+    attributes:
+      label: How it could look
+      description: Optional. A short code sketch of the API you'd want.
+      render: ts

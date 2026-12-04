@@ -1,3 +1,6 @@
-import pkg from "../package.json" with { type: "json" };
+import { createRequire } from "node:module";
 
-export const VERSION: string = pkg.version;
+declare const __SDK_VERSION__: string | undefined;
+
+export const VERSION: string =
+  typeof __SDK_VERSION__ === "string" ? __SDK_VERSION__ : (createRequire(import.meta.url)("../package.json") as { version: string }).version;

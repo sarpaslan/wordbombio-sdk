@@ -1,18 +1,4 @@
-import { WordBomb, type BotEmbed, type CommandDef } from "../src/index.js";
-
-const key = process.env.WORDBOMB_KEY;
-const target = process.env.WORDBOMB_TARGET === "local" ? "local" : "prod";
-if (!key) {
-  console.error("set WORDBOMB_KEY, then: npm run example:chat [room id]");
-  process.exit(1);
-}
-
-const commands: CommandDef[] = [
-  { name: "help", description: "What I can do" },
-  { name: "roll", description: "Roll a die", options: [{ name: "sides", description: "How many sides, 6 if you leave it out", type: "number" }] },
-  { name: "hug", description: "Send someone a hug", options: [{ name: "who", description: "Who gets it", type: "player", required: true }] },
-  { name: "poll", description: "Ask the room a yes or no question", options: [{ name: "question", description: "The question", type: "message", required: true }] },
-];
+import { WordBomb, type BotEmbed } from "@wordbombio/sdk";
 
 interface Poll {
   question: string;
@@ -26,12 +12,11 @@ const polls = new Map<string, Poll>();
 function pollEmbed(poll: Poll): BotEmbed {
   let yes = 0;
   for (const vote of poll.votes.values()) if (vote === "yes") yes++;
-  const no = poll.votes.size - yes;
   return {
     title: poll.question,
     fields: [
       { name: "Yes", value: String(yes), inline: true },
-      { name: "No", value: String(no), inline: true },
+      { name: "No", value: String(poll.votes.size - yes), inline: true },
     ],
     footer: { text: poll.closed ? "poll closed" : "vote with the buttons, the asker closes it" },
     components: [
@@ -46,45 +31,35 @@ function pollEmbed(poll: Poll): BotEmbed {
   };
 }
 
-const bot = await WordBomb.connect({ key, target });
-const version = await bot.commands.set(commands);
-console.log(`logged in as ${bot.me.name}, commands v${version}`);
+const bot = await WordBomb.connect({ acceptFriends: true, followInvites: true });
 
-bot.on("command", async (cmd) => {
-  switch (cmd.name) {
-    case "help":
-      await cmd.reply({
-        ephemeral: true,
-        embed: {
-          title: `${bot.me.name} commands`,
-          fields: bot.commands.all.map((c) => ({ name: `/${c.name}`, value: c.description })),
-        },
-      });
-      return;
-    case "roll": {
-      const sides = Math.min(Math.max(Math.round(cmd.number("sides") ?? 6), 2), 1000);
-      await cmd.reply({ text: `${cmd.user.name} rolled ${1 + Math.floor(Math.random() * sides)} (d${sides})` });
-      return;
-    }
-    case "hug": {
-      const who = cmd.player("who");
-      if (!who) {
-        await cmd.reply({ text: "I can't find them in this room", ephemeral: true });
-        return;
-      }
-      await cmd.reply({ text: `${cmd.user.name} hugs ${who.name}` });
-      return;
-    }
-    case "poll": {
-      const poll: Poll = { question: cmd.string("question") ?? "?", by: cmd.user.id, votes: new Map(), closed: false };
-      const messageId = await cmd.reply({ embed: pollEmbed(poll) });
-      polls.set(messageId, poll);
-      if (polls.size > 100) {
-        const oldest = polls.keys().next().value;
-        if (oldest !== undefined) polls.delete(oldest);
-      }
-      return;
-    }
+bot.command({ name: "help", description: "What I can do" }, (cmd) =>
+  cmd.reply({
+    ephemeral: true,
+    embed: { title: `${bot.me.name} commands`, fields: bot.commands.all.map((c) => ({ name: `/${c.name}`, value: c.description })) },
+  }),
+);
+
+bot.command({ name: "roll", description: "Roll a die", options: [{ name: "sides", description: "How many sides, 6 if you leave it out", type: "number" }] }, (cmd) => {
+  const sides = Math.min(Math.max(Math.round(cmd.number("sides") ?? 6), 2), 1000);
+  return cmd.reply(`${cmd.user.name} rolled ${1 + Math.floor(Math.random() * sides)} (d${sides})`);
+});
+
+bot.command({ name: "hug", description: "Send someone a hug", options: [{ name: "who", description: "Who gets it", type: "player", required: true }] }, (cmd) => {
+  const who = cmd.player("who")?.name ?? cmd.string("who");
+  return who ? cmd.reply(`${cmd.user.name} hugs ${who}`) : cmd.reply({ text: "who should I hug?", ephemeral: true });
+});
+
+bot.command({ name: "poll", description: "Ask the room a yes or no question", options: [{ name: "question", description: "The question", type: "message", required: true }] }, async (cmd) => {
+  if (!cmd.room) {
+    await cmd.reply("polls need a room, run /poll in one I'm in");
+    return;
+  }
+  const poll: Poll = { question: cmd.string("question") ?? "?", by: cmd.user.id, votes: new Map(), closed: false };
+  polls.set(await cmd.reply({ embed: pollEmbed(poll) }), poll);
+  if (polls.size > 100) {
+    const oldest = polls.keys().next();
+    if (!oldest.done) polls.delete(oldest.value);
   }
 });
 
@@ -107,17 +82,10 @@ bot.on("button", async (btn) => {
   await btn.update({ embed: pollEmbed(poll) });
 });
 
-bot.on("friend.request", (request) => void request.accept());
+await bot.commands.flush();
+console.log(`logged in as ${bot.me.name}, commands v${bot.commands.version}`);
 
-bot.on("invite.received", (invite) => {
-  if (invite.roomId) invite.join().catch((e: Error) => console.log(`could not join ${invite.roomId}: ${e.message}`));
-});
-
-bot.on("room.ready", ({ room }) => console.log(`in ${room.id}, ${room.players.length} players`));
-
-bot.on("error", (e) => console.error(e.message));
-
-const roomId = process.argv[2];
-if (roomId) await bot.rooms.join(roomId, { spectate: true });
-else await bot.rooms.create({ mode: 0 });
-console.log("try /help, /roll, /hug and /poll in room chat");
+const code = process.argv[2];
+if (code) await bot.rooms.join(code, { spectate: true });
+else await bot.rooms.create();
+console.log("try /help, /roll, /hug and /poll in room chat, or /roll in a DM");

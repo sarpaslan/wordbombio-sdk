@@ -1,36 +1,21 @@
-import type { Room } from "@colyseus/sdk";
+import type { Room as ColyseusRoom } from "@colyseus/sdk";
 import { Autoplayer, type AutoplayOptions } from "./autoplay.js";
-import type { BotMessage } from "./embeds.js";
+import type { MessageInput } from "./embeds.js";
 import { Emitter } from "./emitter.js";
 import { CLOSE, WordBombError } from "./errors.js";
-import {
-  feed,
-  GAME_MESSAGES,
-  pickPlayer,
-  upperFor,
-  type Eliminated,
-  type FeedHost,
-  type FeedSink,
-  type GameEnd,
-  type GameStart,
-  type Hurt,
-  type Miss,
-  type MissReason,
-  type PlayerEvent,
-  type Solve,
-} from "./feed.js";
-import type { ButtonInteraction, CommandInteraction, InteractionSink, RoomChannel } from "./interactions.js";
+import { feed, GAME_MESSAGES, pickPlayer, upperFor, type FeedHost, type FeedSink, type LeaveReason, type MissReason, type PlayerEvent, type SharedRoomEvents } from "./feed.js";
+import type { Interactions } from "./interactions.js";
 import { requireRealtime, type Realtime, type WordEdge, type WordRules } from "./realtime.js";
 import type { Player, RoomConfig } from "./types.js";
-import { charDelay, num, sleep, str } from "./util.js";
+import { charDelay, num, plain, sleep, str } from "./util.js";
 import { promptFit, type PromptFit, type PromptMatch } from "./words.js";
 
-export interface SchemaMap<T> {
+interface SchemaMap<T> {
   get(key: string): T | undefined;
   forEach(fn: (value: T, key: string) => void): void;
 }
 
-export interface RawPlayer {
+interface RawPlayer {
   auth_id?: string;
   username?: string;
   avatar?: string;
@@ -81,6 +66,7 @@ const SEEN_MAX = 500;
 const SUBMIT_TIMEOUT = 2500;
 const SETTINGS_GAP = 300;
 const LANGUAGE_TIMEOUT = 3000;
+const CHAT_MAX = 255;
 const BOT_ROLE = -1;
 
 export type SubmitOutcome = { ok: true; word: string } | { ok: false; word: string; reason: MissReason };
@@ -93,7 +79,7 @@ export interface PlayOptions {
 export interface Turn {
   room: GameRoom;
   prompt: string;
-  locale: string;
+  language: string;
   masked: boolean;
   mode: number;
   match: PromptMatch;
@@ -119,11 +105,9 @@ export interface ChatMessage {
   whisperBack(text: string): void;
 }
 
-export type LeaveReason = "left" | "closed" | "kicked" | "banned" | "joinTooFast" | "botsNotAllowed" | "botOff" | "disconnected" | "restart";
-
 export interface RestartInfo {
   roomId: string;
-  locale: string;
+  language: string;
   mode: number;
   multiLanguage: boolean;
   locked: boolean;
@@ -133,67 +117,19 @@ export interface RestartInfo {
   scenario: number;
 }
 
-export interface RoomClosed {
-  room: GameRoom;
-  reason: LeaveReason;
-  code: number;
-}
-
-export interface RoomEvents {
-  "room.ready": { room: GameRoom };
-  "room.state": { room: GameRoom };
-  "room.closed": RoomClosed;
-  "room.player.joined": PlayerEvent;
-  "room.player.left": PlayerEvent;
-  "room.host": PlayerEvent;
-  "room.language": PlayerEvent;
-  "room.settings": { room: GameRoom };
+export interface SeatedEvents {
+  "room.host": PlayerEvent<GameRoom>;
+  "room.language": PlayerEvent<GameRoom>;
   "room.server": { room: GameRoom; text: string; args: Array<string | number> };
   "room.system": { room: GameRoom; text: string };
   "room.popup": { room: GameRoom; title: string; text: string };
   "room.afk": { room: GameRoom; seconds: number; extended: boolean };
   "chat.message": ChatMessage;
   "love.received": { room: GameRoom; from: Player | null };
-  "game.start": GameStart;
   "game.turn": Turn;
-  "game.solve": Solve;
-  "game.miss": Miss;
-  "game.hurt": Hurt;
-  "game.eliminated": Eliminated;
-  "game.end": GameEnd;
-  "game.stop": { room: GameRoom };
-  command: CommandInteraction;
-  button: ButtonInteraction;
 }
 
-const ROOM_EVENT_SET = {
-  "room.ready": true,
-  "room.state": true,
-  "room.closed": true,
-  "room.player.joined": true,
-  "room.player.left": true,
-  "room.host": true,
-  "room.language": true,
-  "room.settings": true,
-  "room.server": true,
-  "room.system": true,
-  "room.popup": true,
-  "room.afk": true,
-  "chat.message": true,
-  "love.received": true,
-  "game.start": true,
-  "game.turn": true,
-  "game.solve": true,
-  "game.miss": true,
-  "game.hurt": true,
-  "game.eliminated": true,
-  "game.end": true,
-  "game.stop": true,
-  command: true,
-  button: true,
-} satisfies Record<keyof RoomEvents, true>;
-
-export const ROOM_EVENTS = Object.keys(ROOM_EVENT_SET) as Array<keyof RoomEvents>;
+export interface GameRoomEvents extends SharedRoomEvents<GameRoom>, SeatedEvents {}
 
 export interface RoomSettings {
   mode?: number;
@@ -225,11 +161,19 @@ interface Pending {
 }
 
 export interface GameRoomContext {
-  myName(): string;
   keepAlive: boolean;
   realtime: Realtime | null;
-  channel(room: GameRoom, sink: InteractionSink<GameRoom>): RoomChannel;
+  interactions: Interactions;
+  myName(): string;
+  hub(event: PropertyKey, payload: unknown): void;
   restarting(info: RestartInfo): void;
+}
+
+export interface SeatHandle {
+  room: GameRoom;
+  send(type: string, payload: unknown): void;
+  settled(timeoutMs: number): Promise<void>;
+  announce(): void;
 }
 
 function sameConfig(a: RoomConfig, b: RoomConfig | null): boolean {
@@ -239,31 +183,42 @@ function sameConfig(a: RoomConfig, b: RoomConfig | null): boolean {
   return true;
 }
 
-export class GameRoom extends Emitter<RoomEvents> {
+export class GameRoom extends Emitter<GameRoomEvents> {
+  readonly watched: false = false;
   readonly used = new Set<string>();
-  private readonly channel: RoomChannel;
   private readonly feedHost: FeedHost;
-  private botKey = "";
+  private key = "";
   private known = new Map<string, Player>();
   private hostSession = "";
   private lastConfig: RoomConfig | null = null;
   private turnKey = "";
   private turnSerial = 0;
   private pending: Pending | null = null;
+  private current: Autoplayer | null = null;
   private ready = false;
   private open = true;
   private closing = false;
   private leaving = false;
   private restartPending = false;
 
-  constructor(
-    readonly raw: Room<RawState>,
+  static open(raw: ColyseusRoom<RawState>, ctx: GameRoomContext): SeatHandle {
+    const room = new GameRoom(raw, ctx);
+    return {
+      room,
+      send: (type, payload) => room.send(type, payload),
+      settled: (timeoutMs) => room.settled(timeoutMs),
+      announce: () => room.emit("room.joined", { room }),
+    };
+  }
+
+  private constructor(
+    private readonly raw: ColyseusRoom<RawState>,
     private readonly ctx: GameRoomContext,
   ) {
     super();
     this.feedHost = {
       used: this.used,
-      me: () => this.sessionId,
+      me: () => this.raw.sessionId,
       mode: () => this.mode,
       prompt: () => this.prompt,
       playing: () => {
@@ -277,19 +232,11 @@ export class GameRoom extends Emitter<RoomEvents> {
       lookup: (sid) => this.lookup(sid),
       upper: (word) => this.upper(word),
     };
-    this.channel = ctx.channel(this, {
-      command: (interaction) => this.emit("command", interaction),
-      button: (interaction) => this.emit("button", interaction),
-    });
     this.bind();
   }
 
   get id(): string {
     return this.raw.roomId;
-  }
-
-  get sessionId(): string {
-    return this.raw.sessionId;
   }
 
   get isOpen(): boolean {
@@ -304,7 +251,7 @@ export class GameRoom extends Emitter<RoomEvents> {
     return num(this.state?.mode);
   }
 
-  get locale(): string {
+  get language(): string {
     return str(this.state?.locale, "en-US");
   }
 
@@ -312,15 +259,15 @@ export class GameRoom extends Emitter<RoomEvents> {
     return this.state?.mlang === true;
   }
 
-  get myLocale(): string {
-    return this.me?.language ?? this.locale;
+  get myLanguage(): string {
+    return this.me?.language ?? this.language;
   }
 
   get config(): RoomConfig {
     const s = this.state;
     return {
       mode: num(s?.mode),
-      language: this.locale,
+      language: this.language,
       multiLanguage: s?.mlang === true,
       locked: s?.locked === true,
       hearts: num(s?.heart, 2),
@@ -353,7 +300,7 @@ export class GameRoom extends Emitter<RoomEvents> {
   }
 
   get me(): Player | null {
-    return this.lookup(this.sessionId);
+    return this.lookup(this.raw.sessionId);
   }
 
   get host(): Player | null {
@@ -362,12 +309,16 @@ export class GameRoom extends Emitter<RoomEvents> {
   }
 
   get isHost(): boolean {
-    return !!this.sessionId && this.state?.host === this.sessionId;
+    return !!this.raw.sessionId && this.state?.host === this.raw.sessionId;
   }
 
   get currentPlayer(): Player | null {
     const sid = this.state?.currentPlayerSessionId;
     return this.started && sid ? this.lookup(sid) : null;
+  }
+
+  get autoplayer(): Autoplayer | null {
+    return this.current?.isRunning ? this.current : null;
   }
 
   player(ref: string): Player {
@@ -376,41 +327,28 @@ export class GameRoom extends Emitter<RoomEvents> {
     return hit;
   }
 
-  async post(message: BotMessage): Promise<string> {
+  async post(message: MessageInput): Promise<string> {
     this.assertOpen();
-    return this.channel.post(message);
-  }
-
-  settled(timeoutMs = 3000): Promise<void> {
-    if (this.ready || !this.open) return Promise.resolve();
-    return new Promise((resolve) => {
-      const timer = setTimeout(done, timeoutMs);
-      const offReady = this.once("room.ready", done);
-      const offClosed = this.once("room.closed", done);
-      function done(): void {
-        clearTimeout(timer);
-        offReady();
-        offClosed();
-        resolve();
-      }
-    });
+    return this.ctx.interactions.post(this, this.key, message);
   }
 
   say(text: string): void {
-    this.send("chat", { message: text.slice(0, 255) });
+    this.send("chat", { message: plain(text, "chat text", CHAT_MAX) });
   }
 
   whisper(ref: string | Player, text: string): void {
-    const p = this.resolve(ref);
-    this.send("command", { command: "whisper", args: { to: p.sessionId, message: text.slice(0, 255) } });
+    const message = plain(text, "whisper text", CHAT_MAX);
+    this.send("command", { command: "whisper", args: { to: this.resolve(ref).sessionId, message } });
   }
 
   love(ref: string | Player): void {
     this.send("love", { id: this.resolve(ref).id });
   }
 
-  toggleSpectate(): void {
-    this.send("spectate", {});
+  spectate(on: boolean): void {
+    const me = this.me;
+    if (!me) throw new WordBombError("NOT_IN_ROOM", `room ${this.id} has no state yet, wait for room.ready`);
+    if (me.spectating !== on) this.send("spectate", {});
   }
 
   start(): void {
@@ -457,22 +395,22 @@ export class GameRoom extends Emitter<RoomEvents> {
     }
   }
 
-  setLanguage(locale: string): Promise<boolean> {
+  setLanguage(language: string): Promise<boolean> {
     this.assertOpen();
     if (!this.multiLanguage) {
       return Promise.reject(new WordBombError("INVALID", "players only pick their own language in multi-language rooms; the host sets the room language with settings({ language })"));
     }
-    if (this.myLocale === locale) return Promise.resolve(true);
+    if (this.myLanguage === language) return Promise.resolve(true);
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => finish(false), LANGUAGE_TIMEOUT);
       const offLanguage = this.on("room.language", ({ player }) => {
-        if (player.isMe) finish(player.language === locale);
+        if (player.isMe) finish(player.language === language);
       });
       const offPopup = this.on("room.popup", ({ text }) => {
         if (text === "invalid_language") finish(false);
       });
       const offClosed = this.on("room.closed", () => finish(false));
-      this.raw.send("lang-set", locale);
+      this.raw.send("lang-set", language);
       function finish(ok: boolean): void {
         clearTimeout(timer);
         offLanguage();
@@ -505,17 +443,39 @@ export class GameRoom extends Emitter<RoomEvents> {
 
   async wordsLeft(syllable: string): Promise<number> {
     this.assertOpen();
-    return requireRealtime(this.ctx.realtime).count({ p: this.upper(syllable), k: this.botKey, ...this.rules() });
+    if (!this.key) throw new WordBombError("NOT_IN_ROOM", `room ${this.id} has no key yet, wait for room.ready`);
+    return requireRealtime(this.ctx.realtime).count({ p: this.upper(syllable), k: this.key, ...this.rules() });
   }
 
   autoplay(opts: AutoplayOptions = {}): Autoplayer {
-    return new Autoplayer(this, opts);
+    this.current?.stop();
+    this.current = new Autoplayer(this, opts);
+    return this.current;
   }
 
   async leave(): Promise<void> {
     if (!this.open) return;
     this.leaving = true;
     await this.raw.leave().catch(() => {});
+  }
+
+  protected override relay(event: keyof GameRoomEvents, payload: unknown): void {
+    this.ctx.hub(event, payload);
+  }
+
+  private settled(timeoutMs: number): Promise<void> {
+    if (this.ready || !this.open) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(done, timeoutMs);
+      const offReady = this.once("room.ready", done);
+      const offClosed = this.once("room.closed", done);
+      function done(): void {
+        clearTimeout(timer);
+        offReady();
+        offClosed();
+        resolve();
+      }
+    });
   }
 
   private async typeFor(serial: number, text: string, opts: PlayOptions): Promise<boolean> {
@@ -555,9 +515,10 @@ export class GameRoom extends Emitter<RoomEvents> {
   private async answerFor(serial: number, opts: PlayOptions): Promise<SubmitOutcome> {
     const over = (): SubmitOutcome => ({ ok: false, word: "", reason: this.open ? "turnOver" : "left" });
     if (!this.live(serial, opts) || !this.turnKey) return over();
-    if (this.prompt.startsWith("#")) throw new WordBombError("INVALID", "masked prompts can't be answered");
+    if (this.prompt.startsWith("#")) throw new WordBombError("NOT_FOUND", "masked prompts have no answer");
+    if (!this.key) throw new WordBombError("NOT_IN_ROOM", `room ${this.id} has no key yet`);
     const realtime = requireRealtime(this.ctx.realtime);
-    const request = { k: this.botKey, ...this.rules(), x: this.used.size ? [...this.used].slice(-SEEN_MAX) : undefined };
+    const request = { k: this.key, ...this.rules(), x: this.used.size ? [...this.used].slice(-SEEN_MAX) : undefined };
     const giveUpAt = Date.now() + ANSWER_RETRY_FOR;
     let word = "";
     while (!word) {
@@ -587,7 +548,7 @@ export class GameRoom extends Emitter<RoomEvents> {
   }
 
   private rules(): WordRules {
-    return { l: this.myLocale, e: WIRE_EDGES[this.promptMatch], c: str(this.state?.cat) || undefined, n: this.minLength || undefined };
+    return { l: this.myLanguage, e: WIRE_EDGES[this.promptMatch], c: str(this.state?.cat) || undefined, n: this.minLength || undefined };
   }
 
   private get state(): RawState | undefined {
@@ -608,27 +569,26 @@ export class GameRoom extends Emitter<RoomEvents> {
   }
 
   private upper(word: string): string {
-    return upperFor(word, this.myLocale);
+    return upperFor(word, this.myLanguage);
   }
 
   private toPlayer(p: RawPlayer, sid: string): Player {
     const s = this.state;
     const id = str(p.auth_id);
-    const hearts = num(p.heart);
     return {
       sessionId: sid,
       id,
       name: str(p.username, "Guest"),
       avatar: str(p.avatar),
-      hearts,
+      hearts: num(p.heart),
       eliminated: p.eliminated === true,
       spectating: p.spectating === true,
       isHost: s?.host === sid,
-      isMe: sid === this.sessionId,
+      isMe: sid === this.raw.sessionId,
       isTurn: s?.started === true && s.currentPlayerSessionId === sid,
       isGuest: id.length < 10,
       isBot: p.bot === true || p.type === BOT_ROLE,
-      language: s?.mlang === true ? str(p.lang, this.locale) : this.locale,
+      language: s?.mlang === true ? str(p.lang, this.language) : this.language,
     };
   }
 
@@ -671,7 +631,7 @@ export class GameRoom extends Emitter<RoomEvents> {
       this.restartPending = true;
       this.ctx.restarting({
         roomId: str(m.roomId, this.id),
-        locale: multiLanguage ? this.myLocale : str(m.locale, this.locale),
+        language: multiLanguage ? this.myLanguage : str(m.locale, this.language),
         mode: num(m.mode, this.mode),
         multiLanguage,
         locked: m.locked === true,
@@ -687,6 +647,7 @@ export class GameRoom extends Emitter<RoomEvents> {
 
   private sink(): FeedSink {
     return {
+      countdown: (e) => this.emit("game.countdown", { room: this, ...e }),
       start: (e) => this.emit("game.start", { room: this, ...e }),
       stop: () => {
         this.endTurn();
@@ -705,6 +666,7 @@ export class GameRoom extends Emitter<RoomEvents> {
         if (e.mine) this.endTurn();
         this.emit("game.eliminated", { room: this, ...e });
       },
+      finished: (e) => this.emit("game.finished", { room: this, ...e }),
       end: (e) => this.emit("game.end", { room: this, ...e }),
     };
   }
@@ -712,11 +674,11 @@ export class GameRoom extends Emitter<RoomEvents> {
   private onState(): void {
     const s = this.state;
     if (!s?.players) return;
-    if (!this.ready && !s.players.get(this.sessionId)) return;
+    if (!this.ready && !s.players.get(this.raw.sessionId)) return;
     const key = str(s.bk);
-    if (key !== this.botKey) {
-      this.botKey = key;
-      this.channel.sync(key);
+    if (key !== this.key) {
+      this.key = key;
+      this.ctx.interactions.seat(this, key);
     }
     if (!this.ready) {
       this.ready = true;
@@ -761,7 +723,7 @@ export class GameRoom extends Emitter<RoomEvents> {
 
   private checkTurn(): void {
     const s = this.state;
-    if (!s?.started || s.currentPlayerSessionId !== this.sessionId) {
+    if (!s?.started || s.currentPlayerSessionId !== this.raw.sessionId) {
       if (this.turnKey) this.endTurn();
       return;
     }
@@ -771,18 +733,17 @@ export class GameRoom extends Emitter<RoomEvents> {
     this.turnKey = key;
     const serial = this.turnSerial;
     const prompt = str(s.letter);
-    const mode = num(s.mode);
     const match = this.promptMatch;
     const minLength = this.minLength;
     const deadline = Date.now() + Math.max(0, num(s.time)) * 1000;
-    const locale = this.myLocale;
+    const language = this.myLanguage;
     let fit: PromptFit | null = null;
-    const turn: Turn = {
+    this.emit("game.turn", {
       room: this,
       prompt,
-      locale,
+      language,
       masked: prompt.startsWith("#"),
-      mode,
+      mode: num(s.mode),
       match,
       minLength,
       deadline,
@@ -790,15 +751,14 @@ export class GameRoom extends Emitter<RoomEvents> {
       timeLeftMs: () => Math.max(0, deadline - Date.now()),
       active: () => this.open && serial === this.turnSerial,
       matches: (word) => {
-        const w = upperFor(word, locale);
-        fit ??= promptFit(upperFor(prompt, locale), match, minLength, locale);
+        const w = upperFor(word, language);
+        fit ??= promptFit(upperFor(prompt, language), match, minLength, language);
         return !this.used.has(w) && fit.test(w);
       },
       submit: (word) => this.submitFor(serial, word),
       play: (word, opts) => this.playFor(serial, word, opts ?? {}),
       answer: (opts) => this.answerFor(serial, opts ?? {}),
-    };
-    this.emit("game.turn", turn);
+    });
   }
 
   private endTurn(): void {
@@ -844,8 +804,8 @@ export class GameRoom extends Emitter<RoomEvents> {
 
   private onLeave(code: number): void {
     this.open = false;
-    this.botKey = "";
-    this.channel.close();
+    this.key = "";
+    this.ctx.interactions.unseat(this);
     this.endTurn();
     let reason: LeaveReason = "disconnected";
     if (this.leaving) reason = "left";
@@ -857,5 +817,7 @@ export class GameRoom extends Emitter<RoomEvents> {
     else if (this.restartPending) reason = "restart";
     else if (code === CLOSE.NORMAL || code === 1000) reason = "closed";
     this.emit("room.closed", { room: this, reason, code });
+    this.current?.stop();
+    this.current = null;
   }
 }

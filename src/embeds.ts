@@ -5,15 +5,28 @@ export type ButtonStyle = 1 | 2 | 3 | 4;
 
 export interface BotButton {
   type?: 2;
-  style: ButtonStyle;
+  style?: ButtonStyle;
   label: string;
   custom_id: string;
   disabled?: boolean;
 }
 
+export interface BotSelectOption {
+  label: string;
+  value: string;
+}
+
+export interface BotSelect {
+  type: 3;
+  custom_id: string;
+  placeholder?: string;
+  options: BotSelectOption[];
+  disabled?: boolean;
+}
+
 export interface BotActionRow {
   type?: 1;
-  components: BotButton[];
+  components: Array<BotButton | BotSelect>;
 }
 
 export interface BotEmbedField {
@@ -39,13 +52,13 @@ export interface BotMessage {
   embed?: BotEmbed;
 }
 
-export interface BotReply extends BotMessage {
-  ephemeral?: boolean;
-}
+export type MessageInput = string | BotMessage;
+
+export type BotReply = string | (BotMessage & { ephemeral?: boolean });
 
 export interface WireMessage {
   t?: string;
-  e?: BotEmbed;
+  e?: Record<string, unknown>;
 }
 
 export const CDN_HOST = "wcdn.wordbomb.io";
@@ -63,6 +76,10 @@ const ROWS_MAX = 2;
 const BUTTONS_MAX = 5;
 const LABEL_MAX = 40;
 const CUSTOM_ID_MAX = 64;
+const PLACEHOLDER_MAX = 100;
+const OPTIONS_MAX = 25;
+const OPTION_TEXT_MAX = 100;
+const URL_MAX = 1024;
 const STYLES: readonly ButtonStyle[] = [1, 2, 3, 4];
 
 const absent = (value: unknown) => value === undefined || value === null;
@@ -90,7 +107,7 @@ function parseHttps(value: string): URL | null {
 }
 
 function httpsUrl(value: unknown, path: string): string | undefined {
-  const text = optionalText(value, path, Infinity);
+  const text = optionalText(value, path, URL_MAX);
   if (!text) return undefined;
   if (!parseHttps(text)) throw invalid(path, "must be an https URL");
   return text;
@@ -117,16 +134,54 @@ function buttonStyle(value: unknown, path: string): ButtonStyle {
   return style;
 }
 
-function button(value: unknown, path: string, ids: Set<string>): BotButton {
-  const b = record(value);
-  if (!absent(b.url)) throw invalid(path, "can't be a link button");
-  if (!absent(b.type) && b.type !== 2) throw invalid(`${path}.type`, "must be 2");
-  const id = requiredText(b.custom_id, `${path}.custom_id`, CUSTOM_ID_MAX);
-  if (ids.has(id)) throw invalid(`${path}.custom_id`, `"${id}" is used twice in this message`);
+function customId(value: unknown, path: string, ids: Set<string>): string {
+  const id = requiredText(value, path, CUSTOM_ID_MAX);
+  if (ids.has(id)) throw invalid(path, `"${id}" is used twice in this message`);
   ids.add(id);
-  const out: BotButton = { type: 2, style: buttonStyle(b.style, `${path}.style`), label: requiredText(b.label, `${path}.label`, LABEL_MAX), custom_id: id };
+  return id;
+}
+
+function button(b: Record<string, unknown>, path: string, ids: Set<string>): BotButton {
+  if (!absent(b.url)) throw invalid(path, "can't be a link button");
+  if (!absent(b.type) && b.type !== 2) throw invalid(`${path}.type`, "must be 2 for a button or 3 for a select");
+  const out: BotButton = { type: 2, style: buttonStyle(b.style, `${path}.style`), label: requiredText(b.label, `${path}.label`, LABEL_MAX), custom_id: customId(b.custom_id, `${path}.custom_id`, ids) };
   if (b.disabled === true) out.disabled = true;
   return out;
+}
+
+function select(s: Record<string, unknown>, path: string, ids: Set<string>): BotSelect {
+  const options = array(s.options, `${path}.options`, OPTIONS_MAX);
+  if (!options?.length) throw invalid(`${path}.options`, "needs at least one option");
+  const values = new Set<string>();
+  const out: BotSelect = {
+    type: 3,
+    custom_id: customId(s.custom_id, `${path}.custom_id`, ids),
+    options: options.map((entry, index) => {
+      const o = record(entry);
+      const at = `${path}.options[${index}]`;
+      const value = requiredText(o.value, `${at}.value`, OPTION_TEXT_MAX);
+      if (values.has(value)) throw invalid(`${at}.value`, `"${value}" is used twice in this select`);
+      values.add(value);
+      return { label: requiredText(o.label, `${at}.label`, OPTION_TEXT_MAX), value };
+    }),
+  };
+  const placeholder = optionalText(s.placeholder, `${path}.placeholder`, PLACEHOLDER_MAX);
+  if (placeholder) out.placeholder = placeholder;
+  if (s.disabled === true) out.disabled = true;
+  return out;
+}
+
+function row(value: unknown, path: string, ids: Set<string>): BotActionRow {
+  const r = record(value);
+  if (!absent(r.type) && r.type !== 1) throw invalid(`${path}.type`, "must be 1");
+  const parts = array(r.components, `${path}.components`, BUTTONS_MAX);
+  if (!parts?.length) throw invalid(`${path}.components`, "needs at least one button or a select");
+  const entries = parts.map(record);
+  if (entries.some((c) => c.type === 3)) {
+    if (entries.length !== 1) throw invalid(`${path}.components`, "a row holds up to 5 buttons or exactly one select");
+    return { type: 1, components: [select(entries[0]!, `${path}.components[0]`, ids)] };
+  }
+  return { type: 1, components: entries.map((b, i) => button(b, `${path}.components[${i}]`, ids)) };
 }
 
 export function embedFrom(value: unknown): BotEmbed {
@@ -158,14 +213,7 @@ export function embedFrom(value: unknown): BotEmbed {
   const rows = array(e.components, "embed.components", ROWS_MAX);
   if (rows?.length) {
     const ids = new Set<string>();
-    out.components = rows.map((entry, index) => {
-      const row = record(entry);
-      const path = `embed.components[${index}]`;
-      if (!absent(row.type) && row.type !== 1) throw invalid(`${path}.type`, "must be 1");
-      const buttons = array(row.components, `${path}.components`, BUTTONS_MAX);
-      if (!buttons?.length) throw invalid(`${path}.components`, "needs at least one button");
-      return { type: 1, components: buttons.map((b, i) => button(b, `${path}.components[${i}]`, ids)) };
-    });
+    out.components = rows.map((entry, index) => row(entry, `embed.components[${index}]`, ids));
   }
   return out;
 }
@@ -181,8 +229,18 @@ function embedText(embed: BotEmbed): number {
   return total;
 }
 
-export function wireMessage(message: BotMessage, ownAvatar: string | null): WireMessage {
-  const m = record(message);
+export function messageOf(input: MessageInput): BotMessage {
+  return typeof input === "string" ? { text: input } : input;
+}
+
+export function replyOf(input: BotReply): { message: BotMessage; ephemeral: boolean } {
+  if (typeof input === "string") return { message: { text: input }, ephemeral: false };
+  const { ephemeral, ...message } = input;
+  return { message, ephemeral: ephemeral === true };
+}
+
+export function wireMessage(input: MessageInput, ownAvatar: string | null): WireMessage {
+  const m = record(messageOf(input));
   const text = optionalText(m.text, "text", TEXT_MAX);
   const embed = absent(m.embed) ? undefined : embedFrom(m.embed);
   const out: WireMessage = {};
@@ -190,11 +248,26 @@ export function wireMessage(message: BotMessage, ownAvatar: string | null): Wire
   if (embed) {
     checkImage(embed.thumbnail, "embed.thumbnail.url", ownAvatar);
     checkImage(embed.image, "embed.image.url", ownAvatar);
-    if (Object.keys(embed).length) out.e = embed;
+    if (Object.keys(embed).length) out.e = { ...embed };
   }
   const visible = !!embed && !!(embed.title || embed.description || embed.author || embed.fields || embed.thumbnail || embed.image || embed.footer);
   if (!text && !visible) throw invalid("message", "needs text or an embed with a title, description, author, fields, thumbnail, image or footer");
   const total = (text?.length ?? 0) + (embed ? embedText(embed) : 0);
   if (total > TOTAL_MAX) throw invalid("message", `has ${total} characters of text, the limit is ${TOTAL_MAX}`);
   return out;
+}
+
+export function plainText(input: MessageInput): string {
+  const m = messageOf(input);
+  const parts: string[] = [];
+  if (m.text?.trim()) parts.push(m.text.trim());
+  const e = m.embed;
+  if (e) {
+    if (e.author?.name) parts.push(e.author.name);
+    if (e.title) parts.push(e.title);
+    if (e.description) parts.push(e.description);
+    for (const f of e.fields ?? []) parts.push(`${f.name}: ${f.value}`);
+    if (e.footer?.text) parts.push(e.footer.text);
+  }
+  return parts.join("\n");
 }

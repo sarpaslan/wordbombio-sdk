@@ -1,24 +1,85 @@
-export { WordBomb, type BotEvents, type ConnectOptions, type ReceivedInvite } from "./bot.js";
-export { GameRoom, ROOM_EVENTS } from "./room.js";
-export type { ChatMessage, LeaveReason, PlayOptions, RoomClosed, RoomEvents, RoomSettings, SubmitOutcome, Turn } from "./room.js";
-export type { Eliminated, GameEnd, GameStart, Hurt, Miss, MissReason, PlayerEvent, PodiumEntry, Solve } from "./feed.js";
-export { Watched, WatchedRoom, WATCHED_ROOM_EVENTS, type AnyRoom, type WatchedEvents, type WatchedRoomEvents } from "./watched.js";
-export { Commands, type CommandDef, type CommandOptionDef, type CommandOptionType } from "./commands.js";
+export { WordBomb } from "./bot.js";
+export type { BotEvents, ChatGameInvite, ConnectOptions, ReceivedInvite } from "./bot.js";
+export type { ChatMessage, GameRoom, GameRoomEvents, PlayOptions, RoomSettings, SeatedEvents, SubmitOutcome, Turn } from "./room.js";
+export type { WatchedRoom, WatchedRoomEvents } from "./watched.js";
+export type { Countdown, Eliminated, Finished, GameEnd, GameStart, Hurt, LeaveReason, Miss, MissReason, PlayerEvent, PodiumEntry, RoomClosed, RoomRef, SharedRoomEvents, Solve } from "./feed.js";
+export type { CommandDef, CommandHandler, CommandOptionDef, CommandOptionType, Commands } from "./commands.js";
 export type { ButtonInteraction, CommandInteraction, OptionValue } from "./interactions.js";
-export type { BotActionRow, BotButton, BotEmbed, BotEmbedField, BotMessage, BotReply, ButtonStyle } from "./embeds.js";
+export type { BotActionRow, BotButton, BotEmbed, BotEmbedField, BotMessage, BotReply, BotSelect, BotSelectOption, ButtonStyle, MessageInput } from "./embeds.js";
 export type { Capabilities } from "./session.js";
-export { Lobby, Rooms, type CreateRoomOptions, type JoinOptions } from "./rooms.js";
-export { Autoplayer, type AutoplayOptions } from "./autoplay.js";
-export { WordList, Words, type CandidateOptions, type PromptMatch } from "./words.js";
-export { Comments, Dms, Friends, OwnProfile, Users } from "./social.js";
-export type { Comment, CommentThread, DirectMessage, FriendRequest, Invite, InviteResult, UserLike } from "./social.js";
-export { ImageSlot, avatarUrl, type ImageInput } from "./media.js";
-export { Notifications } from "./notifications.js";
-export { Cosmetics, COSMETIC_KINDS } from "./cosmetics.js";
-export { WordBombError, type ErrorCode } from "./errors.js";
-export { TARGETS, resolveTarget, type Target, type TargetName } from "./targets.js";
+export type { CreateRoomOptions, JoinOptions, Rooms } from "./rooms.js";
+export type { Autoplayer, AutoplayOptions } from "./autoplay.js";
+export { WordList } from "./words.js";
+export type { CandidateOptions, PromptMatch, Words } from "./words.js";
+export { CHAT_GAME_KINDS } from "./social.js";
+export type {
+  Achievements,
+  ChatGameKind,
+  Comment,
+  Comments,
+  CommentThread,
+  DirectMessage,
+  Dms,
+  FriendPresence,
+  FriendRequest,
+  Friends,
+  Invite,
+  InviteResult,
+  OwnProfile,
+  ProfileUpdate,
+  RankDay,
+  UserLike,
+  Users,
+} from "./social.js";
+export type {
+  Clan,
+  ClanMember,
+  Clans,
+  ClanSummary,
+  LeaderboardPage,
+  LeaderboardQuery,
+  LeaderboardRow,
+  Leaderboards,
+  Match,
+  Matches,
+  MatchPage,
+  MatchPlayer,
+  MatchQuery,
+  MatchStats,
+  MatchSummary,
+} from "./reads.js";
+export type {
+  BombState,
+  ChatGame,
+  ChatGameAction,
+  ChatGameEvents,
+  ChatGamePlayer,
+  ChatGameRef,
+  ChatGames,
+  ChatGameState,
+  CheckersState,
+  ChessState,
+  ChessStatus,
+  FourState,
+  GameWinner,
+  Hand,
+  PongFrame,
+  PongState,
+  RpsState,
+  Seat,
+  XoxState,
+} from "./chatgames.js";
+export { avatarUrl } from "./media.js";
+export type { ImageInput, ImageSlot } from "./media.js";
+export type { Notifications } from "./notifications.js";
+export { COSMETIC_KINDS } from "./cosmetics.js";
+export type { Cosmetics } from "./cosmetics.js";
+export { WordBombError } from "./errors.js";
+export type { ErrorCode } from "./errors.js";
+export type { Target, TargetName } from "./targets.js";
 export { MODES, modeName } from "./types.js";
 export type {
+  Collection,
   Conversation,
   CosmeticKind,
   Friend,
@@ -29,6 +90,8 @@ export type {
   NotificationKind,
   Player,
   Profile,
+  ProfilePage,
+  Room,
   RoomConfig,
   RoomListing,
   UserRef,
