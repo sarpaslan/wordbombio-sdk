@@ -32,8 +32,16 @@ jobs:
         run: |
           awk -v head="## ${GITHUB_REF_NAME#v}" '/^## / { if (found) exit; found = $0 == head || index($0, head " ") == 1; next } found' CHANGELOG.md > notes.md
           test -s notes.md
-      - run: npm ci
-      - run: npm publish --provenance
+      - name: Already on npm
+        id: npm
+        run: |
+          if npm view "@wordbombio/sdk@${GITHUB_REF_NAME#v}" version >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.npm.outputs.published != 'true'
+        run: npm ci
+      - if: steps.npm.outputs.published != 'true'
+        run: npm publish --provenance
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

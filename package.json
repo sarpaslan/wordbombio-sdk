@@ -43,7 +43,7 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && node scripts/type-exports.mjs",
     "typecheck": "tsc",
     "example": "node --env-file-if-exists=.env --import tsx",
     "mcp": "tsx src/cli.ts mcp",
