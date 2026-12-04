@@ -331,7 +331,7 @@ bot.on("chatgame.state", ({ game }) => {
 
 ## People and profile
 
-User arguments take a user id (17 to 20 digits), a username or a `{ id }` object.
+User arguments take a user id (17 to 20 digits, or 28 letters and digits for older accounts), a username or a `{ id }` object.
 
 - **DMs:** `bot.dm.send(user, text)` and `bot.dm.sendToChat(chatId, text)` resolve the message id. Text is 1 to 400 characters (else `INVALID`), and a link makes it throw `LINK_DROPPED`. `bot.dm.history(user, limit = 20)` is oldest first, `bot.dm.inbox(limit = 20)` lists conversations.
 - A `DirectMessage` (`dm.message`) is `{ id, chatId, group, from, kind, text, game, reply(text) }`. `text` is null for anything but text messages. `reply` answers in the same chat.

@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 2.0.1 - 2026-12-05
+
+### Fixed
+
+- 28-character user ids of older accounts are treated as ids again, not usernames.
+
 ## 2.0.0 - 2026-12-04
 
 Ships with the Word Bomb applications update. There's no compatibility layer, so update your code together with the package.
@@ -24,7 +30,7 @@ Ships with the Word Bomb applications update. There's no compatibility layer, so
 - `dm.send`, `dm.sendToChat` and `DirectMessage.reply` resolve the message id. `bot.friends.online` values are `{ name, status, room }`. `Profile.clan` is `{ id, tag } | null`.
 - Text over a limit throws `INVALID` instead of being cut short (chat 255, DMs 400, comments 500), and so do out-of-range `rooms.create` options. HTTP 400 maps to `INVALID`. A masked prompt on `turn.answer` is `NOT_FOUND`.
 - MCP `spectate` takes `on`.
-- User ids are recognised only as 17 to 20 digits; anything else is a username.
+- User ids are recognised as 17 to 20 digits (and, since 2.0.1, 28-character ids of older accounts); anything else is a username.
 - Embed URLs over 1024 characters throw `INVALID`.
 
 ### Added

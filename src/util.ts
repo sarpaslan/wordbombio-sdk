@@ -92,5 +92,5 @@ export function chatIdWith(myId: string, userId: string): string {
 }
 
 export function isUserId(ref: string): boolean {
-  return /^\d{17,20}$/.test(ref);
+  return /^\d{17,20}$/.test(ref) || (/^[A-Za-z0-9]{28}$/.test(ref) && /[A-Z]/.test(ref));
 }
