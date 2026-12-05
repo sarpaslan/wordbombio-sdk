@@ -108,6 +108,7 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
       solve: (e) => this.emit("game.solve", { room: this, ...e }),
       miss: (e) => this.emit("game.miss", { room: this, ...e }),
       hurt: (e) => this.emit("game.hurt", { room: this, ...e }),
+      heal: (e) => this.emit("game.heal", { room: this, ...e }),
       eliminated: (e) => this.emit("game.eliminated", { room: this, ...e }),
       finished: (e) => this.emit("game.finished", { room: this, ...e }),
       end: (e) => this.emit("game.end", { room: this, ...e }),
@@ -325,6 +326,17 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
           const seat = this.seats.get(sid);
           if (seat) seat.hearts = hearts;
           this.feed({ t: "hurt", s: sid, hearts, prompt: null });
+          break;
+        }
+        case "H": {
+          const [sid = "", value = ""] = fields(line, 2);
+          const hearts = num(value);
+          const seat = this.seats.get(sid);
+          if (seat) {
+            seat.hearts = hearts;
+            if (hearts > 0) seat.eliminated = false;
+          }
+          this.feed({ t: "heal", s: sid, hearts });
           break;
         }
         case "e": {

@@ -303,6 +303,9 @@ class McpBot {
     bot.on("game.hurt", ({ room, mine, prompt, hearts }) => {
       if (mine) this.note(`[${room.id}] you ran out of time on "${prompt}" (${hearts} hearts left)`);
     });
+    bot.on("game.heal", ({ room, mine, hearts }) => {
+      if (mine) this.note(`[${room.id}] you got a heart back (${hearts} hearts now)`);
+    });
     bot.on("game.eliminated", ({ room, player, mine }) => this.note(`[${room.id}] ${mine ? "you got eliminated" : `${player?.name ?? "someone"} is out`}`));
     bot.on("game.finished", ({ room, player, place, mine }) => this.note(`[${room.id}] ${mine ? "you" : player?.name ?? "someone"} finished in place ${place}`));
     bot.on("game.end", ({ room, podium, myPlace, matchId }) =>
@@ -508,11 +511,21 @@ function tools(state: McpBot): Record<string, Tool> {
       },
     },
     answer_turn: {
-      description: "Answer your current turn in a room with a word the server picks for you in your language, following the room's rules. Types it visibly, then submits it, and says whether it was accepted. One per turn.",
-      inputSchema: inRoom({ typing: typingArg("overrides the autoplay tool's typing for this answer") }),
+      description: "Answer your current turn in a room with a word the server picks for you in your language, following the room's rules. Types it visibly, then submits it, and says whether it was accepted. One server word per turn, shared with find_word.",
+      inputSchema: inRoom({ typing: typingArg("overrides the autoplay tool's typing for this answer"), min_length: n("optional, 1-30: at least this many letters") }),
       async run(args) {
         const typing = state.typingFor(args.typing);
-        return outcomeText(await (await room(args)).answer({ typing }));
+        const minLength = typeof args.min_length === "number" ? args.min_length : undefined;
+        return outcomeText(await (await room(args)).answer({ typing, minLength }));
+      },
+    },
+    find_word: {
+      description: "Get the word the server would pick for your current turn without playing it, to play with submit_word or replace with your own. One server word per turn, shared with answer_turn.",
+      inputSchema: inRoom({ min_length: n("optional, 1-30: at least this many letters") }),
+      async run(args) {
+        const minLength = typeof args.min_length === "number" ? args.min_length : undefined;
+        const word = await (await room(args)).find({ minLength });
+        return word ?? "your turn is over";
       },
     },
     autoplay: {
@@ -768,6 +781,21 @@ function tools(state: McpBot): Record<string, Tool> {
         const c = replyTo ? await w.comments.reply(state.comment(replyTo), text) : await w.comments.post(arg(args, "user"), text);
         state.rememberComment(c);
         return `posted [${c.id}]`;
+      },
+    },
+    manage_comment: {
+      description: "Delete a comment on your own profile or one you wrote, or pin or unpin a comment on your own profile (one pin at a time). Take the id from the comments tool.",
+      inputSchema: obj({ id: s("comment or reply id"), do: { type: "string", enum: ["delete", "pin", "unpin"] } }, ["id", "do"]),
+      async run(args) {
+        const w = await bot();
+        const id = arg(args, "id");
+        const action = arg(args, "do");
+        if (action === "delete") {
+          await w.comments.delete(id);
+          return `deleted [${id}]`;
+        }
+        const pinned = await w.comments.pin(id, action === "pin");
+        return `[${id}] ${pinned ? "pinned" : "not pinned"}`;
       },
     },
     set_commands: {

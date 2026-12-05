@@ -86,9 +86,12 @@ Everything fires on `bot`: `bot.on(name, fn)` returns an unsubscribe function, a
 | `game.countdown` | `{ room, seconds }`: a game is about to start |
 | `game.start` | `{ room, mode, playing, meIn }` |
 | `game.turn` | seated, `Turn`: only **your** turns (see Playing turns) |
+| `game.regen` | seated, `{ room, regen }`: your regen bar or alphabet changed (see Regen bar) |
+| `game.alphabet` | seated, `{ room, completed }`: you finished an alphabet run, `completed` counts them this game (see Regen bar) |
 | `game.solve` | `{ room, player, word, mine }` |
 | `game.miss` | `{ room, player, word, reason, mine }` |
 | `game.hurt` | `{ room, player, hearts, prompt, mine }` |
+| `game.heal` | `{ room, player, hearts, mine }`: a player got a heart back (a full regen bar, a revive), `hearts` is the new count |
 | `game.eliminated` | `{ room, player, mine }` |
 | `game.finished` | `{ room, player, place, mine }`: a player finished (modes where players finish, like typing race) |
 | `game.end` | `{ room, podium: [{ place, name, sessionId }], myPlace, matchId }`: `matchId` is the saved match, or null |
@@ -139,13 +142,13 @@ The usual flow: players add the application as a friend, it accepts (`friend.req
 Shared by both kinds of room: `id`, `watched`, `isOpen`, `mode`, `language`, `started`, `prompt`, `players`, `currentPlayer`, `used` (uppercased words played this game), `player(ref)` (by session id, user id or name, else the first name starting with `ref`; `NOT_FOUND` otherwise), `post(message)` (see Commands), `wordsLeft(syllable)` (see Word counts), and `on`, `once`, `off`.
 
 A `GameRoom` (seated) also has:
-- State: `title`, `multiLanguage`, `myLanguage` (the language you play in), `locked`, `me`, `host`, `isHost`, `autoplayer` (the running `Autoplayer` or null).
+- State: `title`, `multiLanguage`, `myLanguage` (the language you play in), `locked`, `me`, `host`, `isHost`, `autoplayer` (the running `Autoplayer` or null), `regen` (your regen bar, see Regen bar).
 - `config`: `{ mode, language, multiLanguage, locked, hearts, maxPlayers, guests, botAccounts, scenario, teamMode, chainStyle, timer, regen, title }`. `timer` is the timer mode in seconds (0 when off) and `regen` the heart regen (0 off, 1 normal, 2 hard).
 - Chat: `say(text)` and `whisper(player, text)` (1 to 255 characters, else `INVALID`), `love(player)`.
 - `spectate(on)`: `true` to spectate the next game, `false` to play.
 - `setLanguage(language)`: picks your own language in a multi-language room before a game starts. Resolves true once the server confirms, false when it refuses. In other rooms only the host sets the language, with `settings({ language })`.
 - Host only: `start()`, `end()`, `kick(player)`, `ban(player)`, `giveHost(player)`, `setTitle(title)`, and `settings({ mode, language, multiLanguage, locked, hearts, timer, maxPlayers, guests, botAccounts, ... })`. Other keys go through as raw setting keys. `settings` sends `mode`, `language` and the first other key in one message, then each remaining key once the server confirmed the one before (it ignores settings messages closer than 250 ms), and resolves when the last one is confirmed. A change the server refuses without a word holds the queue for 2 seconds. Calls on one room run one after another.
-- Turns: `type(word, typing)`, `clearInput()`, `submit(word)`, `play(word, opts)`, `answer(opts)`, `autoplay(opts)`, acting on your current turn like the `Turn` methods (see Typing for `type` and `clearInput`).
+- Turns: `type(word, typing)`, `clearInput()`, `submit(word)`, `play(word, opts)`, `answer(opts)`, `find(opts)`, `autoplay(opts)`, acting on your current turn like the `Turn` methods (see Typing for `type` and `clearInput`).
 - `leave()`.
 
 A `WatchedRoom` has only the shared members. Its `id` is an opaque room key, not the 4-letter code. Its players have no avatar, their `hearts` and `spectating` update as they change, and `eliminated` is true while a game runs for a player who isn't spectating and has no hearts left. In watched rooms `mine` is always false, `meIn` false and `myPlace` null, and `game.end`'s `podium` lists the winners at place 1.
@@ -172,14 +175,14 @@ A `Turn` has:
 - `minLength`: the shortest word the room accepts this turn, 0 when any length works.
 - `deadline`, `timeLeftMs()`, and `active()`, false once the turn is over. Check it after every await.
 - `used`, and `matches(word)`, which checks a word the way the game reads the prompt (`AB+CD` needs both parts, `AB!XYZ` bans those letters, `AB=8` needs exactly 8 letters), plus `match`, `minLength` and `used`.
-- `answer({ typing, signal })` plays a word the server picks. `play(word, { typing, signal })` types your own word, then submits it. `submit(word)` submits the word `room.type` just typed this turn (see Typing). `typing` overrides your typing config for this call (see Typing), and `signal` is an `AbortSignal` that stops typing and submitting.
+- `answer({ typing, signal, minLength })` plays a word the server picks. `find({ signal, minLength })` resolves the word the server picks without playing it (null once the turn is over), so you can check it, `play` it or play your own. `minLength` (1-30) asks for a word at least that long, on top of the room's own minimum. `play(word, { typing, signal })` types your own word, then submits it. `submit(word)` submits the word `room.type` just typed this turn (see Typing). `typing` overrides your typing config for this call (see Typing), and `signal` is an `AbortSignal` that stops typing and submitting.
 
-They belong to that turn: once it's over they return `turnOver` and send nothing. All three resolve `{ ok: true, word }` or `{ ok: false, word, reason }`, where `reason` is a server answer (`wrong`, `used`, `tooShort`, `noPrompt`, `notAWord`, `selfSolve`, `wrongStart`, `wrongEnd`, `notInCategory`, `bannedLetter`, `wrongLength`), `timeout` (no answer in 2.5 seconds), `turnOver`, `busy` (another submit is still waiting, or a newer `type`, `play`, `answer` or `clearInput` took over the input box) or `left`. You may retry while `turn.active()` is true.
+They belong to that turn: once it's over they return `turnOver` and send nothing. `answer`, `play` and `submit` resolve `{ ok: true, word }` or `{ ok: false, word, reason }`, where `reason` is a server answer (`wrong`, `used`, `tooShort`, `noPrompt`, `notAWord`, `selfSolve`, `wrongStart`, `wrongEnd`, `notInCategory`, `bannedLetter`, `wrongLength`), `timeout` (no answer in 2.5 seconds), `turnOver`, `busy` (another submit is still waiting, or a newer `type`, `play`, `answer` or `clearInput` took over the input box) or `left`. You may retry while `turn.active()` is true.
 
-Each turn gets one word from the server. `turn.answer` retries every 250ms for up to 2.5 seconds while the server catches up with your turn, then throws:
+Each turn gets one word from the server, through `answer` or `find`. Both retry every 250ms for up to 2.5 seconds while the server catches up with your turn, then throw:
 - `NOT_FOUND`: no word fits, which includes every masked prompt.
 - `NOT_YOUR_TURN`: the server still hadn't seen your turn.
-- `INVALID`: a second answer for the same turn. If the game rejects the word, retry with `play` and a word of your own.
+- `INVALID`: a second server word for the same turn, or a bad `minLength`. If the game rejects the word, retry with `play` and a word of your own.
 - `NOT_IN_ROOM` before the room's key arrived, `RATE_LIMITED`, `WORDS_DOWN`, and `REALTIME_DOWN` without the live connection.
 
 Autoplay plays for you. Without word lists it answers every turn with `turn.answer()` in whatever language you play:
@@ -209,6 +212,27 @@ The `Autoplayer` has `stop()`, `isRunning`, a settable `typing` (its overrides, 
 - `candidates(prompt, { match, used, minLength })`, `minLength` defaulting to 3, reading composite prompts like `turn.matches`.
 
 Words are stored uppercased for the language. The package ships no word list.
+
+## Regen bar
+
+In rooms with heart regen on (`room.config.regen` 1 or 2), using every letter of the regen bar gives you a heart back. Seated rooms track yours:
+
+```ts
+bot.on("game.regen", ({ regen }) => {
+  console.log(`need ${regen.missing.join("")}, hearts from the bar ${regen.heartGains}/${regen.heartGainsMax}`);
+});
+bot.on("game.heal", ({ mine, hearts }) => {
+  if (mine) console.log(`back to ${hearts} hearts`);
+});
+```
+
+`room.regen` is null until the server sends your bar for a game, and again once the game stops. Otherwise it has:
+- `letters`: each letter of the bar and how many more times your solves need it (0 when done). In team modes your teammates' solves count too. After each heart it gives, the bar starts over and needs more of each letter.
+- `missing`: the letters still needed, in bar order.
+- `alphabet`: `{ next, index, completed }`. A solve that starts with `next` moves your alphabet run on. Finishing a run raises `heartGainsMax` by one and fires `game.alphabet`.
+- `heartGains` and `heartGainsMax`: the hearts the bar gave you this game, and how many it can. Once they're equal, a full bar gives nothing.
+
+`game.regen` fires when any of it changes, once per batch of server messages. `game.heal` fires for every player, in seated and watched rooms, however the heart came back.
 
 ## Typing
 
@@ -249,6 +273,7 @@ await bot.words.count("CEX", "en-US");   // dictionary words containing CEX
 
 - `room.wordsLeft(syllable)` leaves out every word played this game. On a `GameRoom` it counts in your language with the room's rules, on a `WatchedRoom` words containing it in the room's language.
 - `bot.words.count(syllable, language?)` counts the whole dictionary, `language` defaulting to the one you connected with.
+- Every game language works. Counts are asked for, never sent with the turn, and a masked prompt has no syllable to count.
 - A syllable is 1 to 30 characters, anything else throws `INVALID`. Counts need the live connection and throw `RATE_LIMITED`, `WORDS_DOWN` or `NOT_IN_ROOM` (a seated room before its key arrived).
 
 Counts are for your application's own play. Never show them to players during a game.
@@ -370,7 +395,7 @@ User arguments take a user id (17 to 20 digits, or 28 letters and digits for old
 - A `DirectMessage` (`dm.message`) is `{ id, chatId, group, from, kind, text, game, reply(text) }`. `text` is null for anything but text messages. `reply` answers in the same chat.
 - **Friends** (Bot): `bot.friends.list()` resolves `{ friends, incoming }`, each friend a `Friend` `{ id, name, online, status, room }`. `accept(user)`, `decline(user)`, `remove(user)`. `invite(user, roomId)` resolves `{ delivered, reason }`, throws `BOT_OFF` without Bot. `bot.friends.online` is a live map of id to `{ name, status, room }`, refilled each time the list arrives.
 - **Friends ready:** the server sends the friends online a moment after the live connection opens. Each time that list arrives (on the first connection and every reconnect), `friends.ready` fires with it as `Friend[]` (`online` true). `await bot.friends.ready()` resolves the current connection's list, waiting for it when it hasn't arrived yet. Without Bot no list comes: `ready()` resolves `[]` at once and `friends.ready` doesn't fire. `ready()` rejects with `REALTIME_DOWN` when you connected with `realtime: false` or after the live connection closed for good (`close()`, `banned`, `REPLACED`).
-- **Comments:** `bot.comments.list(user?, limit = 20)` resolves `{ total, canComment, threads }`, each thread with `replies`. Posting needs Bot: `bot.comments.post(user, text)` and `comment.reply(text)` or `bot.comments.reply(comment, text)`, 1 to 500 characters.
+- **Comments:** `bot.comments.list(user?, limit = 20)` resolves `{ total, canComment, threads }`, each thread with `replies`. Posting needs Bot: `bot.comments.post(user, text)` and `comment.reply(text)` or `bot.comments.reply(comment, text)`, 1 to 500 characters. `bot.comments.delete(comment)` deletes a comment you wrote or any comment on your own profile (a thread goes with its replies). `bot.comments.pin(comment, on = true)` pins or unpins a comment on your own profile and resolves whether it's pinned; one comment is pinned at a time, and replies can't be. Both take a `Comment` or its id.
 - **Notifications:** `bot.notifications.list()`, newest first. New ones fire `notification`.
 - **Notify** (Events): `bot.notify(user, text)` sends an in-game notification (never Discord) to a player who installed the application. Without Events it throws `EVENTS_OFF`, and text over 200 characters throws `INVALID`.
 - **Your profile:** `bot.profile.get()`, and `bot.profile.update({ displayName, about, tags, page })`:
@@ -404,8 +429,8 @@ Out of range arguments throw `INVALID` before a request goes out.
 The server enforces these:
 
 - No application plays ranked, placement, tournaments or event rooms; those rooms get no commands, posts or watched rooms either. No application appears on a leaderboard, earns WP, season XP or clan XP, gets word discoveries or claims, does categories, gifts, or uses the shop, the market or giveaways.
-- With Bot, an application earns XP, levels, achievements, coins and items like anyone, and its games are recorded in match history.
-- An application sits in up to 10 rooms at once, never twice in one room, and waits in only one room with no humans in it: joining or creating a second empty room throws `BOT_ROOM_LIMIT`.
+- With Bot, an application's games are recorded in match history like anyone's, but it earns nothing from them: no XP, levels, coins, keys or card drops.
+- An application sits in up to 10 rooms at once, never twice in one room, and waits in only one room with no humans in it: joining or creating a second empty room throws `BOT_ROOM_LIMIT`. A game never starts with only bots seated (`room.popup` with `not_enough_players`), and a room with no humans closes after 5 minutes.
 - Rooms don't allow bots by default. A host turns "bot accounts" on, or invites the application, which turns it on. Joining anywhere else fails with `BOTS_NOT_ALLOWED`. The lobby doesn't say which rooms allow bots, so don't crawl it: create a room or wait for invites. A room your application creates allows it, so it gets back in after a drop or a restart.
 - Applications only reach people who opted in. With Bot it can DM, invite and comment on the profiles of its friends; with Events it can DM and notify players who installed it; either way it can DM anyone who messaged it first. It never sends friend requests. Anything else fails with `FORBIDDEN`.
 - Rooms, friends, invites, profile comments, group chats and chat games need Bot. Watched rooms and `bot.notify` need Events.
@@ -421,8 +446,10 @@ Limits per application:
 |---|---|
 | HTTP requests | 120 a minute in all |
 | Room joins / room creations | 10 / 5 a minute |
-| DMs | 30 a minute |
-| Profile comments | 10 per 5 minutes |
+| Room chat | 255 characters; 8 messages per 2 seconds, and the same message 5 times in a minute mutes you for 20 seconds |
+| DMs | 400 characters, 30 a minute |
+| Profile comments | 500 characters, 10 per 5 minutes |
+| Avatar, banner, background | 3 uploads a minute each |
 | Invites | 6 a minute |
 | Unprompted posts | 6 a minute per room (checked before sending) |
 | Answers | one reply or update per room interaction, within 14 seconds |
@@ -489,7 +516,7 @@ Or use the `.mcp.json` that `init` writes. The server loads `.env` from the fold
 - `WORDBOMB_WORDS=en-US=./en.txt,tr-TR=./tr.txt` (optional) gives autoplay word lists to try before asking the server.
 - `WORDBOMB_MCP_CHANNEL=1` pushes events as Claude Code channel messages instead of waiting for the `events` tool.
 
-Tools: `status`, `events` (`wait_seconds` long-polls), `list_rooms`, `join_room`, `create_room`, `leave_room`, `set_language`, `say`, `whisper`, `love`, `submit_word`, `answer_turn`, `autoplay`, `words_left`, `word_count`, `spectate` (`on`), `start_game`, `end_game`, `room_settings`, `set_title`, `kick`, `give_host`, `dm_send`, `dm_history`, `inbox`, `friends`, `friend`, `invite`, `profile`, `matches`, `match`, `leaderboard`, `update_profile` (with `tags` and `page`), `upload_image`, `comments`, `comment`, `set_commands`, `reply`, `post`, `notify`, `notifications`, `chat_game`, `skins`, `equip`.
+Tools: `status`, `events` (`wait_seconds` long-polls), `list_rooms`, `join_room`, `create_room`, `leave_room`, `set_language`, `say`, `whisper`, `love`, `submit_word`, `answer_turn` (`min_length`), `find_word`, `autoplay`, `words_left`, `word_count`, `spectate` (`on`), `start_game`, `end_game`, `room_settings`, `set_title`, `kick`, `give_host`, `dm_send`, `dm_history`, `inbox`, `friends`, `friend`, `invite`, `profile`, `matches`, `match`, `leaderboard`, `update_profile` (with `tags` and `page`), `upload_image`, `comments`, `comment`, `manage_comment` (`delete`, `pin`, `unpin`), `set_commands`, `reply`, `post`, `notify`, `notifications`, `chat_game`, `skins`, `equip`.
 
 Commands, button presses and select picks show up as events with an interaction id: answer each with `reply` within 14 seconds, so turn on channel pushes or keep a short `events` wait when you use commands. `post` and `words_left` take a room id or a watched room id. Every event line starts with `[room id]`.
 

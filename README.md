@@ -41,7 +41,7 @@ Both get:
 
 - Slash commands defined and handled in one call, from rooms and from DMs.
 - Replies and posts with embeds, buttons and select menus, public or ephemeral.
-- One event surface for rooms it sits in and rooms it watches: turns, solves, misses, countdowns, finishes, results and saved match ids.
+- One event surface for rooms it sits in and rooms it watches: turns, solves, misses, hearts lost and won, countdowns, finishes, results and saved match ids.
 - Typed reads: profiles, match history, single matches, achievements, rank history, cosmetics, leaderboards and clans.
 - Its own profile: name, about me, avatar, banner, Discover tags and a profile page.
 

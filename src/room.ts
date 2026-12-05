@@ -8,7 +8,7 @@ import type { Interactions } from "./interactions.js";
 import { requireRealtime, type Realtime, type WordEdge, type WordRules } from "./realtime.js";
 import type { Player, RoomConfig } from "./types.js";
 import { KEY_GAP_MIN, planTyping, resolveTyping, TYPING_MARGIN, type KeyEdit, type Typing } from "./typing.js";
-import { num, pause, plain, sleep, str } from "./util.js";
+import { num, pause, plain, record, sleep, str } from "./util.js";
 import { promptFit, type PromptFit, type PromptMatch } from "./words.js";
 
 interface SchemaMap<T> {
@@ -72,12 +72,30 @@ const SETTINGS_ACK_TIMEOUT = 2000;
 const LANGUAGE_TIMEOUT = 3000;
 const CHAT_MAX = 255;
 const BOT_ROLE = -1;
+const MIN_LENGTH_MAX = 30;
 
 export type SubmitOutcome = { ok: true; word: string } | { ok: false; word: string; reason: MissReason };
 
 export interface PlayOptions {
   typing?: Typing;
   signal?: AbortSignal;
+}
+
+export interface FindOptions {
+  minLength?: number;
+  signal?: AbortSignal;
+}
+
+export interface AnswerOptions extends PlayOptions {
+  minLength?: number;
+}
+
+export interface Regen {
+  letters: ReadonlyMap<string, number>;
+  missing: string[];
+  alphabet: { next: string | null; index: number; completed: number };
+  heartGains: number;
+  heartGainsMax: number;
 }
 
 export interface Turn {
@@ -95,7 +113,8 @@ export interface Turn {
   matches(word: string): boolean;
   submit(word: string): Promise<SubmitOutcome>;
   play(word: string, opts?: PlayOptions): Promise<SubmitOutcome>;
-  answer(opts?: PlayOptions): Promise<SubmitOutcome>;
+  answer(opts?: AnswerOptions): Promise<SubmitOutcome>;
+  find(opts?: FindOptions): Promise<string | null>;
 }
 
 export interface ChatMessage {
@@ -131,6 +150,8 @@ export interface SeatedEvents {
   "chat.message": ChatMessage;
   "love.received": { room: GameRoom; from: Player | null };
   "game.turn": Turn;
+  "game.regen": { room: GameRoom; regen: Regen };
+  "game.alphabet": { room: GameRoom; completed: number };
 }
 
 export interface GameRoomEvents extends SharedRoomEvents<GameRoom>, SeatedEvents {}
@@ -181,6 +202,14 @@ export interface SeatHandle {
   announce(): void;
 }
 
+function minLengthOption(value: unknown): number {
+  if (value === undefined) return 0;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > MIN_LENGTH_MAX) {
+    throw new WordBombError("INVALID", `minLength must be a whole number from 1 to ${MIN_LENGTH_MAX}`);
+  }
+  return value;
+}
+
 function sameConfig(a: RoomConfig, b: RoomConfig | null): boolean {
   if (!b) return false;
   let key: keyof RoomConfig;
@@ -212,6 +241,9 @@ export class GameRoom extends Emitter<GameRoomEvents> {
   private closing = false;
   private leaving = false;
   private restartPending = false;
+  private regenLetters: Map<string, number> | null = null;
+  private alpha: { index: number; completed: number; hg: number; hgMax: number } | null = null;
+  private regenQueued = false;
 
   static open(raw: ColyseusRoom<RawState>, ctx: GameRoomContext): SeatHandle {
     const room = new GameRoom(raw, ctx);
@@ -335,6 +367,21 @@ export class GameRoom extends Emitter<GameRoomEvents> {
     return this.current?.isRunning ? this.current : null;
   }
 
+  get regen(): Regen | null {
+    const letters = this.regenLetters;
+    if (!letters) return null;
+    const missing: string[] = [];
+    for (const [letter, left] of letters) if (left > 0) missing.push(letter);
+    const a = this.alpha ?? { index: 0, completed: 0, hg: 0, hgMax: 0 };
+    return {
+      letters: new Map(letters),
+      missing,
+      alphabet: { next: [...letters.keys()][a.index] ?? null, index: a.index, completed: a.completed },
+      heartGains: a.hg,
+      heartGainsMax: a.hgMax,
+    };
+  }
+
   player(ref: string): Player {
     const hit = pickPlayer(this.players, ref);
     if (!hit) throw new WordBombError("NOT_FOUND", `nobody called "${ref}" in room ${this.id}`);
@@ -439,8 +486,12 @@ export class GameRoom extends Emitter<GameRoomEvents> {
     return this.playFor(this.turnSerial, word, opts);
   }
 
-  answer(opts: PlayOptions = {}): Promise<SubmitOutcome> {
+  answer(opts: AnswerOptions = {}): Promise<SubmitOutcome> {
     return this.answerFor(this.turnSerial, opts);
+  }
+
+  find(opts: FindOptions = {}): Promise<string | null> {
+    return this.findFor(this.turnSerial, opts);
   }
 
   async wordsLeft(syllable: string): Promise<number> {
@@ -582,14 +633,22 @@ export class GameRoom extends Emitter<GameRoomEvents> {
     return { ok: false, word, reason: !this.open ? "left" : this.live(serial, opts.signal) ? "busy" : "turnOver" };
   }
 
-  private async answerFor(serial: number, opts: PlayOptions): Promise<SubmitOutcome> {
+  private async answerFor(serial: number, opts: AnswerOptions): Promise<SubmitOutcome> {
     const typing = resolveTyping(this.ctx.typing, opts.typing);
-    const over = (): SubmitOutcome => ({ ok: false, word: "", reason: this.open ? "turnOver" : "left" });
-    if (!this.live(serial, opts.signal) || !this.turnKey) return over();
+    const word = await this.findFor(serial, opts);
+    if (word === null) return { ok: false, word: "", reason: this.open ? "turnOver" : "left" };
+    return this.playFor(serial, word, { typing, signal: opts.signal });
+  }
+
+  private async findFor(serial: number, opts: FindOptions): Promise<string | null> {
+    const minLength = minLengthOption(opts.minLength);
+    if (!this.live(serial, opts.signal) || !this.turnKey) return null;
     if (this.prompt.startsWith("#")) throw new WordBombError("NOT_FOUND", "masked prompts have no answer");
     if (!this.key) throw new WordBombError("NOT_IN_ROOM", `room ${this.id} has no key yet`);
     const realtime = requireRealtime(this.ctx.realtime);
-    const request = { k: this.key, ...this.rules(), x: this.used.size ? [...this.used].slice(-SEEN_MAX) : undefined };
+    const rules = this.rules();
+    const n = Math.max(rules.n ?? 0, minLength) || undefined;
+    const request = { k: this.key, ...rules, n, x: this.used.size ? [...this.used].slice(-SEEN_MAX) : undefined };
     const giveUpAt = Date.now() + ANSWER_RETRY_FOR;
     let word = "";
     while (!word) {
@@ -598,10 +657,10 @@ export class GameRoom extends Emitter<GameRoomEvents> {
       } catch (e) {
         if (!(e instanceof WordBombError) || e.code !== "NOT_YOUR_TURN" || Date.now() + ANSWER_RETRY_GAP > giveUpAt) throw e;
         await sleep(ANSWER_RETRY_GAP);
-        if (!this.live(serial, opts.signal)) return over();
+        if (!this.live(serial, opts.signal)) return null;
       }
     }
-    return this.playFor(serial, word, { typing, signal: opts.signal });
+    return this.live(serial, opts.signal) ? word : null;
   }
 
   private get promptMatch(): PromptMatch {
@@ -689,6 +748,8 @@ export class GameRoom extends Emitter<GameRoomEvents> {
       const args = Array.isArray(m.args) ? m.args.filter((arg): arg is string | number => typeof arg === "string" || typeof arg === "number") : [];
       this.emit("room.server", { room: this, text, args });
     });
+    r.onMessage("user-letter-healths", (m: unknown) => this.onRegenLetters(m));
+    r.onMessage("alpha", (m: unknown) => this.onAlpha(m));
     r.onMessage("st-change", () => this.acked(true));
     r.onMessage("popup", (m: PopupPayload) => this.emit("room.popup", { room: this, title: str(m.title), text: str(m.message) }));
     r.onMessage("love", (m: LovePayload) => this.emit("love.received", { room: this, from: this.lookup(m.from) }));
@@ -723,6 +784,8 @@ export class GameRoom extends Emitter<GameRoomEvents> {
       start: (e) => this.emit("game.start", { room: this, ...e }),
       stop: () => {
         this.endTurn();
+        this.regenLetters = null;
+        this.alpha = null;
         this.emit("game.stop", { room: this });
       },
       solve: (e) => {
@@ -734,6 +797,7 @@ export class GameRoom extends Emitter<GameRoomEvents> {
         this.emit("game.miss", { room: this, ...e });
       },
       hurt: (e) => this.emit("game.hurt", { room: this, ...e }),
+      heal: (e) => this.emit("game.heal", { room: this, ...e }),
       eliminated: (e) => {
         if (e.mine) this.endTurn();
         this.emit("game.eliminated", { room: this, ...e });
@@ -741,6 +805,37 @@ export class GameRoom extends Emitter<GameRoomEvents> {
       finished: (e) => this.emit("game.finished", { room: this, ...e }),
       end: (e) => this.emit("game.end", { room: this, ...e }),
     };
+  }
+
+  private onRegenLetters(m: unknown): void {
+    const entries: Array<[string, number]> = Object.entries(record(m)).map(([letter, left]) => [letter, num(left)]);
+    const current = this.regenLetters;
+    if (!current || entries.length === 0 || entries.length >= current.size || entries.some(([letter]) => !current.has(letter))) {
+      this.regenLetters = new Map(entries);
+    } else {
+      for (const [letter, left] of entries) current.set(letter, left);
+    }
+    this.queueRegen();
+  }
+
+  private onAlpha(m: unknown): void {
+    const a = record(m);
+    const before = this.alpha?.completed;
+    const completed = num(a.completed);
+    this.alpha = { index: num(a.index), completed, hg: num(a.hg), hgMax: num(a.hgMax) };
+    this.regenLetters ??= new Map();
+    this.queueRegen();
+    if (before !== undefined && completed > before) this.emit("game.alphabet", { room: this, completed });
+  }
+
+  private queueRegen(): void {
+    if (this.regenQueued) return;
+    this.regenQueued = true;
+    setImmediate(() => {
+      this.regenQueued = false;
+      const regen = this.open ? this.regen : null;
+      if (regen) this.emit("game.regen", { room: this, regen });
+    });
   }
 
   private onState(): void {
@@ -836,6 +931,7 @@ export class GameRoom extends Emitter<GameRoomEvents> {
       submit: (word) => this.submitFor(serial, word),
       play: (word, opts) => this.playFor(serial, word, opts ?? {}),
       answer: (opts) => this.answerFor(serial, opts ?? {}),
+      find: (opts) => this.findFor(serial, opts ?? {}),
     });
   }
 

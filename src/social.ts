@@ -391,6 +391,12 @@ export interface CommentThread extends Comment {
   replies: Comment[];
 }
 
+function commentId(comment: Comment | string): string {
+  const id = typeof comment === "string" ? comment : comment.id;
+  if (!/^[a-f0-9]{24}$/i.test(id)) throw invalid("comment", "must be a comment or a comment id");
+  return id;
+}
+
 export class Comments {
   constructor(
     private readonly http: Http,
@@ -416,6 +422,17 @@ export class Comments {
     const target: Record<string, string> = { profileId: to.profileId, parentId: to.parentId ?? to.id };
     if (to.parentId) target.replyToId = to.id;
     return this.create(target, text);
+  }
+
+  async delete(comment: Comment | string): Promise<void> {
+    await this.http.delete("player", `/profile/comment/delete/${commentId(comment)}`);
+  }
+
+  async pin(comment: Comment | string, on = true): Promise<boolean> {
+    const route = `/profile/comment/pin/${commentId(comment)}`;
+    let pinned = record(await this.http.post("player", route)).pinned === true;
+    if (pinned !== on) pinned = record(await this.http.post("player", route)).pinned === true;
+    return pinned;
   }
 
   private async create(target: Record<string, string>, text: string): Promise<Comment> {

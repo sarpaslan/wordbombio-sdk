@@ -84,6 +84,13 @@ export interface Hurt<R = Room> {
   mine: boolean;
 }
 
+export interface Heal<R = Room> {
+  room: R;
+  player: Player | null;
+  hearts: number;
+  mine: boolean;
+}
+
 export interface Eliminated<R = Room> {
   room: R;
   player: Player | null;
@@ -123,6 +130,7 @@ export interface SharedRoomEvents<R> {
   "game.solve": Solve<R>;
   "game.miss": Miss<R>;
   "game.hurt": Hurt<R>;
+  "game.heal": Heal<R>;
   "game.eliminated": Eliminated<R>;
   "game.finished": Finished<R>;
   "game.end": GameEnd<R>;
@@ -149,6 +157,7 @@ export interface FeedSink {
   solve(e: Body<Solve>): void;
   miss(e: Body<Miss>): void;
   hurt(e: Body<Hurt>): void;
+  heal(e: Body<Heal>): void;
   eliminated(e: Body<Eliminated>): void;
   finished(e: Body<Finished>): void;
   end(e: Body<GameEnd>): void;
@@ -161,11 +170,12 @@ export type FeedEvent =
   | { t: "solve"; s: unknown; word: string }
   | { t: "miss"; s: unknown; result: unknown; word: string }
   | { t: "hurt"; s: unknown; hearts: number; prompt: string | null }
+  | { t: "heal"; s: unknown; hearts: number }
   | { t: "eliminated"; s: unknown }
   | { t: "finished"; s: unknown; place: number }
   | { t: "end"; rows: PodiumEntry[]; matchId: string | null };
 
-export const GAME_MESSAGES = ["correct", "wrong", "hurt", "eliminated", "finished", "countdown", "start", "stop", "winner"] as const;
+export const GAME_MESSAGES = ["correct", "wrong", "hurt", "heart", "eliminated", "finished", "countdown", "start", "stop", "winner"] as const;
 
 export type GameMessage = (typeof GAME_MESSAGES)[number];
 
@@ -241,6 +251,9 @@ export function dispatch(event: FeedEvent, host: FeedHost, sink: FeedSink): void
     case "hurt":
       sink.hurt({ player: host.lookup(event.s), hearts: event.hearts, prompt: event.prompt ?? host.prompt(), mine: isMine(event.s) });
       return;
+    case "heal":
+      sink.heal({ player: host.lookup(event.s), hearts: event.hearts, mine: isMine(event.s) });
+      return;
     case "eliminated":
       sink.eliminated({ player: host.lookup(event.s), mine: isMine(event.s) });
       return;
@@ -276,6 +289,9 @@ export function feed(type: GameMessage, payload: unknown, host: FeedHost, sink: 
       return;
     case "hurt":
       dispatch({ t: "hurt", s: m.id, hearts: num(m.heart), prompt: typeof m.prompt === "string" ? m.prompt : null }, host, sink);
+      return;
+    case "heart":
+      dispatch({ t: "heal", s: m.id, hearts: num(m.heart) }, host, sink);
       return;
     case "eliminated":
       dispatch({ t: "eliminated", s: m.id }, host, sink);

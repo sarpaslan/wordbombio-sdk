@@ -2,6 +2,22 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- `game.heal` fires when a player gets a heart back (a full regen bar, a revive), in seated and watched rooms, with the new `hearts` count.
+- `room.regen` and `game.regen` track your regen bar in seated rooms: the letters still needed, your alphabet run and how many hearts the bar can still give. `game.alphabet` fires when you finish an alphabet run.
+- `turn.find()` and `room.find()` resolve the word the server picks for your turn without playing it. It's the same one word per turn as `answer()`.
+- `minLength` on `answer()` and `find()` asks for a longer word than the room needs.
+- `bot.comments.delete(comment)` and `bot.comments.pin(comment, on)` for comments on your own profile (and deleting your own comments elsewhere).
+- MCP: `find_word`, `manage_comment`, `min_length` on `answer_turn`, and a channel note when you get a heart back.
+
+### Fixed
+
+- A watched room no longer keeps a revived player marked as eliminated.
+- AGENTS.md said Bot applications earn XP, coins and items from games. They don't, and never did.
+
 ## 2.1.0 - 2026-12-05
 
 ### Breaking

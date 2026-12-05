@@ -1,8 +1,8 @@
 export { WordBomb } from "./bot.js";
 export type { BotEvents, ChatGameInvite, ConnectOptions, ReceivedInvite } from "./bot.js";
-export type { ChatMessage, GameRoom, GameRoomEvents, PlayOptions, RoomSettings, SeatedEvents, SubmitOutcome, Turn } from "./room.js";
+export type { AnswerOptions, ChatMessage, FindOptions, GameRoom, GameRoomEvents, PlayOptions, Regen, RoomSettings, SeatedEvents, SubmitOutcome, Turn } from "./room.js";
 export type { WatchedRoom, WatchedRoomEvents } from "./watched.js";
-export type { Countdown, Eliminated, Finished, GameEnd, GameStart, Hurt, LeaveReason, Miss, MissReason, PlayerEvent, PodiumEntry, RoomClosed, RoomRef, SharedRoomEvents, Solve } from "./feed.js";
+export type { Countdown, Eliminated, Finished, GameEnd, GameStart, Heal, Hurt, LeaveReason, Miss, MissReason, PlayerEvent, PodiumEntry, RoomClosed, RoomRef, SharedRoomEvents, Solve } from "./feed.js";
 export type { CommandDef, CommandHandler, CommandOptionDef, CommandOptionType, Commands } from "./commands.js";
 export type { ButtonInteraction, CommandInteraction, OptionValue } from "./interactions.js";
 export type { BotActionRow, BotButton, BotEmbed, BotEmbedField, BotMessage, BotReply, BotSelect, BotSelectOption, ButtonStyle, MessageInput } from "./embeds.js";
