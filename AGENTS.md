@@ -93,7 +93,7 @@ Everything fires on `bot`: `bot.on(name, fn)` returns an unsubscribe function, a
 | `game.solve` | `{ room, player, word, mine }` |
 | `game.miss` | `{ room, player, word, reason, mine }` |
 | `game.hurt` | `{ room, player, hearts, prompt, mine }` |
-| `game.heal` | `{ room, player, hearts, mine }`: a player got a heart back (a full regen bar, a revive), `hearts` is the new count |
+| `game.heal` | `{ room, player, hearts, mine }`: a player got a heart back (a full regen bar, a revive, being let back in for the next round), `hearts` is the new count |
 | `game.eliminated` | `{ room, player, mine }` |
 | `game.finished` | `{ room, player, place, mine }`: a player finished (modes where players finish, like typing race) |
 | `game.end` | `{ room, podium: [{ place, name, sessionId }], myPlace, matchId }`: `matchId` is the saved match, or null |

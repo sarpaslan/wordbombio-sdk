@@ -790,6 +790,7 @@ function tools(state: McpBot): Record<string, Tool> {
         const w = await bot();
         const id = arg(args, "id");
         const action = arg(args, "do");
+        if (action !== "delete" && action !== "pin" && action !== "unpin") throw new WordBombError("INVALID", "do must be one of delete, pin, unpin");
         if (action === "delete") {
           await w.comments.delete(id);
           return `deleted [${id}]`;

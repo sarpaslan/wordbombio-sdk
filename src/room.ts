@@ -797,7 +797,10 @@ export class GameRoom extends Emitter<GameRoomEvents> {
         this.emit("game.miss", { room: this, ...e });
       },
       hurt: (e) => this.emit("game.hurt", { room: this, ...e }),
-      heal: (e) => this.emit("game.heal", { room: this, ...e }),
+      heal: (e) => {
+        const player = e.player && { ...e.player, hearts: e.hearts, eliminated: e.hearts > 0 ? false : e.player.eliminated };
+        this.emit("game.heal", { room: this, ...e, player });
+      },
       eliminated: (e) => {
         if (e.mine) this.endTurn();
         this.emit("game.eliminated", { room: this, ...e });
@@ -820,12 +823,12 @@ export class GameRoom extends Emitter<GameRoomEvents> {
 
   private onAlpha(m: unknown): void {
     const a = record(m);
-    const before = this.alpha?.completed;
+    const before = this.alpha;
     const completed = num(a.completed);
     this.alpha = { index: num(a.index), completed, hg: num(a.hg), hgMax: num(a.hgMax) };
     this.regenLetters ??= new Map();
     this.queueRegen();
-    if (before !== undefined && completed > before) this.emit("game.alphabet", { room: this, completed });
+    if (before && before.hgMax > 0 && completed > before.completed) this.emit("game.alphabet", { room: this, completed });
   }
 
   private queueRegen(): void {

@@ -15,7 +15,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 - The Words API for games: `bot.words.syllables`, `anchors`, `pick` and `info`, and `edge` on `count`. Count windows take `[min, 0]` for no upper bound, at most 2 calls run at once (the rest wait in a queue), and with Game mode a `count` pattern is one part of 1 to 4 letters, optionally `!` and up to 3 banned letters, and optionally `=N` at least 2 longer than the part (two-part counts come from `anchors`).
 - `MODE_OFF`, and mode 27 (`app`) in `MODES`.
 - `whoami` and the MCP `status` show Game mode.
-- `game.heal` fires when a player gets a heart back (a full regen bar, a revive), in seated and watched rooms, with the new `hearts` count.
+- `game.heal` fires when a player gets a heart back (a full regen bar, a revive, being let back in for the next round), in seated and watched rooms, with the new `hearts` count.
 - `room.regen` and `game.regen` track your regen bar in seated rooms: the letters still needed, your alphabet run and how many hearts the bar can still give. `game.alphabet` fires when you finish an alphabet run.
 - `turn.find()` and `room.find()` resolve the word the server picks for your turn without playing it. It's the same one word per turn as `answer()`.
 - `minLength` on `answer()` and `find()` asks for a longer word than the room needs.

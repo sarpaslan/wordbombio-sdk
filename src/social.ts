@@ -429,10 +429,10 @@ export class Comments {
   }
 
   async pin(comment: Comment | string, on = true): Promise<boolean> {
-    const route = `/profile/comment/pin/${commentId(comment)}`;
-    let pinned = record(await this.http.post("player", route)).pinned === true;
-    if (pinned !== on) pinned = record(await this.http.post("player", route)).pinned === true;
-    return pinned;
+    const id = commentId(comment).toLowerCase();
+    const top = (await this.list(undefined, 1)).threads[0];
+    if ((top?.pinned === true && top.id === id) === on) return on;
+    return record(await this.http.post("player", `/profile/comment/pin/${id}`)).pinned === true;
   }
 
   private async create(target: Record<string, string>, text: string): Promise<Comment> {
