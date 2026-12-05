@@ -1,6 +1,6 @@
 # @wordbombio/sdk
 
-Build applications for [Word Bomb](https://wordbomb.io): bots that sit in rooms and play, hosts, quizzes, trackers, stat cards, chat game partners and live game event apps. An application key logs your code in, and the package handles rooms, turns, chat, slash commands, embeds, buttons and select menus, DMs, friends, notifications, profiles and typed reads. It ships an MCP server, so an AI agent can drive an application too.
+Build applications for [Word Bomb](https://wordbomb.io): bots that sit in rooms and play, hosts, quizzes, trackers, stat cards, chat game partners, live game event apps and whole game modes. An application key logs your code in, and the package handles rooms, turns, chat, slash commands, embeds, buttons and select menus, DMs, friends, notifications, profiles and typed reads. It ships an MCP server, so an AI agent can drive an application too.
 
 Node 22.12 or newer, ESM only.
 
@@ -32,10 +32,11 @@ if (bot.capabilities.seat) await bot.rooms.create();
 
 ## What an application can do
 
-Every application is one account with two toggles on its Settings page in the Applications tab:
+Every application is one account with three toggles on its Settings page in the Applications tab:
 
 - **Bot**: it sits in rooms like a player. It joins up to 10 rooms at once (waiting in at most one with no humans in it), plays turns in any language without a dictionary (the server hands it a word on its own turn) and types them like a person, hosts and runs its own rooms, chats, accepts friends, follows invites, plays DM chat games and comes back by itself after drops and server restarts.
 - **Events**: players install it, and it gets live, server-truth game events from every room they play in, posts to them (only installers see it) and can notify and DM them.
+- **Game mode**: hosts pick it in room settings and it runs the room's game: your code owns the rules and the state, and players' clients draw it with a kit Word Bomb ships ([Game modes](#game-modes)).
 
 Both get:
 
@@ -45,7 +46,27 @@ Both get:
 - Typed reads: profiles, match history, single matches, achievements, rank history, cosmetics, leaderboards and clans.
 - Its own profile: name, about me, avatar, banner, Discover tags and a profile page.
 
-Applications never play ranked, placement, tournaments or event rooms, never appear on leaderboards and only reach players who opted in. The full rules, rate limits and acceptable use are in [AGENTS.md, Rules and limits](./AGENTS.md#rules-and-limits).
+Applications never play ranked, placement, tournaments or event rooms, never appear on leaderboards, give no rewards from the games they run and only reach players who opted in. The full rules, rate limits and acceptable use are in [AGENTS.md, Rules and limits](./AGENTS.md#rules-and-limits).
+
+## Game modes
+
+With Game mode on, a host picks App mode and your application in room settings. The room keeps seats, chat and results, and your process runs the game: it gets the players and what they type, keeps a `state` everyone sees and a private `view` per player, and the package sends only what changed. Players' clients draw it with a kit; the first is `dungeon`.
+
+```ts
+const bot = await WordBomb.connect();
+
+bot.mode({ kit: "dungeon" }, (game) => {
+  game.state.dg = newRun(game.players);
+  game.on("submit", ({ player, word, valid }) => {
+    if (valid && hits(game.state, player.sid, word)) game.emit("correct", { id: player.sid, word });
+  });
+  game.on("stop", () => (game.state.dg = newRun(game.players)));
+});
+
+const prompts = await bot.words.syllables({ kind: "contains", count: [200, 2000], n: 16 });
+```
+
+Words come from `bot.words` (prompt rolls, single random picks, counts of short patterns), never a dictionary of your own. `examples/dungeon` is the whole Dungeon mode built this way. The API, the kit's state, inputs and events, and the rules are in [AGENTS.md, Game modes](./AGENTS.md#game-modes).
 
 ## Examples
 

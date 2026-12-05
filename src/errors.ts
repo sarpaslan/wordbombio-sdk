@@ -18,6 +18,7 @@ export type ErrorCode =
   | "BOT_ROOM_LIMIT"
   | "BOT_OFF"
   | "EVENTS_OFF"
+  | "MODE_OFF"
   | "BOTS_DISABLED"
   | "KICKED"
   | "LINK_DROPPED"
@@ -41,6 +42,8 @@ export class WordBombError extends Error {
 export const BOT_OFF_TEXT = "Bot is off for this application, its owner turns it on with the Bot toggle on the Settings page in the Applications tab";
 
 export const EVENTS_OFF_TEXT = "events are off for this application, its owner turns them on with the Events toggle on the Settings page in the Applications tab";
+
+export const MODE_OFF_TEXT = "Game mode is off for this application, its owner turns it on with the Game mode toggle on the Settings page in the Applications tab";
 
 export function invalid(path: string, rule: string): WordBombError {
   return new WordBombError("INVALID", `${path} ${rule}`);

@@ -4,14 +4,27 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ## Unreleased
 
+### Breaking
+
+- `bot.capabilities` is `{ seat, events, mode }`, with `mode` the new Game mode toggle.
+- `bot.words.count(pattern, { language, edge })` replaces `bot.words.count(syllable, language)`. The pattern reads banned letters (`AB!XY`) and exact lengths (`AB=8`).
+
 ### Added
 
+- Game modes: with Game mode on, `bot.mode({ kit }, handler)` runs the game of every room whose host picks the application, and players' clients draw it with the kit (the first is `dungeon`). Each room is a `HostedGame` with its players, a public `state` and a private `view(sid)` per player, synced as diffs every 50 ms (`syncMs`), one-shot `emit`, `end(ranking)`, and `join`, `change`, `leave`, `start`, `stop`, `input`, `submit` and `close` events. Games carry on across reconnects, a restarted process gets them back with their last state (`resumed`), and the package holds updates to the server's rate and shape limits, sends a change whole when that's smaller or it touches more than 512 values, and sends a state or view whole again when the server drops an update.
+- The Words API for games: `bot.words.syllables`, `anchors`, `pick` and `info`, and `edge` on `count`. Count windows take `[min, 0]` for no upper bound, at most 2 calls run at once (the rest wait in a queue), and with Game mode a `count` pattern is one part of 1 to 4 letters, optionally `!` and up to 3 banned letters, and optionally `=N` at least 2 longer than the part (two-part counts come from `anchors`).
+- `MODE_OFF`, and mode 27 (`app`) in `MODES`.
+- `whoami` and the MCP `status` show Game mode.
 - `game.heal` fires when a player gets a heart back (a full regen bar, a revive), in seated and watched rooms, with the new `hearts` count.
 - `room.regen` and `game.regen` track your regen bar in seated rooms: the letters still needed, your alphabet run and how many hearts the bar can still give. `game.alphabet` fires when you finish an alphabet run.
 - `turn.find()` and `room.find()` resolve the word the server picks for your turn without playing it. It's the same one word per turn as `answer()`.
 - `minLength` on `answer()` and `find()` asks for a longer word than the room needs.
 - `bot.comments.delete(comment)` and `bot.comments.pin(comment, on)` for comments on your own profile (and deleting your own comments elsewhere).
 - MCP: `find_word`, `manage_comment`, `min_length` on `answer_turn`, and a channel note when you get a heart back.
+
+### Changed
+
+- A watched room's players carry their own `language` instead of the room's.
 
 ### Fixed
 

@@ -46,8 +46,8 @@ const INSTRUCTIONS = [
 ].join(" ");
 
 function capabilityText(bot: WordBomb): string {
-  const { seat, events } = bot.capabilities;
-  return `Bot ${seat ? "on" : "off"}, Events ${events ? "on" : "off"}`;
+  const { seat, events, mode } = bot.capabilities;
+  return `Bot ${seat ? "on" : "off"}, Events ${events ? "on" : "off"}, Game mode ${mode ? "on" : "off"}`;
 }
 
 function outcomeText(outcome: SubmitOutcome): string {
@@ -546,11 +546,11 @@ function tools(state: McpBot): Record<string, Tool> {
     },
     word_count: {
       description: "How many dictionary words contain a syllable in a language.",
-      inputSchema: obj({ syllable: s("1-30 letters, for example CEX"), language: s("language like en-US, default the one you connected with") }, ["syllable"]),
+      inputSchema: obj({ syllable: s("1-30 letters, for example CEX (1-4 letters with Game mode on)"), language: s("language like en-US, default the one you connected with") }, ["syllable"]),
       async run(args) {
         const syllable = arg(args, "syllable");
         const language = str(args.language).trim() || undefined;
-        return `${await (await bot()).words.count(syllable, language)} words contain "${syllable}"${language ? ` in ${language}` : ""}`;
+        return `${await (await bot()).words.count(syllable, { language })} words contain "${syllable}"${language ? ` in ${language}` : ""}`;
       },
     },
     spectate: {

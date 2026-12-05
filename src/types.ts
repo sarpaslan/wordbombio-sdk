@@ -137,6 +137,7 @@ export const MODES: Record<number, string> = {
   23: "chess",
   24: "map",
   26: "okey",
+  27: "app",
 };
 
 export function modeName(mode: number): string {

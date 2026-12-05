@@ -2,6 +2,7 @@ export { WordBomb } from "./bot.js";
 export type { BotEvents, ChatGameInvite, ConnectOptions, ReceivedInvite } from "./bot.js";
 export type { AnswerOptions, ChatMessage, FindOptions, GameRoom, GameRoomEvents, PlayOptions, Regen, RoomSettings, SeatedEvents, SubmitOutcome, Turn } from "./room.js";
 export type { WatchedRoom, WatchedRoomEvents } from "./watched.js";
+export type { EmitOptions, HostedGame, HostedGameClosed, HostedGameEvents, HostedInput, HostedPlayer, HostedPlayerChange, HostedPlayerEvent, HostedSubmit, ModeDef, ModeHandler } from "./modes.js";
 export type { Countdown, Eliminated, Finished, GameEnd, GameStart, Heal, Hurt, LeaveReason, Miss, MissReason, PlayerEvent, PodiumEntry, RoomClosed, RoomRef, SharedRoomEvents, Solve } from "./feed.js";
 export type { CommandDef, CommandHandler, CommandOptionDef, CommandOptionType, Commands } from "./commands.js";
 export type { ButtonInteraction, CommandInteraction, OptionValue } from "./interactions.js";
@@ -11,7 +12,24 @@ export type { CreateRoomOptions, JoinOptions, Rooms } from "./rooms.js";
 export type { Autoplayer, AutoplayOptions } from "./autoplay.js";
 export type { Typing } from "./typing.js";
 export { WordList } from "./words.js";
-export type { CandidateOptions, PromptMatch, Words } from "./words.js";
+export type {
+  AnchorKind,
+  AnchorQuery,
+  AnchorRoll,
+  BanAnchor,
+  CandidateOptions,
+  CountQuery,
+  ExactAnchor,
+  PairAnchor,
+  PickQuery,
+  PromptMatch,
+  SyllableKind,
+  SyllableQuery,
+  SyllableRoll,
+  WordRange,
+  Words,
+  WordsInfo,
+} from "./words.js";
 export { CHAT_GAME_KINDS } from "./social.js";
 export type {
   Achievements,

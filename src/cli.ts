@@ -35,8 +35,8 @@ async function main(): Promise<void> {
       return;
     case "whoami": {
       const bot = await WordBomb.connect({ realtime: false });
-      const { seat, events } = bot.capabilities;
-      console.log(`${bot.me.name} [id ${bot.me.id}] on ${readEnv().target}, Bot ${seat ? "on" : "off"}, Events ${events ? "on" : "off"}`);
+      const { seat, events, mode } = bot.capabilities;
+      console.log(`${bot.me.name} [id ${bot.me.id}] on ${readEnv().target}, Bot ${seat ? "on" : "off"}, Events ${events ? "on" : "off"}, Game mode ${mode ? "on" : "off"}`);
       await bot.close();
       return;
     }

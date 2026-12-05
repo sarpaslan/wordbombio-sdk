@@ -17,6 +17,7 @@ interface Seat {
   spectating: boolean;
   hearts: number;
   eliminated: boolean;
+  language: string;
 }
 
 interface WatchedContext {
@@ -34,6 +35,7 @@ export interface WatchedFeed {
 }
 
 const GONE_MAX = 64;
+const TAGS = new Set("SjlCgGtcxhHef");
 
 function fields(line: string, count: number): string[] {
   const out: string[] = [];
@@ -193,7 +195,7 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
       isTurn: this.running && this.turnSession === seat.sid,
       isGuest: seat.id.length < 10,
       isBot: seat.bot,
-      language: this.lang,
+      language: seat.language || this.lang,
     };
   }
 
@@ -238,7 +240,7 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i] ?? "";
       const tag = line[0];
-      if (!tag || (line.length > 1 && line[1] !== ":")) continue;
+      if (!tag || !TAGS.has(tag) || (line.length > 1 && line[1] !== ":")) continue;
       if (snapshot && tag !== "j") {
         this.endSnapshot(before);
         snapshot = false;
@@ -261,13 +263,13 @@ export class WatchedRoom extends Emitter<WatchedRoomEvents> {
           break;
         }
         case "j": {
-          const [sid = "", id = "", bot = "", spec = "", life = "", name = ""] = fields(line, 6);
+          const [sid = "", id = "", bot = "", spec = "", life = "", language = "", name = ""] = fields(line, 7);
           if (!sid) break;
           const known = this.seats.get(sid);
           const spectating = spec === "1";
           const hearts = num(life);
           const out = !spectating && (hearts <= 0 || (!!known?.eliminated && !snapshot));
-          const seat: Seat = { sid, id, name: name || "Guest", bot: bot === "1", spectating, hearts, eliminated: this.running && out };
+          const seat: Seat = { sid, id, name: name || "Guest", bot: bot === "1", spectating, hearts, eliminated: this.running && out, language };
           this.seats.set(sid, seat);
           this.gone.delete(sid);
           const fresh = snapshot ? !!before && !before.has(sid) : !known;

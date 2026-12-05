@@ -16,6 +16,7 @@ export interface Me {
 export interface Capabilities {
   seat: boolean;
   events: boolean;
+  mode: boolean;
 }
 
 const claimed = (value: unknown) => value === 1 || value === true;
@@ -32,7 +33,7 @@ function claims(token: string): Record<string, unknown> {
 
 export class Session {
   token = "";
-  capabilities: Readonly<Capabilities> = { seat: false, events: false };
+  capabilities: Readonly<Capabilities> = { seat: false, events: false, mode: false };
   readonly me: Me;
   private readonly key: string;
   private readonly tokenListeners = new Set<(token: string) => void>();
@@ -111,13 +112,13 @@ export class Session {
     const before = this.capabilities;
     const first = !this.token;
     this.token = token;
-    this.capabilities = { seat: claimed(claim.seat), events: claimed(claim.ev) };
+    this.capabilities = { seat: claimed(claim.seat), events: claimed(claim.ev), mode: claimed(claim.mode) };
     this.me.id = str(user.id, this.me.id);
     this.me.name = str(userData.displayName) || str(user.displayName) || str(user.username) || this.me.name;
     this.me.data = Object.keys(userData).length ? userData : user;
     for (const fn of this.tokenListeners) fn(token);
     this.schedule(REFRESH_MS);
-    if (first || (before.seat === this.capabilities.seat && before.events === this.capabilities.events)) return;
+    if (first || (before.seat === this.capabilities.seat && before.events === this.capabilities.events && before.mode === this.capabilities.mode)) return;
     for (const fn of this.capabilityListeners) fn(this.capabilities);
   }
 

@@ -10,6 +10,7 @@ import type { SharedRoomEvents } from "./feed.js";
 import { Http } from "./http.js";
 import { Interactions, type ButtonInteraction, type CommandInteraction } from "./interactions.js";
 import { ImageSlot } from "./media.js";
+import { HostedGames, type ModeDef, type ModeHandler } from "./modes.js";
 import { NotificationFeed, Notifications } from "./notifications.js";
 import { Clans, Leaderboards, Matches } from "./reads.js";
 import { Realtime } from "./realtime.js";
@@ -105,6 +106,7 @@ export class WordBomb extends Emitter<BotEvents> {
   private readonly commandRegistry: CommandRegistry;
   private readonly interactions: Interactions;
   private readonly watched: WatchedRooms;
+  private readonly modes: HostedGames;
   private readonly feed: NotificationFeed;
   private readonly names = new Names();
   private readonly requests = new Map<string, FriendRequest>();
@@ -184,7 +186,8 @@ export class WordBomb extends Emitter<BotEvents> {
     });
     this.rooms = this.registry;
     this.cosmetics = new Cosmetics(this.session, (type, payload) => this.registry.broadcast(type, payload), lobby);
-    this.words = new Words(this.realtime, this.language);
+    this.words = new Words(this.realtime, this.session, this.language);
+    this.modes = new HostedGames({ realtime: this.realtime, session: this.session, failed: (e) => this.fail(e) });
     this.chatGames = new ChatGames({ http: this.http, users: this.users, session: this.session, realtime: this.realtime, language: () => this.language, hub: this.hub });
     this.avatar = new ImageSlot(this.http, "avatar");
     this.banner = new ImageSlot(this.http, "banner");
@@ -204,6 +207,10 @@ export class WordBomb extends Emitter<BotEvents> {
     this.commandRegistry.define(def, handler);
   }
 
+  mode(def: ModeDef, handler: ModeHandler): void {
+    this.modes.define(def, handler);
+  }
+
   async notify(user: UserLike, text: string): Promise<void> {
     if (!(await this.session.allows("events"))) throw new WordBombError("EVENTS_OFF", `notifications need events: ${EVENTS_OFF_TEXT}`);
     const body = plain(text, "notification text", NOTIFY_MAX);
@@ -217,6 +224,7 @@ export class WordBomb extends Emitter<BotEvents> {
     await this.registry.leaveAll().catch(() => {});
     this.realtime?.close();
     this.watched.closeAll();
+    this.modes.closeAll();
     this.session.close();
   }
 
@@ -234,12 +242,19 @@ export class WordBomb extends Emitter<BotEvents> {
       this.interactions.resubscribe();
       this.watched.recheck();
       this.chatGames.rejoin();
+      this.modes.up();
       this.emit("realtime.up", undefined);
     });
-    rt.on("down", (info) => this.emit("realtime.down", info));
+    rt.on("down", (info) => {
+      this.modes.down();
+      this.emit("realtime.down", info);
+    });
     rt.on("banned", () => this.cutOff("banned"));
     rt.on("replaced", () => this.cutOff("replaced"));
-    rt.on("closed", () => this.chatGames.closeAll());
+    rt.on("closed", () => {
+      this.chatGames.closeAll();
+      this.modes.closeAll();
+    });
     rt.connect();
   }
 
@@ -252,14 +267,16 @@ export class WordBomb extends Emitter<BotEvents> {
       this.chatGames.closeAll();
     }
     if (!capabilities.events) this.watched.closeAll();
+    if (!capabilities.mode) this.modes.closeAll();
     this.emit("capabilities", { ...capabilities });
   }
 
   private cutOff(why: "banned" | "replaced"): void {
     this.chatGames.closeAll();
     this.watched.closeAll();
+    this.modes.closeAll();
     if (why === "banned") this.emit("banned", undefined);
-    else this.fail(new WordBombError("REPLACED", "another process connected with this key, so this one stopped getting DMs, invites, commands, chat games and watched rooms"));
+    else this.fail(new WordBombError("REPLACED", "another process connected with this key, so this one stopped getting DMs, invites, commands, chat games, watched rooms and hosted games"));
   }
 
   private fail(e: unknown): void {
@@ -330,6 +347,16 @@ export class WordBomb extends Emitter<BotEvents> {
       case "cg:state":
       case "cg:tick":
         this.chatGames.receive(e, d);
+        return;
+      case "am:open":
+      case "am:join":
+      case "am:leave":
+      case "am:start":
+      case "am:stop":
+      case "am:close":
+      case "am:in":
+      case "am:drop":
+        this.modes.receive(e, d);
         return;
       case "notif":
         this.feed

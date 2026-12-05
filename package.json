@@ -45,6 +45,7 @@
   "scripts": {
     "build": "tsup && node scripts/type-exports.mjs",
     "typecheck": "tsc",
+    "test": "node --import tsx --test \"test/**/*.test.ts\" \"examples/**/test/*.test.ts\"",
     "example": "node --env-file-if-exists=.env --import tsx",
     "mcp": "tsx src/cli.ts mcp",
     "prepublishOnly": "npm run typecheck && npm run build"
