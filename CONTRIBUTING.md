@@ -36,14 +36,14 @@ Test with an application made for testing, not one players rely on, and in rooms
 
 ### The local target
 
-`WORDBOMB_TARGET=local` points every service at `localhost` instead of production:
+`WORDBOMB_TARGET=local` points the game server at `localhost` (`http://localhost:2567`) and keeps every other service (social, player, ws2 and modes) on production:
 
 ```sh
 WORDBOMB_KEY=wbb_...
 WORDBOMB_TARGET=local
 ```
 
-It only works when the Word Bomb services run on your own machine, so it's for maintainers testing package changes together with server changes. Everyone else tests against `prod`, the default.
+It only works when a Word Bomb game server runs on your own machine, so it's for maintainers testing package changes together with game server changes. Everyone else tests against `prod`, the default.
 
 ## Rules
 

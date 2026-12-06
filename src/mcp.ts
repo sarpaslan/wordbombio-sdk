@@ -339,7 +339,6 @@ function pageArg(value: unknown): ProfilePage | null {
   const p = record(value);
   return {
     sections: list(p.sections).map((entry) => ({ title: str(record(entry).title), text: str(record(entry).text) })),
-    source: str(p.source),
   };
 }
 
@@ -726,12 +725,12 @@ function tools(state: McpBot): Record<string, Tool> {
       },
     },
     update_profile: {
-      description: "Change your display name (has a cooldown), about me, Discover tags (up to 5, a-z 0-9 -) and/or profile page (up to 4 sections of title 1-40 and text 1-600, plus an optional GitHub source link).",
+      description: "Change your display name (has a cooldown), about me, Discover tags (up to 5, a-z 0-9 -) and/or profile page (up to 4 sections of title 1-40 and text 1-600; the source code link is set on the portal's General Information page).",
       inputSchema: obj({
         display_name: s("2-17 chars"),
         about: s("about me text"),
         tags: { type: "array", items: { type: "string" }, description: "the whole tag list" },
-        page: { type: "object", description: "{ sections: [{ title, text }], source }, null clears it" },
+        page: { type: "object", description: "{ sections: [{ title, text }] }, null clears it" },
       }),
       async run(args) {
         await (await bot()).profile.update({

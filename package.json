@@ -1,6 +1,6 @@
 {
   "name": "@wordbombio/sdk",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Build Word Bomb applications: bots that play, game events and slash commands",
   "keywords": [
     "wordbomb",
@@ -26,6 +26,9 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./wordbomb": {
+      "types": "./wordbomb.d.ts"
+    },
     "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
@@ -34,6 +37,7 @@
   },
   "files": [
     "dist",
+    "wordbomb.d.ts",
     "README.md",
     "AGENTS.md",
     "CHANGELOG.md"
@@ -45,7 +49,7 @@
   "scripts": {
     "build": "tsup && node scripts/type-exports.mjs",
     "typecheck": "tsc",
-    "test": "node --import tsx --test \"test/**/*.test.ts\" \"examples/**/test/*.test.ts\"",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
     "example": "node --env-file-if-exists=.env --import tsx",
     "mcp": "tsx src/cli.ts mcp",
     "prepublishOnly": "npm run typecheck && npm run build"

@@ -3,6 +3,7 @@ export type { BotEvents, ChatGameInvite, ConnectOptions, ReceivedInvite } from "
 export type { AnswerOptions, ChatMessage, FindOptions, GameRoom, GameRoomEvents, PlayOptions, Regen, RoomSettings, SeatedEvents, SubmitOutcome, Turn } from "./room.js";
 export type { WatchedRoom, WatchedRoomEvents } from "./watched.js";
 export type { EmitOptions, HostedGame, HostedGameClosed, HostedGameEvents, HostedInput, HostedPlayer, HostedPlayerChange, HostedPlayerEvent, HostedSubmit, ModeDef, ModeHandler } from "./modes.js";
+export type { FedPrompt, FedQuestion, FedSyllable, FeedMatch, PromptAsk, PromptFeeder } from "./prompts.js";
 export type { Countdown, Eliminated, Finished, GameEnd, GameStart, Heal, Hurt, LeaveReason, Miss, MissReason, PlayerEvent, PodiumEntry, RoomClosed, RoomRef, SharedRoomEvents, Solve } from "./feed.js";
 export type { CommandDef, CommandHandler, CommandOptionDef, CommandOptionType, Commands } from "./commands.js";
 export type { ButtonInteraction, CommandInteraction, OptionValue } from "./interactions.js";

@@ -68,7 +68,6 @@ export interface Friend extends UserRef {
 
 export interface ProfilePage {
   sections: Array<{ title: string; text: string }>;
-  source: string;
 }
 
 export interface Profile extends UserRef {

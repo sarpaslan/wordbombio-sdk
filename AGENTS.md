@@ -18,7 +18,7 @@ Read this file top to bottom before writing application code. Everything here is
    - It appends a pointer to this file to `AGENTS.md`.
 4. Fill in `.env`:
    - `WORDBOMB_KEY`: the key.
-   - `WORDBOMB_TARGET`: `prod` (default) or `local` (a dev server on localhost).
+   - `WORDBOMB_TARGET`: `prod` (default) or `local` (a Word Bomb game server on localhost with the live services, for Word Bomb staff).
    - `WORDBOMB_LANGUAGE`: the language the application plays and joins rooms in, default `en-US`.
    - `WORDBOMB_WORDS` and `WORDBOMB_MCP_CHANNEL` are read by the MCP server only (see MCP server).
 5. `npm install`, then `npm start`.
@@ -43,7 +43,7 @@ await bot.close();      // leave rooms and chat games, close the connection, sto
 | Option | Default | |
 |---|---|---|
 | `key` | `WORDBOMB_KEY` | The application key. Missing or malformed throws `INVALID`. |
-| `target` | `WORDBOMB_TARGET`, else `"prod"` | `"prod"`, `"local"` or a `Target` `{ game, gameWs, social, player, ws2 }`. |
+| `target` | `WORDBOMB_TARGET`, else `"prod"` | `"prod"`, `"local"` or a `Target` `{ game, gameWs, social, player, ws2, modes }`. |
 | `language` | `WORDBOMB_LANGUAGE`, else `"en-US"` | Your language when joining and creating rooms, and for word counts. |
 | `typing` | `{ speed: 300, jitter: 0, typos: 0, typoPause: 250 }` | How everything you play gets typed (see Typing). |
 | `autoplay` | off | `true` or `AutoplayOptions`: autoplay starts in every room you sit in (see Playing turns). |
@@ -63,7 +63,7 @@ await bot.close();      // leave rooms and chat games, close the connection, sto
 
 They're independent. When the owner flips one, the server closes the live connection, the package logs in again right away and `capabilities` fires. A call that needs a capability it doesn't see (`rooms.join`, `rooms.create`, `friends.invite`, chat games, `bot.notify`, the game Words API) logs in again first, at most once a minute, and only then throws. Turning Bot off takes the application out of every room (`room.closed` with reason `botOff`), closes its chat games and drops its friends. Turning Events off closes every watched room. Turning Game mode off closes every hosted game.
 
-Background failures (token refresh, notifications, command uploads, auto accept and auto join, handler errors, game state over its limits) fire `error`. With no `error` listener they go to `console.error`, so nothing fails silently. The token refreshes itself every 100 minutes and on any 401, and the live connection reconnects by itself.
+Background failures (token refresh, notifications, command uploads, auto accept and auto join, handler errors, errors thrown in game listeners and timers, game state over its limits, client uploads) fire `error`. With no `error` listener they go to `console.error`, so nothing fails silently. The token refreshes itself every 100 minutes and on any 401, and the live connection reconnects by itself. It pings the server every 15 seconds and reconnects when nothing comes back within 10, so a laptop that slept or a network that changed is noticed.
 
 ## Events
 
@@ -113,7 +113,7 @@ Everything fires on `bot`: `bot.on(name, fn)` returns an unsubscribe function, a
 | `chatgame.invite` | `{ id, chatId, game, from, join() }`, see Chat games |
 | `chatgame.state` / `chatgame.frame` / `chatgame.closed` | `{ game }` / `{ game, frame }` / `{ game, reason }` |
 | `capabilities` | `{ seat, events, mode }`: a toggle changed |
-| `realtime.up` / `realtime.down` | `void` / `{ code, retryInMs }` |
+| `realtime.up` / `realtime.down` | `void` / `{ code, retryInMs }`: code 4429 means the server closed the connection for a minute because too many game frames were dropped, and 4503 that bots are switched off site-wide. Both retry every minute and fire `error` too (4503 once until the connection is back) |
 | `error` | `Error` |
 | `banned` | `void`: the application was banned |
 
@@ -276,8 +276,8 @@ await bot.words.count("AN!E", { edge: "starts" });        // words starting with
 
 - `room.wordsLeft(syllable)` leaves out every word played this game. On a `GameRoom` it counts in your language with the room's rules, on a `WatchedRoom` words containing it in the room's language.
 - `bot.words.count(pattern, { language, edge })` counts the whole dictionary, `language` defaulting to the one you connected with. `pattern` reads like a prompt: `AB`, `AB!XY` (none of those letters), `AB=8` (exactly 8 letters). `edge` is `"starts"` or `"ends"` (left out means contains). To know how many answers are left in your game, subtract the words your players already used yourself.
-- With Game mode on, counts go through the Words API (see Game modes), which never answers "is this a word": a pattern is one part of 1 to 4 letters, then optionally `!` and 1 to 3 banned letters, then optionally `=N` with N at least the part's length plus 2. Two-part counts (`AB+CD`) come from `bot.words.anchors` with `kind: "pair"`. Anything else throws `INVALID` before it's sent.
-- Without Game mode, a pattern is a syllable of 1 to 30 characters and may have two parts (`AB+CD`).
+- A pattern is one part of 1 to 4 letters, then optionally `!` and 1 to 3 banned letters, then optionally `=N` with N from 1 to 99 (no leading zero) and at least the part's length plus 2, so a count never answers "is this a word". Letters means letters and their marks: no digits, spaces or punctuation. Anything else throws `INVALID` before it's sent. The rule is the same for every application. Two-part counts (`AB+CD`) come from `bot.words.anchors` with `kind: "pair"` (Game mode).
+- With Game mode, counts go through the Words API (20 calls per 2 seconds and 10,000 counts a day, see Words for games); without it, through word counts (30 per 10 seconds, needs Bot or Events). Either way the package paces calls under the limit, runs at most 2 at a time and queues the rest, and tries a call the server refuses as busy again 3 times before it throws `RATE_LIMITED`.
 - Every game language works. Counts are asked for, never sent with the turn, and a masked prompt has no syllable to count.
 - Counts need the live connection and throw `RATE_LIMITED`, `WORDS_DOWN` or `NOT_IN_ROOM` (a seated room before its key arrived).
 
@@ -394,36 +394,88 @@ bot.on("chatgame.state", ({ game }) => {
 
 ## Game modes
 
-With **Game mode** on, the application runs a room's whole game. A host picks App mode and your application in room settings. The room keeps seats, chat, starting and results; your code owns every rule. Players never run your code: their client draws your game's state with a **kit**, a renderer Word Bomb ships, and sends you what they type. The first kit is `dungeon`. [`examples/dungeon`](https://github.com/sarpaslan/wordbombio-sdk/tree/master/examples/dungeon) in the package repo is a complete Dungeon built this way.
+With **Game mode** on, the application runs a room's whole game. A host picks App mode and your application in room settings. The room keeps seats, chat, starting and results; your code owns every rule, and your own web client draws the game in players' browsers (see Your client).
 
 ```ts
+import { fileURLToPath } from "node:url";
+import { WordBomb, type HostedGame } from "@wordbombio/sdk";
+
+interface State { scores: Record<string, number>; bonus: string; endsAt: number }
+interface View { typed: string }
+type Game = HostedGame<State, View>;
+
+const LETTERS = "ABCDEFGHIJKLMNOPRSTUW";
+const randomLetter = () => LETTERS[Math.floor(Math.random() * LETTERS.length)] ?? "A";
+const ranking = (game: Game) =>
+  [...game.players.values()]
+    .filter((player) => !player.spectating)
+    .map((player) => player.sid)
+    .sort((a, b) => (game.state.scores[b] ?? 0) - (game.state.scores[a] ?? 0));
+
 const bot = await WordBomb.connect();
-bot.mode({ kit: "dungeon" }, (game) => {
-  game.state.dg = newRun(game.players);
-  game.on("join", ({ player }) => addSeat(game, player));
+bot.mode<State, View>({ client: fileURLToPath(new URL("./client", import.meta.url)), watch: true }, (game) => {
+  if (!game.resumed || !game.started) game.state = { scores: {}, bonus: "", endsAt: 0 };
+  game.on("join", ({ player }) => {
+    game.state.scores[player.sid] ??= 0;
+    game.view(player.sid).typed ??= "";
+  });
+  game.on("leave", ({ player }) => {
+    delete game.state.scores[player.sid];
+  });
+  game.on("start", () => {
+    if (!game.state.endsAt) {
+      game.state.endsAt = game.now() + 60_000;
+      game.state.bonus = randomLetter();
+      game.state.scores = Object.fromEntries([...game.players.keys()].map((sid) => [sid, 0]));
+    }
+    const signal = game.signal;
+    const finish = () => {
+      game.end(ranking(game)).catch(() => {
+        if (!signal.aborted) game.after(3_000, finish);
+      });
+    };
+    game.every(10_000, () => {
+      game.state.bonus = randomLetter();
+    });
+    game.after(Math.max(0, game.state.endsAt - game.now()), finish);
+  });
+  game.on("stop", () => {
+    game.state.endsAt = 0;
+    game.state.bonus = "";
+  });
   game.on("submit", ({ player, word, valid }) => {
-    if (valid) strike(game, player, word);
+    if (!valid) return game.emit("nope", { word }, { to: player.sid });
+    const bonus = game.state.bonus !== "" && word.includes(game.state.bonus);
+    game.state.scores[player.sid] = (game.state.scores[player.sid] ?? 0) + word.length * (bonus ? 2 : 1);
   });
   game.on("input", ({ player, name, data }) => {
-    if (name === "dg-watch") watch(game, player, data);
+    if (name === "typing" && typeof data === "string") game.view(player.sid).typed = data.slice(0, 64);
   });
-  const loop = setInterval(() => step(game), 100);
-  game.on("close", () => clearInterval(loop));
 });
 ```
 
-- `bot.mode(def, handler)` hosts one kit. `def` is `{ kit, syncMs }`: `kit` is 1 to 24 characters of `a-z 0-9 -`, `syncMs` (33-1000, default 50) is how often state goes out. A second call throws `INVALID`, and so does a bad `def`. It needs the live connection (`REALTIME_DOWN` with `realtime: false`). Without Game mode it reports `MODE_OFF` through `error` and starts hosting when the owner turns it on.
-- `handler(game)` runs once for every room that picks your application, with a `HostedGame`. Its errors go to `error`.
+This is the safe shape for any mode:
+- Set the initial state unless the game is resumed in the middle of a match (`!game.resumed || !game.started`). A restarted process then carries on from the state the server kept, and one that comes back between matches starts clean instead of reusing an old deadline.
+- Set up each player on `join` without overwriting what's there (`??=`). `join` also fires for everyone already in the room when the game opens, resumed or not.
+- Start match timers on `start`, and reset what belongs to one match (scores, the deadline) only when no deadline is set yet. Timers stop by themselves with the match; `start` fires again for a game that opens mid-match, and then the deadline kept in state (`endsAt`) is still set, so the match carries on instead of starting over.
+- Rank only players who aren't spectating.
+- End with a retry: `game.end` can fail for a moment (`GAME_SERVER_DOWN`, `RATE_LIMITED`), so try again a few seconds later while the match is still on. Keep the `game.signal` you had when the match started for that check, because a stop replaces it with a fresh one.
+
+- `bot.mode(def, handler)` hosts one game mode. `def` is `{ client, watch, syncMs }`: `client` is the folder of your web client (a path or a file URL, see Your client; resolve it from your module as above, so it doesn't depend on the folder you start from), `watch: true` uploads it again on every change, `syncMs` (50-1000, default 100) is how often state, views and events go out. A second call throws `INVALID`, and so does a bad `def`. It needs the live connection (`REALTIME_DOWN` with `realtime: false`). Without Game mode it reports `MODE_OFF` through `error` and starts hosting when the owner turns it on.
+- The type arguments are optional: `bot.mode<State, View>(...)` types `game.state` and `game.view()`. Both default to `Record<string, unknown>`.
+- `handler(game)` runs once for every room that picks your application, with a `HostedGame`. Its errors go to `error`. Right after it returns, `join` fires for every player already in the room and `start` fires if a match is running, whether or not the game is `resumed`, so add your listeners before the handler's first `await`.
 
 A `HostedGame` has:
-- `key` (the room's key, the same id a `WatchedRoom` of that room has), `language` (the room's language), `started` (a match is running), `resumed` (see Reconnects), `isOpen`.
-- `players`: a `ReadonlyMap` of session id to `{ sid, userId, name, language, spectating, bot }`, spectators included. `language` is the language that player plays in.
-- `state`: one plain object everyone in the room sees. Change it in place or assign a new object. Every `syncMs` the package compares it with what it last sent and sends only what changed, so a hundred changes between two ticks go out as one update. It goes out as JSON: `undefined` and functions are dropped, `toJSON` is used.
+- `key` (the room's key, the same id a `WatchedRoom` of that room has), `language` (the room's language), `started` (a match is running), `match` (the room's match counter, one higher every time a match starts; 0 when the server doesn't say), `resumed` (see Reconnects), `isOpen`.
+- `players`: a `ReadonlyMap` of session id to `{ sid, userId, name, language, spectating }`, spectators included. `language` is the language that player plays in. Bot accounts can't join App mode rooms, so every player is a person.
+- `state`: one plain object everyone in the room sees. Change it in place or assign a new object. Every `syncMs` the package compares it with what it last sent and sends only what changed, so a hundred changes between two ticks go out as one update. It goes out as JSON: `undefined` and functions are dropped, `toJSON` is used, and `NaN` and `Infinity` become `null`. It starts as `{}` (or the last state on a resume), so with a `State` type assign the whole initial state first.
 - `view(sid, next?)`: that player's private object, created empty the first time, or replaced by `next`. Synced like `state`, to that player only. Throws `NOT_FOUND` for a session that isn't in the room, and a player's view is dropped when they leave.
-- `flush()` sends state and view changes now instead of on the next tick.
-- `emit(name, data?, { to })` sends a one-shot event to every player, or only to `to` (a session id or a list of up to 32). `name` is 1 to 24 characters of `a-z 0-9 -` starting with a letter, and `data` is JSON up to 8 KB, else `INVALID`. It returns true when the event went out and false when it couldn't (connection down, game closed, over 40 a second or the game's 96 KB a second, or an empty `to`). Events go out at once and state on the next tick: `flush()` first when a player must see the state change before the event.
-- `end(ranking)` ends the match: up to 64 session ids best first, and `[]` aborts it with no winner. It sends pending state first and resolves once the server took it; `stop` follows. It throws `NOT_IN_ROOM` on a closed game and `RATE_LIMITED` past 2 calls in 5 seconds.
-- `on`, `once` and `off` for the events below. They fire on the game, not on `bot`.
+- `flush()` sends what's waiting now instead of on the next tick, as far as the limits allow.
+- `now()` is the shared clock: milliseconds on the same clock players read with `wb.now()`, whatever your machine's clock says. Put deadlines and spawn times in state as `game.now() + ms` and clients count down to them.
+- `emit(name, data?, { to })` queues a one-shot event for every player, or only for `to` (a session id or a list of up to 32). It goes out on the next tick, after that tick's state and views, so players already have the state you set before the event. `name` is 1 to 24 characters of `a-z 0-9 -` starting with a letter, and `data` is JSON up to 8 KB, else `INVALID`. Targets that aren't in the room (anymore) are left out when it's queued and again when it goes out, and an event with none left isn't sent. An event sent to a list counts its bytes once per player in it, and one that would cost more than a game may send in a second throws `INVALID`. It returns true when the event was queued and false when it can't go out (game closed, connection down, no `to` player in the room, or more events waiting than a game may send in a second). Events can't be merged like state, so one that waits over a second (or two ticks, when `syncMs` is over 500) for the limits is dropped, and `error` fires once.
+- `end(ranking)` ends the match: up to 64 session ids best first, and `[]` aborts it with no winner. It sends pending state first and resolves once the server took it; `stop` follows. It throws `NOT_IN_ROOM` on a closed game, `RATE_LIMITED` past 2 calls in 5 seconds, and `GAME_SERVER_DOWN` when Word Bomb's link to the game server is down for a moment (try again).
+- `after(ms, fn)` runs `fn` once after `ms`, and `every(ms, fn)` every `ms` (at least 1). Each returns a function that cancels it. `signal` is an `AbortSignal` for your own waits and fetches. All of them end when the match stops or the game closes (including `bot.close()`): timers are cleared and `signal` aborts. A loop started on `start` never outlives its match, so start it again on the next `start`. After a stop, `signal` is a fresh one for what comes next. Errors in `fn` go to `error`.
+- `on`, `once` and `off` for the events below. They fire on the game, not on `bot`. An error a listener throws (or an async listener rejects with) goes to `error`.
 
 | Event | Payload |
 |---|---|
@@ -432,23 +484,41 @@ A `HostedGame` has:
 | `leave` | `{ game, player }` |
 | `start` | `{ game }`: the room started a match |
 | `stop` | `{ game }`: the match ended, through `end` or the room |
-| `input` | `{ game, player, name, data }`: every input a player's kit sent, `submit` included. `data` is untrusted |
+| `input` | `{ game, player, name, data }`: every input a player's client sent, `submit` included. `data` is untrusted |
 | `submit` | `{ game, player, word, typed, valid, folded, categories }`: a word the player submitted |
-| `close` | `{ game, reason }`: `closed` (the room is gone or the host picked another application) or `lost` (the connection didn't get the game back, Game mode went off, or `bot.close()`) |
+| `close` | `{ game, reason }`: `closed` (the room is gone or the host picked another application) or `lost` (the connection didn't get the game back, the server no longer hosts the room for you, Game mode went off, or `bot.close()`) |
 
 A `submit` comes checked by the server in that player's language: `word` is the word normalized for the language (uppercase, roman input resolved in Hindi and Japanese), so compare against `word`. `typed` is what they typed, `valid` whether the word is in the dictionary, `folded` whether its accent-folded form is, and `categories` the word category ids it belongs to. Whether it counts in your game is up to you.
 
-**Reconnects.** When the live connection drops, games stay open, stop sending and players see the host offline. Back within 60 seconds, every game picks up where it was: the package sends its whole state and views again and fires `join`, `leave`, `start` or `stop` for what changed meanwhile. A game the server doesn't hand back within 10 seconds of reconnecting, or a connection down for 60 seconds, closes with `lost`, and the room aborts its match. If your process restarts within those 60 seconds, `handler` runs again for each room with `resumed` true and the last `state` and views the server had: carry on from them, or `end([])`.
+**Reconnects.** When the live connection drops, games stay open, stop sending, drop the events still waiting, and players see the host offline. Back within 60 seconds, every game picks up where it was: the package sends its whole state and views again, fires `join`, `leave` and `change` for players who came, went or changed meanwhile, and `start` or `stop` when the room started or stopped a match. When the room's match counter (`game.match`) moved while you were away, a match ended and a new one began without you: the package fires `stop` (if your game thought a match was running) and then `start` (if one is running now), so your match timers end and start again. The same happens when the server opens a room again that your game still has. A game the server doesn't hand back within 45 seconds of reconnecting, or a connection down for 60 seconds, closes with `lost`, and the room aborts its match.
 
-**Shape.** State is at most 64 KB as JSON and each view 8 KB, counted as JSON bytes (UTF-8 plus escapes), and no update goes out as a frame over 64 KB, so the whole state stays a little under that. Values nest at most 8 levels, arrays hold at most 256 items, keys are at most 64 characters and strings at most 2048. Strings and keys can't hold control characters (U+0000-U+001F, line breaks and tabs included, and U+007F-U+009F), bidi controls (U+200E, U+200F, U+202A-U+202E, U+2066-U+2069) or lone surrogates, and no key is `__proto__`. Event data follows the same rules. State or a view that breaks a rule isn't sent: `error` fires once with `INVALID` naming the field, and it goes out once it fits.
+If your process restarts within those 60 seconds, `handler` runs again for each room with `resumed` true and the last `state` and views the server had: carry on from them, or `end([])`. `resumed` is true only when the server had a whole state for the room; otherwise the game starts as new (`resumed` false), even mid-match. Only a process that lost its games asks the server for its copy; one that reconnected with its games still in memory keeps its own. A new game gets `join` for each player and `start` if a match is running, resumed or not. A resumed game can't tell which match its state came from unless you keep `game.match` in the state yourself and compare it when the game opens.
 
-**Delivery.** A change of more than 512 values, or one bigger than the whole object, goes out as the whole object. Updates over the rate limits (see Rules and limits) wait for a later tick and go out merged. When the server still drops an update (over a limit, or the chat filter changed a key), `error` fires once for that reason and the package sends that state or view whole on the next tick, waiting longer each time the same one is dropped again within 2 seconds.
+**Limits and pacing.** The server sends its limits when the application connects. The package keeps a log of what it sent in the last second (with a little margin for the network) for every game and for the whole application, and sends a frame only when the frames and bytes in that log plus this frame stay at or under 80% of each limit, so updates aren't dropped:
+
+| | |
+|---|---|
+| Per game, each second | 30 state and view frames, 40 events, 96 KB in all |
+| Per application, each second | 400 frames (events included), 192 KB in all |
+| Size | state 65,000 bytes as JSON, each view 8,192, event data 8,192, any frame 64 KB |
+| One update | 512 changed values |
+| Rooms | 16 at once |
+
+Each tick, every game sends at most one state frame, then one frame with the views that changed (up to 32 players and under 64 KB; the rest go on the next tick), then its waiting events. Rooms take turns, so a busy room can't starve the others. A game that's out of budget skips the tick, and its changes go out merged on a later one: nothing you set in state or a view is lost. A change of more than 512 values, or one bigger than the whole object, goes out as the whole object. The server keeps the last whole state and the changes since, and asks for the whole state again when those pile up or when a player's client asks for it; the package sends it (or that player's whole view) on the next tick it fits. When the server drops an update, the package sends that state or view whole on a later tick, waiting longer each time the same one is dropped within 2 seconds. What it tells you depends on the reason:
+- `quota`: the application's stored state passed its quota, or the changes since the last whole state piled up far past what the server keeps. The whole state that follows compacts it. If it happens again within a minute, `error` fires once: your state or views are too big, or change too much at once.
+- `busy` (Word Bomb's shared budget is spent for the moment) and `full` (its shared store is full): the package waits at least a second before sending whole again. `busy` says nothing; `full` fires `error` once.
+- Anything else (`invalid`, `limited`, ...): `error` fires once for that reason.
+
+`invalid`, `limited` and `quota` drops count as strikes, and 200 strikes in 10 seconds close the live connection for a minute (`realtime.down` with code 4429, plus an `error`). Rejected frames still count against the limits, so don't call `flush()` or `emit()` in a tight loop.
+
+**Shape.** State and views are plain objects of JSON values, as deep as you like. What JSON can't hold isn't sent: a `BigInt`, a circular reference or a getter that throws, and neither is a key named `__proto__` (an update can't carry it). A state or view over its size limit isn't sent either. `error` fires once naming the field or the size, and it goes out once it's fixed.
 
 ### Words for games
 
 Apps get no dictionary. They ask for what a game needs, in any game language, with Game mode on (`MODE_OFF` otherwise):
 
 ```ts
+const used = new Set(["APPLE", "MANGO"]);
 const runes = await bot.words.syllables({ language: "en-US", kind: "contains", count: [200, 2000], n: 16 });   // [{ syllable, count }]
 const bans = await bot.words.anchors({ kind: "ban", count: [300, 3000], n: 4, need: 20 });                     // [{ kind, anchor, count, table }]
 const word = await bot.words.pick({ length: [5, 7], common: true, plain: true, exclude: used });               // a word, or null
@@ -461,22 +531,138 @@ const about = await bot.words.info("tr-TR");                                    
 - `count` windows are `[min, max]` words with `min` at least 1 and `max` at least `min`, or 0 for no upper bound.
 - `syllables({ language, kind, count, n, length, real, disjoint, common, exclude })`: `n` (1-32) prompts of `kind` `"contains"`, `"starts"`, `"ends"` or `"hypo"` (prompts with a hyphen or apostrophe), each solved by `count` words. `length` is the prompt's `[min, max]` length (1-8), `real` the least number of single-word answers (1-1000), `disjoint` no word solving two of them, `common` counting only common words, `exclude` up to 200 prompts to skip.
 - `anchors({ language, kind, count, n, need })`: `n` (1-16) anchors for composite prompts, each with `count` words. `table` depends on `kind`: `"ban"` letter to the words left when it's banned (`AB!X`), `"pair"` `[syllable, shared words]` (`AB+CD`), `"exact"` `[length, words]` (`AB=8`). Every table entry has at least `need` (from 1) words.
-- `pick({ language, length, common, plain, uniqueLetters, category, wordle, exclude })`: one random word that fits, or null. `length` is `[min, max]` letters (1-45), `plain` has no space, `-`, `'` or `·`, `uniqueLetters` is an exact count of distinct letters (1-45), `category` a category id, `wordle` takes it from the Wordle answers, `exclude` skips up to 400 words. There is no prefix or fragment filter: picks are rolls, not a search.
+- `pick({ language, length, common, plain, uniqueLetters, category, wordle, exclude })`: one random word that fits per call, or null. `length` is `[min, max]` letters (1-45), `plain` has no space, `-`, `'` or `·`, `uniqueLetters` is an exact count of distinct letters (1-45), `category` a category id, `wordle` takes it from the Wordle answers, `exclude` skips up to 400 words. There is no prefix or fragment filter: picks are rolls, not a search.
 - `count(pattern, { language, edge })`: see Word counts.
 - `info(language?)`: `{ words, letters, hypo, categories: [{ id, size }] }`: the dictionary size, the language's regen bar letters, whether hyphen and apostrophe prompts exist, and the word categories.
 
-Arguments out of range throw `INVALID` before anything is sent, and `exclude` lists keep their last entries. At most 2 calls run at once: the package queues the rest. The server answers `RATE_LIMITED` past 20 calls in 2 seconds, 10,000 picks a day or 10,000 counts a day (UTC days), and `WORDS_DOWN` when it can't look words up.
+Arguments out of range throw `INVALID` before anything is sent, and `exclude` lists keep their last entries. The package paces calls under the server's rate, 20 calls per 2 seconds with 2 at a time, and queues the rest, so a burst waits instead of failing. A call the server still refuses as busy is tried again 3 times over a few seconds before it throws `RATE_LIMITED`. Each application also has a daily quota (UTC days): 5,000 `syllables`, 5,000 `anchors`, 10,000 `pick` and 10,000 `count` calls. Past it those throw `RATE_LIMITED` until the next day; the server doesn't say how much is left, so count your own calls if you get close. `WORDS_DOWN` means the server can't look words up right now.
 
-### Kit `dungeon`
+### Your client
 
-The Dungeon (mode 7) as a kit. The client draws exactly what the room version draws, from your state.
+Players run your game's own client: the folder you pass as `client`, with `index.html` at its root. It's plain web code (HTML, CSS, JS, ES modules, canvas, WebGL, WebAudio, wasm), so it can look and play like anything a browser can draw. Word Bomb draws nothing for your mode.
 
-- `state` is `{ dg, time, maxTime }`. `dg` is the Dungeon run state, objects keyed by session id or language where the room version has maps: `ph lv ac hp mhp gd foes seats vt dp lk pg pn ch pz pk rt sd dr wv wn rl sh sp sv wd pb zt zm zd zp`, with foes as `{ k, hp, mhp, r, it, f, id, g }` and `r` keyed by session id. `time` and `maxTime` are the door vote and shop fuse in whole seconds, 0 otherwise. `examples/dungeon` builds it field by field.
-- A player's view is `{ seats: { [sid]: { w } } }`: the live typed words of the players that viewer watches. Spectators pick who they watch with `dg-watch`.
-- Inputs: `submit { w }`, `dg-type { w }` (the live word), `dg-watch { s }`, `dg-skip` and `dg-sum` (the run end screen).
-- Events: `dg-hit { s, f, d, k, b?, c? }`, `dg-act { f, i, d?, o? }`, `dg-roar`, `dg-mimic`, `dg-loot`, `dg-buy { o, p, k, g, s }`, `dg-spare`, `dg-det`, `dg-end { lv, v, t, k, m, b, w, d, s, by, br, g, p? }`, `correct { id, word }` and `wrong { id, word, result }`, with payloads as `examples/dungeon` sends them. There is no gift, coin or leaderboard event.
+The package uploads the folder when the mode starts and players' browsers download it. `watch: true` uploads again after every save (once the folder has been quiet for a second) and open rooms reload it, so you can edit live in a real room. The watcher keeps going when the folder is deleted and made again, as build tools do. Before every announce, the package asks the server whether it still has that exact bundle (it keeps an application's newest 20) and uploads only when it doesn't, so saving without changes, or going back to a recent version, costs no upload. The server takes 60 uploads an hour: the package counts its own and waits for the hour to allow the next one, and when the server refuses one anyway it waits 5 minutes, then longer. Other failed uploads are tried again, waiting longer each time up to a minute. A folder the server would refuse (a bad file name, too many files or bytes, a file list over 64 KB, no `index.html`) waits for your next save instead.
 
-Kits treat every field as untrusted: they coerce types, clamp numbers, cut strings and lists, drop unknown fields and never render HTML. Anything outside the shape simply doesn't show.
+The server adds the runtime to every HTML page it serves, so `window.wb` is ready before your own scripts run. Keep every URL relative:
+
+```html
+<!doctype html>
+<meta charset="utf-8">
+<p id="clock"></p>
+<p id="bonus"></p>
+<ol id="scores"></ol>
+<input id="box" maxlength="64" autocomplete="off">
+<script type="module" src="main.js"></script>
+```
+
+```js
+const clock = document.getElementById("clock");
+const bonus = document.getElementById("bonus");
+const scores = document.getElementById("scores");
+const box = document.getElementById("box");
+
+function draw(state) {
+  bonus.textContent = state?.bonus ? `Bonus letter: ${state.bonus}` : "";
+  const rows = Object.entries(state?.scores ?? {}).sort((a, b) => b[1] - a[1]);
+  scores.replaceChildren(
+    ...rows.map(([sid, points]) => {
+      const row = document.createElement("li");
+      row.textContent = `${wb.player(sid)?.name ?? "Someone"}: ${points}`;
+      return row;
+    }),
+  );
+}
+
+await wb.ready;
+wb.on("state", draw);
+wb.on("players", () => draw(wb.state));
+wb.event("nope", (data) => {
+  box.placeholder = `${data?.word ?? "That"} isn't a word`;
+});
+box.addEventListener("input", () => wb.send("typing", box.value.slice(0, 64)));
+box.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !box.value.trim()) return;
+  wb.submit(box.value);
+  box.value = "";
+});
+setInterval(() => {
+  const left = (wb.state?.endsAt ?? 0) - wb.now();
+  clock.textContent = left > 0 ? `${Math.ceil(left / 1000)} s left` : "";
+}, 250);
+```
+
+`wb.state` and `wb.view` are `null` until the room has sent them, and a state listener first gets that `null`, so read them with `?.` as above.
+
+- `wb.ready` resolves once the room handed over everything. `wb.me` is you (`{ sid, id, name, language, spectating }`), `wb.players` everyone in the room, `wb.player(sid)` one of them, `wb.state` and `wb.view` the latest public state and your private view, `wb.started` and `wb.online` the match and your process being up, `wb.language` the room's language, `wb.volume` the player's game volume from 0 to 1, `wb.app` `{ id, name }`.
+- `wb.on(name, fn)` for `ready`, `state` and `view` (`(next, previous)`; unchanged parts keep their identity, so `next.board === previous.board` means the board didn't change), `players`, `start`, `stop`, `host` (your process went offline or came back), `volume` and `event` (`(name, data)`). A `state`, `view`, `players` or `volume` listener added after `ready` gets the current value at once. `wb.event(name, fn)` listens for one event. `wb.once` fires once. Each returns a function that stops listening.
+- `wb.submit(word)` sends a word to check: you get it as `submit`, already judged. `wb.send(name, data)` sends any other input as `input` (name as for `emit`, data JSON up to 512 bytes). A player sends each game at most 25 inputs a second, and at most 5 of those are submits; the server drops the rest.
+- `wb.avatar(sid)` resolves to an image URL for that player's avatar, or null.
+- `wb.now()` is the shared clock, the same one your server reads with `game.now()`. Animate and count down from times in state with it.
+
+Types for the runtime ship with the package. Put `/// <reference types="@wordbombio/sdk/wordbomb" />` at the top of a client file, or add `"types": ["@wordbombio/sdk/wordbomb"]` to the client's tsconfig (JavaScript clients get them too with `checkJs`). That declares the global `wb`, with `wb.state` and `wb.view` as `Record<string, unknown>`. To type them, declare your shapes once in any `.d.ts` file of the client:
+
+```ts
+interface WbTypes {
+  state: State;
+  view: View;
+}
+```
+
+In a module file, put the same interface inside `declare global { ... }`. `Wb<State, View>` is the runtime's type if you pass it around.
+
+The client runs sandboxed:
+- It runs on an opaque origin: no cookies, `localStorage` or other storage, and no access to the Word Bomb page around it.
+- It loads and fetches its own files only: no outside servers or CDNs. Within that, the usual web tools work: `eval` and `new Function`, inline `<script>` in your HTML, `blob:` URLs in `fetch` and in scripts, `data:` URLs in `fetch` (not as scripts), your own Trusted Types policies, inline styles, wasm and pointer lock.
+- Images, audio and video from your own files work with canvas, WebGL and Web Audio: you can read pixels and samples back.
+- Workers work, classic and module, from your own files. The runtime starts them as blob workers that load your file, so inside a worker `self.location` is a `blob:` URL, but relative `fetch`, XHR and `importScripts` still resolve against the worker file. `SharedWorker` isn't available.
+- HTML strings (`innerHTML`, `insertAdjacentHTML` and the like) can contain a `<link>` only with `rel` set to `stylesheet`, `preload` or `modulepreload`. A `<link>` with any other `rel`, and any frame element (`iframe`, `frame`, `object`, `embed` and similar), is refused.
+- A `<link>` only works with `rel` set to `stylesheet`, `preload` or `modulepreload`. The server removes any other `<link>` from your HTML, and the runtime refuses to add one.
+- Nested iframes aren't allowed.
+- `document.open`, `document.write` and `document.writeln` are always refused: build your page with DOM methods.
+- Navigating the frame anywhere (a link, a form submit, `location`, `location.reload()`, a meta refresh) stops your mode for that player and reports it, so don't put outside links in your UI. Forms work only through your own `submit` handler: call `preventDefault()` and handle the data yourself. There are no popups.
+- WebRTC is removed.
+- Trying to reach outside servers or to collect players' IP addresses, by any trick, is a ban offense for the application and its owner. A navigation to an outside host shows that host the player's IP even though it's blocked, which is one more reason the attempt is reported.
+
+Up to 300 files and 10 MB, at most 4 MB a file, of any type: models (`glb`, `gltf`, `bin`), video, fonts, data files, a `LICENSE` or source maps all go up, and a type the server doesn't know is served as `application/octet-stream`. Dotfiles and `node_modules` are left out. `wordbomb.js` is the runtime's name: a file called that anywhere in the folder is refused, so rename yours.
+
+Input data players send passes the chat filter before it reaches your game. Your state, views and events reach players as you sent them, so what your game shows is on you. Players can be anyone: treat every input as untrusted.
+
+Complete modes built this way, one repo each: [Meteor Shower](https://github.com/sarpaslan/wordbombio-meteor-shower) (real-time canvas co-op), [Imposter](https://github.com/sarpaslan/wordbombio-imposter) (hidden roles with private views) and [Letter Planet](https://github.com/sarpaslan/wordbombio-letter-planet) (a 3D planet in WebGL).
+
+## Prompts from an app
+
+With **Game mode** on, the application can also feed the prompts of a normal Word Bomb room. The host plays the classic circle game in the Custom scenario, turns on practice, opens the custom prompter and picks your application on its App tab. Word Bomb runs everything else: turns, hearts, the timer, the dictionary, the players' screens. Your code only answers when a room runs low on prompts.
+
+```ts
+import { WordBomb, type FedPrompt } from "@wordbombio/sdk";
+
+const bot = await WordBomb.connect();
+bot.prompts(async ({ count, languages }) => {
+  const language = languages[0] ?? "en-US";
+  const handmade: FedPrompt[] =
+    language === "en-US"
+      ? [
+          { syllable: "UN", match: "starts", language },
+          { question: "Capital of Peru?", answers: ["LIMA"], language },
+        ]
+      : [];
+  const mine = handmade.slice(0, count);
+  const n = count - mine.length;
+  const rolls = n > 0 ? await bot.words.syllables({ language, kind: "contains", count: [300, 3000], n }) : [];
+  return [...mine, ...rolls.map((roll) => ({ syllable: roll.syllable, language }))];
+});
+```
+
+- `bot.prompts(feeder)` sets the feed. `feeder(ask)` runs every time a room asks for more, with `ask = { room, count, languages }`: the room's key, how many prompts it wants (1-32) and the languages its players play in. Return at most `count` prompts (sync or async, `null` for none). Only the first `count` go out, and `error` fires once when a feeder returns more, so put the ones you care about first and roll only what's left, as above. A second call throws `INVALID`, it needs the live connection (`REALTIME_DOWN`), and without Game mode it reports `MODE_OFF` through `error` and starts feeding when the owner turns it on.
+- A prompt is a syllable `{ syllable, match?, language? }` (`match` is `"contains"` (default), `"starts"` or `"ends"`) or a question `{ question, answers, language? }`, where a player answers with one of `answers`. Without `language` a prompt fits every language of the room that can play it; with one it only goes to players of that language, and it has to be one of `ask.languages`.
+- Rules: a syllable is 1 to 6 letters of that language, with no spaces, and at least one word in the dictionary for its `match`. A question is up to 120 characters, can't start with `#` or hold a link (`://`) or control characters. It has 1 to 16 answers of up to 32 characters each; an answer shorter than 2 characters after trimming is left out, and a question needs at least one left. Answers are compared like typed words (uppercase, normalized for the language). The server runs questions and answers through the chat filter and refuses one it would change, which costs a strike, so keep them plain. Prompts that break a rule are skipped before sending and `error` fires once per rule, so none of them cost a strike.
+- One answer is one frame of at most 32 KB: prompts that would push it past that are left out, and `error` fires once.
+- How rooms ask: a room keeps a queue of up to 48 prompts and asks for about 24 when it drops below 8, once at a time, again after a few seconds without an answer. Each ask takes one answer: answer once and quickly. The package calls `feeder` once at a time per room and skips asks for a room whose last call hasn't finished.
+- Turns never wait for you. A player gets the next queued prompt in their language at once, or a normal Word Bomb syllable when none fits, and the room asks for more. An app that's offline or slow just means normal syllables.
+- No rewards: rooms with app prompts give no coins, XP, items, stats or leaderboard credit, and save no match history.
+- Each answer counts against the application's frame and byte budget that hosted games share (see Limits and pacing). An answer that doesn't fit waits up to 2 seconds for room, then is dropped with `RATE_LIMITED`. Drops come back as `error`: `RATE_LIMITED` past the budget or while Word Bomb is busy (the room asks again), `INVALID` for refused prompts, prompts past the asked count or an answer the room wasn't waiting for (both count as strikes, like game frames), or a room that no longer takes your prompts.
+
+An application can run `bot.mode` and `bot.prompts` at once. [Prompt Ladder](https://github.com/sarpaslan/wordbombio-prompt-ladder) is a complete feed with syllables that get harder as a room plays and question rounds in between.
 
 ## People and profile
 
@@ -492,7 +678,7 @@ User arguments take a user id (17 to 20 digits, or 28 letters and digits for old
 - **Your profile:** `bot.profile.get()`, and `bot.profile.update({ displayName, about, tags, page })`:
   - `displayName` has a cooldown, which throws `RATE_LIMITED`.
   - `tags`: up to 5 unique tags of 1 to 20 `a-z 0-9 -`, shown in Discover.
-  - `page`: `{ sections: [{ title (1-40), text (1-600) }] (up to 4), source }` for your profile page, `source` being empty or a GitHub link like `https://github.com/you/repo`. No links in sections. `page: null` clears it.
+  - `page`: `{ sections: [{ title (1-40), text (1-600) }] (up to 4) }` for your profile page. No links in sections. `page: null` clears it. The page's Source code link is the application's repository, which the owner sets on the General Information page of the Word Bomb portal; the package can't change it.
 - **Images:** `bot.avatar.upload(pathOrBytes)`, `bot.banner.upload(...)`, `bot.background.upload(...)`: png, jpeg or webp under 2 MB. Each resolves the public URL. `avatarUrl(userId, avatar)` builds an image URL from a raw avatar field.
 - **Cosmetics:** `bot.cosmetics.owned(kind)`, `equipped(kind)`, `equip(kind, id)`. Kinds are `bomb`, `heart`, `ghost` (-1 takes it off), `streak`, `letter`, `explosion` and `combo` (`COSMETIC_KINDS`). Id 0 is the default.
 
@@ -528,7 +714,7 @@ The server enforces these:
 - A game your application runs gives players nothing: no coins, items, keys, cards, XP, achievements, leaderboard places or match history. Hosts can't pick App mode in ranked, placement, tournament or event rooms. Never promise players rewards.
 - Game state is public: every player and spectator in the room gets all of it. Put what only one player may see (their typed word, a hidden answer) in their view.
 - Games get their words from `bot.words` and the submit checks. There is no dictionary search.
-- Every string in game state, views and events goes through the chat filter, and kits show only the fields of their shape. Guests can sit in App mode rooms but see a sign-in notice instead of your game, and bot accounts can't join them.
+- Game clients run sandboxed and may only load their own files (see Your client). Guests can sit in App mode rooms but see a sign-in notice instead of your game, and bot accounts can't join them.
 - The server hands an application a word only on its own turn, for its own seat, once per turn. `/i` and `/syl` never work for applications.
 - A private message never reaches a player during that player's live turn (see Commands).
 - Applications show a bot badge to everyone. A banned owner takes every application with them.
@@ -549,15 +735,18 @@ Limits per application:
 | Unprompted posts | 6 a minute per room (checked before sending) |
 | Answers | one reply or update per room interaction, within 14 seconds |
 | Turn answers | 20 per 10 seconds |
-| Word counts | 30 per 10 seconds (with Game mode they count as Words API calls) |
+| Word counts | 30 per 10 seconds without Game mode; with it they're Words API calls (the package paces both) |
 | Notifications | 1 per player a minute, 600 a day |
 | Chat games | 5 joins per 5 seconds, 40 moves a second |
-| Hosted games | 64 rooms at once |
-| Game updates | 30 state and view updates a second per game, 400 a second across games (the package holds back the rest for the next tick) |
-| Game events | 40 a second per game (`emit` returns false past it) |
-| Game bytes | 96 KB a second per game for state, views and events together |
+| Hosted games | 16 rooms at once |
+| Game frames | 30 state and view frames a second per game, 400 frames a second across games, events included (the package paces to about 80% and merges the rest into later ticks) |
+| Game events | 40 a second per game (queued, see Game modes) |
+| Game bytes | 96 KB a second per game and 192 KB a second across games, for state, views and events together; an event to a list counts once per player in it |
+| Game sizes | state 65,000 bytes, each view and each event's data 8,192 bytes, 512 changed values in one update |
+| Dropped game frames | 200 strikes (frames dropped as invalid, over a limit or over quota, and unasked prompts) in 10 seconds close the live connection for a minute |
 | Ending a match | 2 per 5 seconds per game |
-| Words API | 20 calls per 2 seconds, 2 at a time (the package queues the rest), 10,000 picks and 10,000 counts a day (UTC) |
+| Client uploads | 60 an hour |
+| Words API | 20 calls per 2 seconds, 2 at a time (the package paces and queues them), and each UTC day 5,000 syllables, 5,000 anchors, 10,000 picks and 10,000 counts |
 
 Players can run your commands and press your buttons 8 times per 10 seconds each, and send each of your games 25 inputs a second, 5 of them submits. Going over a limit throws `RATE_LIMITED` (or `JOIN_TOO_FAST` for joins) with `retryAfterMs` when the server says how long. Back off; don't retry in a loop.
 
@@ -573,6 +762,7 @@ Not allowed:
 - Collecting player data beyond what the application needs, or selling or publishing it.
 - Pretending to be staff, another player or another application.
 - Getting around bans, rate limits, consent rules or the bot kill switch.
+- Making a game client reach outside servers, or collecting players' IP addresses in any way.
 
 Good uses: bots that play fair in rooms that allow them, hosts, chat bots, quizzes, game trackers and stat cards for players who add or install them, chat game partners and fun commands.
 
@@ -587,17 +777,18 @@ Everything throws `WordBombError` with a `code` (and `status` and `retryAfterMs`
 | `BANNED` | Banned from the site or from the room. |
 | `BOT_OFF` | Bot is off, so no rooms, invites or chat games, and the close code of rooms it's taken out of. The owner turns it on with the Bot toggle on the Settings page in the Applications tab. |
 | `EVENTS_OFF` | `bot.notify` without Events. |
-| `MODE_OFF` | Game mode is off, so no hosted games or game Words API. The owner turns it on with the Game mode toggle on the Settings page in the Applications tab. |
+| `MODE_OFF` | Game mode is off, so no hosted games, prompt feed or game Words API. The owner turns it on with the Game mode toggle on the Settings page in the Applications tab. |
 | `FORBIDDEN` | Not allowed for applications or for this one, or a privacy setting blocks it. |
 | `NOT_FOUND` | No such user, room, player, match, clan or chat game, no word fits the prompt (`turn.answer`), or no such player in a hosted game (`view`). |
 | `NOT_YOUR_TURN` | `turn.answer` tried for 2.5 seconds and the server still hadn't seen your turn. |
 | `TURN_LIVE` | A private message couldn't be delivered because its player held the live turn until the window closed. |
 | `WORDS_DOWN` | The server couldn't look words up (answers, counts, the Words API). Try again shortly. |
+| `GAME_SERVER_DOWN` | `game.end` couldn't reach the game server because Word Bomb's link to it is down for a moment. Try again shortly. |
 | `RATE_LIMITED` | Too many calls. |
 | `JOIN_TOO_FAST` | Too many room joins. |
 | `BOTS_NOT_ALLOWED` | The room doesn't allow bots, or bots are switched off. |
 | `BOT_ROOM_LIMIT` | You're in 10 rooms already, or already waiting in a room with no humans. |
-| `BOTS_DISABLED` | An admin switched bots off for the whole site (login answered 503). Token refreshes keep retrying every 30 seconds by themselves. |
+| `BOTS_DISABLED` | An admin switched bots off for the whole site (login answered 503, or the live connection closed with 4503). Token refreshes keep retrying every 30 seconds and the live connection every minute by themselves. |
 | `ALREADY_IN_ROOM` | The server still holds your seat in that room. |
 | `ROOM_NOT_FOUND` / `JOIN_FAILED` / `KICKED` / `NOT_IN_ROOM` | Room problems. `NOT_IN_ROOM` also means a closed room, chat game or hosted game, or a room whose key hasn't arrived yet. |
 | `REPLACED` | Another process connected with the same key, so this one stopped getting DMs, invites, commands, chat games, watched rooms and hosted games. Run one process per key. |
@@ -637,10 +828,10 @@ An agent loop that works: call `status`, then `events` with `wait_seconds: 30`, 
 - Friends online at start: `await bot.friends.ready()` for the current connection's list and `friends.ready` for the ones after reconnects, never a timer.
 - Human-looking play: set `typing` once on `connect` (a little `jitter` and rare `typos`), not a speed on every call.
 - Never spam: one message per trigger, and respect the limits.
-- Game modes: keep the game in your own objects and write `game.state` from them each step, put per-player secrets in `game.view(sid)`, stop your timers on `close`, and rebuild from `game.state` when `game.resumed` is true.
+- Game modes: keep the game in your own objects and write `game.state` from them each step, put per-player secrets in `game.view(sid)`, start match loops with `game.every` on `start` (they stop with the match), and rebuild from `game.state` when `game.resumed` is true.
 
 ## Exports
 
 Values: `WordBomb`, `WordBombError`, `WordList`, `MODES`, `modeName`, `COSMETIC_KINDS`, `CHAT_GAME_KINDS`, `avatarUrl`, `VERSION`.
 
-Everything else is a type. The objects you reach through `bot` (`GameRoom`, `WatchedRoom`, `HostedGame`, `Rooms`, `Commands`, `Users`, `Dms`, `Friends`, `Comments`, `OwnProfile`, `Notifications`, `Matches`, `Leaderboards`, `Clans`, `Cosmetics`, `Words`, `ChatGames`, `ChatGame`, `Autoplayer`, `ImageSlot`) are exported as types only and have no public constructors. Payload and option types include `Room`, `Player`, `Turn`, `SubmitOutcome`, `PlayOptions`, `Typing`, `AutoplayOptions`, `Friend`, `BotEvents`, `ConnectOptions`, `CommandDef`, `CommandInteraction`, `ButtonInteraction`, `BotEmbed`, `BotSelect`, `MessageInput`, `BotReply`, `DirectMessage`, `Profile`, `ProfilePage`, `Match`, `MatchSummary`, `LeaderboardRow`, `Clan`, `ChatGameState`, `ChatGameAction`, `ModeDef`, `HostedPlayer`, `HostedGameEvents`, `HostedSubmit`, `EmitOptions`, `SyllableQuery`, `SyllableRoll`, `AnchorQuery`, `AnchorRoll`, `PickQuery`, `CountQuery`, `WordsInfo` and `ErrorCode`.
+Everything else is a type. The objects you reach through `bot` (`GameRoom`, `WatchedRoom`, `HostedGame`, `Rooms`, `Commands`, `Users`, `Dms`, `Friends`, `Comments`, `OwnProfile`, `Notifications`, `Matches`, `Leaderboards`, `Clans`, `Cosmetics`, `Words`, `ChatGames`, `ChatGame`, `Autoplayer`, `ImageSlot`) are exported as types only and have no public constructors. Payload and option types include `Room`, `Player`, `Turn`, `SubmitOutcome`, `PlayOptions`, `Typing`, `AutoplayOptions`, `Friend`, `BotEvents`, `ConnectOptions`, `CommandDef`, `CommandInteraction`, `ButtonInteraction`, `BotEmbed`, `BotSelect`, `MessageInput`, `BotReply`, `DirectMessage`, `Profile`, `ProfilePage`, `Match`, `MatchSummary`, `LeaderboardRow`, `Clan`, `ChatGameState`, `ChatGameAction`, `ModeDef`, `ModeHandler`, `HostedPlayer`, `HostedGameEvents`, `HostedSubmit`, `EmitOptions`, `PromptFeeder`, `PromptAsk`, `FedPrompt`, `FedSyllable`, `FedQuestion`, `FeedMatch`, `SyllableQuery`, `SyllableRoll`, `AnchorQuery`, `AnchorRoll`, `PickQuery`, `CountQuery`, `WordsInfo` and `ErrorCode`. The game client's runtime types are a separate entry, `@wordbombio/sdk/wordbomb` (see Your client).

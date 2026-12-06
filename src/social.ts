@@ -23,7 +23,6 @@ const TAG = /^[a-z0-9-]{1,20}$/;
 const SECTIONS_MAX = 4;
 const SECTION_TITLE_MAX = 40;
 const SECTION_TEXT_MAX = 600;
-const GITHUB_SOURCE = /^https:\/\/github\.com\/[A-Za-z0-9-]+(\/[A-Za-z0-9._-]+)?\/?$/;
 
 export class Names {
   private readonly names = new Map<string, string>();
@@ -59,7 +58,7 @@ function pageOf(value: unknown): ProfilePage | null {
     const s = record(entry);
     return { title: str(s.t), text: str(s.b) };
   });
-  return sections.length || str(p.src) ? { sections, source: str(p.src) } : null;
+  return sections.length ? { sections } : null;
 }
 
 export class Users {
@@ -483,22 +482,20 @@ function tagsOf(value: unknown): string[] {
 
 function sectionText(value: unknown, path: string, max: number): string {
   const text = plain(value, path, max);
-  if (LINK.test(text)) throw invalid(path, "can't contain links (put your repository in source)");
+  if (LINK.test(text)) throw invalid(path, "can't contain links (set your repository as Source code on the portal's General Information page)");
   return text;
 }
 
-function pageBody(page: ProfilePage | null): { sections: Array<{ title: string; text: string }>; source: string } {
-  if (page === null) return { sections: [], source: "" };
+function pageBody(page: ProfilePage | null): { sections: Array<{ title: string; text: string }> } {
+  if (page === null) return { sections: [] };
   const p = record(page);
   if (!Array.isArray(p.sections)) throw invalid("page.sections", "must be an array");
   if (p.sections.length > SECTIONS_MAX) throw invalid("page.sections", `has ${p.sections.length} sections, the limit is ${SECTIONS_MAX}`);
-  const source = p.source === undefined ? "" : p.source;
-  if (typeof source !== "string" || (source && !GITHUB_SOURCE.test(source))) throw invalid("page.source", "must be empty or a GitHub link like https://github.com/you/repo");
   const sections = p.sections.map((entry, index) => {
     const s = record(entry);
     return { title: sectionText(s.title, `page.sections[${index}].title`, SECTION_TITLE_MAX), text: sectionText(s.text, `page.sections[${index}].text`, SECTION_TEXT_MAX) };
   });
-  return { sections, source };
+  return { sections };
 }
 
 export class OwnProfile {

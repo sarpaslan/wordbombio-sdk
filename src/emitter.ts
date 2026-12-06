@@ -35,15 +35,19 @@ export class Emitter<Events extends object> {
 
   protected relay(_event: keyof Events, _payload: unknown): void {}
 
+  protected fault(event: keyof Events, e: unknown): void {
+    report(event, e);
+  }
+
   protected emit<K extends keyof Events>(event: K, payload: Events[K]): void {
     const set = this.listeners.get(event);
     if (set) {
       for (const fn of [...set] as Listener<Events[K]>[]) {
         try {
           const result = fn(payload);
-          if (result instanceof Promise) result.catch((e: unknown) => report(event, e));
+          if (result instanceof Promise) result.catch((e: unknown) => this.fault(event, e));
         } catch (e) {
-          report(event, e);
+          this.fault(event, e);
         }
       }
     }

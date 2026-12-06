@@ -4,15 +4,17 @@ export interface Target {
   social: string;
   player: string;
   ws2: string;
+  modes: string;
 }
 
 export const TARGETS = {
   local: {
     game: "http://localhost:2567",
     gameWs: "ws://localhost:2567",
-    social: "http://localhost:3006",
-    player: "http://localhost:3007",
-    ws2: "ws://localhost:3011",
+    social: "https://social.wordbomb.io",
+    player: "https://player.wordbomb.io",
+    ws2: "wss://ws2.wordbomb.io",
+    modes: "https://modes.wordbomb.io",
   },
   prod: {
     game: "https://io.wordbomb.io",
@@ -20,6 +22,7 @@ export const TARGETS = {
     social: "https://social.wordbomb.io",
     player: "https://player.wordbomb.io",
     ws2: "wss://ws2.wordbomb.io",
+    modes: "https://modes.wordbomb.io",
   },
 } satisfies Record<string, Target>;
 

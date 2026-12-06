@@ -3,7 +3,7 @@ import { invalid, MODE_OFF_TEXT, refusal, WordBombError } from "./errors.js";
 import { upperFor } from "./feed.js";
 import { reasonOf, requireRealtime, type Realtime } from "./realtime.js";
 import type { Session } from "./session.js";
-import { list, num, plain, record, str, wholeNumber } from "./util.js";
+import { list, num, plain, record, sleep, str, wholeNumber } from "./util.js";
 
 export type PromptMatch = "contains" | "startsWith" | "endsWith";
 
@@ -248,7 +248,8 @@ const PATTERN_MAX = 30;
 const FRAGMENT_MAX = 4;
 const EXACT_GAP = 2;
 const BAN_MAX = 3;
-const PATTERN_RULE = `is one part of 1 to ${FRAGMENT_MAX} letters, then optionally ! and 1 to ${BAN_MAX} banned letters, then optionally =N`;
+const PATTERN_RULE = `is one part of 1 to ${FRAGMENT_MAX} letters, then optionally ! and 1 to ${BAN_MAX} banned letters, then optionally =N with N from 1 to 99`;
+const COUNT_PATTERN = new RegExp(`^([\\p{L}\\p{M}]{1,${FRAGMENT_MAX}})(?:![\\p{L}\\p{M}]{1,${BAN_MAX}})?(?:=([1-9]\\d?))?$`, "u");
 const SYLLABLES_EXCLUDE = 200;
 const SYLLABLE_TEXT = 16;
 const SYLLABLE_LENGTH = 8;
@@ -260,6 +261,9 @@ const REAL_MAX = 1000;
 const NEED_MAX = 100_000;
 const CATEGORY_MAX = 40;
 const INFLIGHT_MAX = 2;
+const CALLS_SLACK_MS = 100;
+const RETRIES = 3;
+const RETRY_MS = 500;
 
 function isWhole(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
@@ -286,18 +290,10 @@ function lengths(value: WordRange | undefined, what: string, top: number): WordR
 }
 
 function checkPattern(p: string): void {
-  const eq = p.indexOf("=");
-  const head = eq >= 0 ? p.slice(0, eq) : p;
-  const bang = head.indexOf("!");
-  const part = bang >= 0 ? head.slice(0, bang) : head;
-  const banned = bang >= 0 ? head.slice(bang + 1) : "";
-  const size = [...part].length;
-  if (!size || size > FRAGMENT_MAX || part.includes("+")) throw invalid("pattern", PATTERN_RULE);
-  if (bang >= 0 && (!banned || [...banned].length > BAN_MAX || /[+!]/.test(banned))) throw invalid("pattern", PATTERN_RULE);
-  if (eq < 0) return;
-  const digits = p.slice(eq + 1);
-  if (!/^\d+$/.test(digits)) throw invalid("pattern", PATTERN_RULE);
-  if (Number(digits) < size + EXACT_GAP) throw invalid("pattern", `=${digits} is too short: N is at least the part's length plus ${EXACT_GAP} (${size + EXACT_GAP})`);
+  const m = COUNT_PATTERN.exec(p);
+  if (!m) throw invalid("pattern", PATTERN_RULE);
+  const size = [...(m[1] ?? "")].length;
+  if (m[2] !== undefined && Number(m[2]) < size + EXACT_GAP) throw invalid("pattern", `=${m[2]} is too short: N is at least the part's length plus ${EXACT_GAP} (${size + EXACT_GAP})`);
 }
 
 function needed<T>(value: T | undefined, what: string): T {
@@ -340,9 +336,18 @@ function anchorOf(kind: AnchorKind, value: unknown): AnchorRoll | null {
   }
 }
 
+interface Lane {
+  max: number;
+  windowMs: number;
+  started: number[];
+}
+
 export class Words {
   private inflight = 0;
-  private readonly waiting: Array<() => void> = [];
+  private readonly waiting: Array<{ lane: Lane; go: () => void }> = [];
+  private readonly api: Lane = { max: 20, windowMs: 2000, started: [] };
+  private readonly counts: Lane = { max: 30, windowMs: 10_000, started: [] };
+  private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly realtime: Realtime | null,
@@ -413,8 +418,11 @@ export class Words {
     const l = this.pickLanguage(query.language);
     const p = text(pattern ?? "", "pattern", l) ?? "";
     if (query.edge !== undefined && !EDGES.includes(query.edge)) throw invalid("edge", `is one of ${EDGES.join(", ")}`);
-    if (!this.session.capabilities.mode) return requireRealtime(this.realtime).count({ p, l, e: query.edge });
     checkPattern(p);
+    if (!this.session.capabilities.mode) {
+      const realtime = requireRealtime(this.realtime);
+      return this.paced(this.counts, "count", "it's busy", () => realtime.count({ p, l, e: query.edge }), () => false);
+    }
     const r = await this.ask("count", { l, p, edge: query.edge });
     if (typeof r.c === "number" && Number.isFinite(r.c)) return r.c;
     throw refusal("am:words", reasonOf(r));
@@ -444,29 +452,70 @@ export class Words {
     if (!(await this.session.allows("mode"))) throw new WordBombError("MODE_OFF", `bot.words.${op} needs Game mode. ${MODE_OFF_TEXT}`);
     const body: Record<string, unknown> = { op };
     for (const [key, value] of Object.entries(args)) if (value !== undefined) body[key] = value;
-    await this.slot();
-    let r: Record<string, unknown>;
-    try {
-      r = record(await realtime.request("am:words", body));
-    } finally {
-      this.release();
-    }
+    const r = await this.paced(
+      this.api,
+      op,
+      `it's busy, or the application used today's quota for ${op} (UTC)`,
+      async () => record(await realtime.request("am:words", body)),
+      (reply) => reply.ok === false && reasonOf(reply) === "limited",
+    );
     if (r.ok === false) throw refusal("am:words", reasonOf(r));
     return r;
   }
 
-  private slot(): Promise<void> {
-    if (this.inflight < INFLIGHT_MAX) {
-      this.inflight++;
-      return Promise.resolve();
+  private async paced<T>(lane: Lane, op: string, why: string, call: () => Promise<T>, refused: (reply: T) => boolean): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      await this.slot(lane);
+      let reply: { value: T } | null = null;
+      try {
+        const value = await call();
+        if (!refused(value)) reply = { value };
+      } catch (e) {
+        if (!(e instanceof WordBombError && e.code === "RATE_LIMITED")) throw e;
+      } finally {
+        this.release();
+      }
+      if (reply) return reply.value;
+      if (attempt >= RETRIES) throw new WordBombError("RATE_LIMITED", `bot.words.${op}: the server kept refusing it: ${why}`);
+      await sleep(RETRY_MS * 2 ** attempt);
     }
-    return new Promise((resolve) => this.waiting.push(resolve));
+  }
+
+  private slot(lane: Lane): Promise<void> {
+    return new Promise((go) => {
+      this.waiting.push({ lane, go });
+      this.pump();
+    });
   }
 
   private release(): void {
-    const next = this.waiting.shift();
-    if (next) next();
-    else this.inflight--;
+    this.inflight--;
+    this.pump();
+  }
+
+  private pump(): void {
+    while (this.waiting.length && this.inflight < INFLIGHT_MAX && !this.timer) {
+      const next = this.waiting[0];
+      if (!next) return;
+      const { lane } = next;
+      const now = Date.now();
+      const span = lane.windowMs + CALLS_SLACK_MS;
+      while (lane.started.length && now - (lane.started[0] ?? now) >= span) lane.started.shift();
+      if (lane.started.length >= lane.max) {
+        this.timer = setTimeout(
+          () => {
+            this.timer = null;
+            this.pump();
+          },
+          span - (now - (lane.started[0] ?? now)),
+        );
+        return;
+      }
+      lane.started.push(now);
+      this.inflight++;
+      this.waiting.shift();
+      next.go();
+    }
   }
 }
 

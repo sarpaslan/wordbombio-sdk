@@ -5,13 +5,16 @@ import { CommandRegistry, type CommandDef, type CommandHandler, type Commands } 
 import { Cosmetics } from "./cosmetics.js";
 import { Emitter } from "./emitter.js";
 import { readEnv, requireKey, targetName } from "./env.js";
-import { EVENTS_OFF_TEXT, WordBombError } from "./errors.js";
+import { EVENTS_OFF_TEXT, REALTIME_CLOSE, WordBombError } from "./errors.js";
 import type { SharedRoomEvents } from "./feed.js";
 import { Http } from "./http.js";
 import { Interactions, type ButtonInteraction, type CommandInteraction } from "./interactions.js";
 import { ImageSlot } from "./media.js";
+import { bundlePublisher, watchBundle } from "./bundle.js";
 import { HostedGames, type ModeDef, type ModeHandler } from "./modes.js";
 import { NotificationFeed, Notifications } from "./notifications.js";
+import { AppBudget } from "./pace.js";
+import { PromptFeed, type PromptFeeder } from "./prompts.js";
 import { Clans, Leaderboards, Matches } from "./reads.js";
 import { Realtime } from "./realtime.js";
 import type { GameRoom, SeatedEvents } from "./room.js";
@@ -107,6 +110,7 @@ export class WordBomb extends Emitter<BotEvents> {
   private readonly interactions: Interactions;
   private readonly watched: WatchedRooms;
   private readonly modes: HostedGames;
+  private readonly promptFeed: PromptFeed;
   private readonly feed: NotificationFeed;
   private readonly names = new Names();
   private readonly requests = new Map<string, FriendRequest>();
@@ -116,6 +120,7 @@ export class WordBomb extends Emitter<BotEvents> {
   private readonly followInvites: boolean;
   private listedAt = 0;
   private closed = false;
+  private botsOffTold = false;
   private readonly hub = (event: PropertyKey, payload: unknown): void => this.emit(event as keyof BotEvents, payload as never);
 
   static async connect(opts: ConnectOptions = {}): Promise<WordBomb> {
@@ -187,7 +192,16 @@ export class WordBomb extends Emitter<BotEvents> {
     this.rooms = this.registry;
     this.cosmetics = new Cosmetics(this.session, (type, payload) => this.registry.broadcast(type, payload), lobby);
     this.words = new Words(this.realtime, this.session, this.language);
-    this.modes = new HostedGames({ realtime: this.realtime, session: this.session, failed: (e) => this.fail(e) });
+    const budget = new AppBudget();
+    this.modes = new HostedGames({
+      realtime: this.realtime,
+      session: this.session,
+      failed: (e) => this.fail(e),
+      budget,
+      publish: bundlePublisher(this.session),
+      watch: watchBundle,
+    });
+    this.promptFeed = new PromptFeed({ realtime: this.realtime, session: this.session, budget, failed: (e) => this.fail(e) });
     this.chatGames = new ChatGames({ http: this.http, users: this.users, session: this.session, realtime: this.realtime, language: () => this.language, hub: this.hub });
     this.avatar = new ImageSlot(this.http, "avatar");
     this.banner = new ImageSlot(this.http, "banner");
@@ -207,8 +221,12 @@ export class WordBomb extends Emitter<BotEvents> {
     this.commandRegistry.define(def, handler);
   }
 
-  mode(def: ModeDef, handler: ModeHandler): void {
+  mode<S extends object = Record<string, unknown>, V extends object = Record<string, unknown>>(def: ModeDef, handler: ModeHandler<S, V>): void {
     this.modes.define(def, handler);
+  }
+
+  prompts(feeder: PromptFeeder): void {
+    this.promptFeed.define(feeder);
   }
 
   async notify(user: UserLike, text: string): Promise<void> {
@@ -224,7 +242,8 @@ export class WordBomb extends Emitter<BotEvents> {
     await this.registry.leaveAll().catch(() => {});
     this.realtime?.close();
     this.watched.closeAll();
-    this.modes.closeAll();
+    this.modes.stop();
+    this.promptFeed.stop();
     this.session.close();
   }
 
@@ -239,6 +258,7 @@ export class WordBomb extends Emitter<BotEvents> {
     if (!rt) return;
     rt.on("event", ({ e, d }) => this.onRealtime(e, d));
     rt.on("up", () => {
+      this.botsOffTold = false;
       this.interactions.resubscribe();
       this.watched.recheck();
       this.chatGames.rejoin();
@@ -247,6 +267,12 @@ export class WordBomb extends Emitter<BotEvents> {
     });
     rt.on("down", (info) => {
       this.modes.down();
+      if (info.code === REALTIME_CLOSE.BENCHED) {
+        this.fail(new WordBombError("RATE_LIMITED", "the server closed the live connection for a minute because this application sent too much: too many of its game frames were dropped. Hosted games pace themselves, so look for flush() or emit() in a tight loop", undefined, info.retryInMs));
+      } else if (info.code === REALTIME_CLOSE.BOTS_OFF && !this.botsOffTold) {
+        this.botsOffTold = true;
+        this.fail(new WordBombError("BOTS_DISABLED", "bots and applications are switched off on Word Bomb right now; the live connection tries again every minute"));
+      }
       this.emit("realtime.down", info);
     });
     rt.on("banned", () => this.cutOff("banned"));
@@ -274,7 +300,8 @@ export class WordBomb extends Emitter<BotEvents> {
   private cutOff(why: "banned" | "replaced"): void {
     this.chatGames.closeAll();
     this.watched.closeAll();
-    this.modes.closeAll();
+    this.modes.stop();
+    this.promptFeed.stop();
     if (why === "banned") this.emit("banned", undefined);
     else this.fail(new WordBombError("REPLACED", "another process connected with this key, so this one stopped getting DMs, invites, commands, chat games, watched rooms and hosted games"));
   }
@@ -355,8 +382,14 @@ export class WordBomb extends Emitter<BotEvents> {
       case "am:stop":
       case "am:close":
       case "am:in":
-      case "am:drop":
         this.modes.receive(e, d);
+        return;
+      case "am:need":
+        this.promptFeed.receive(e, d);
+        return;
+      case "am:drop":
+        if (str(data.kind) === "prompts") this.promptFeed.receive(e, d);
+        else this.modes.receive(e, d);
         return;
       case "notif":
         this.feed

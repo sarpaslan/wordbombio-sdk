@@ -6,6 +6,11 @@ import { num, record, str } from "./util.js";
 const MIN_BACKOFF = 5000;
 const MAX_BACKOFF = 120000;
 const FAST_RETRY = 1000;
+const PAUSED_RETRY = 60000;
+const PING_MS = 15000;
+const PONG_WAIT = 10000;
+const DEAD_CODE = 1006;
+const PING = '{"e":"ping"}';
 const REQUEST_TIMEOUT = 8000;
 const SYLLABLE_MAX = 30;
 
@@ -60,6 +65,8 @@ export class Realtime extends Emitter<RealtimeEvents> {
   private retry: ReturnType<typeof setTimeout> | null = null;
   private ready = false;
   private closed = false;
+  private beat: ReturnType<typeof setInterval> | null = null;
+  private silence: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly session: Session,
@@ -80,39 +87,69 @@ export class Realtime extends Emitter<RealtimeEvents> {
     this.ready = false;
     ws.onmessage = (ev) => this.receive(ev.data);
     ws.onerror = () => {};
-    ws.onclose = (ev) => {
-      if (this.ws !== ws) return;
-      this.ws = null;
-      this.ready = false;
-      this.failAll(new WordBombError("REALTIME_DOWN", "the realtime connection closed before answering"));
-      if (this.closed) return;
-      if (ev.code === REALTIME_CLOSE.BANNED) {
-        this.emit("banned", undefined);
-        return;
-      }
-      if (ev.code === REALTIME_CLOSE.REPLACED || ev.code === REALTIME_CLOSE.REPLACED_ELSEWHERE) {
-        this.emit("replaced", undefined);
-        return;
-      }
-      const expired = ev.code === REALTIME_CLOSE.TOKEN_EXPIRED;
-      let delay = this.backoff;
-      this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF);
-      if (expired && !this.fastRetryUsed) {
-        this.fastRetryUsed = true;
-        delay = FAST_RETRY;
-      }
-      this.emit("down", { code: ev.code, retryInMs: delay });
-      this.retry = setTimeout(async () => {
-        this.retry = null;
-        if (expired) await this.session.refresh().catch(() => {});
-        this.connect();
-      }, delay);
-    };
+    ws.onclose = (ev) => this.lost(ws, ev.code);
+  }
+
+  private lost(ws: WebSocket, code: number): void {
+    if (this.ws !== ws) return;
+    this.stopBeat();
+    this.ws = null;
+    this.ready = false;
+    this.failAll(new WordBombError("REALTIME_DOWN", "the realtime connection closed before answering"));
+    if (this.closed) return;
+    if (code === REALTIME_CLOSE.BANNED) {
+      this.emit("banned", undefined);
+      return;
+    }
+    if (code === REALTIME_CLOSE.REPLACED || code === REALTIME_CLOSE.REPLACED_ELSEWHERE) {
+      this.emit("replaced", undefined);
+      return;
+    }
+    const expired = code === REALTIME_CLOSE.TOKEN_EXPIRED;
+    const paused = code === REALTIME_CLOSE.BENCHED || code === REALTIME_CLOSE.BOTS_OFF;
+    let delay = paused ? PAUSED_RETRY : this.backoff;
+    if (!paused) this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF);
+    if (expired && !this.fastRetryUsed) {
+      this.fastRetryUsed = true;
+      delay = FAST_RETRY;
+    }
+    this.emit("down", { code, retryInMs: delay });
+    this.retry = setTimeout(async () => {
+      this.retry = null;
+      if (expired) await this.session.refresh().catch(() => {});
+      this.connect();
+    }, delay);
+  }
+
+  private startBeat(ws: WebSocket): void {
+    this.stopBeat();
+    this.beat = setInterval(() => {
+      if (this.ws !== ws || this.silence) return;
+      this.sendRaw(PING);
+      this.silence = setTimeout(() => {
+        this.silence = null;
+        try {
+          ws.close();
+        } catch {}
+        this.lost(ws, DEAD_CODE);
+      }, PONG_WAIT);
+    }, PING_MS);
+  }
+
+  private stopBeat(): void {
+    if (this.beat) clearInterval(this.beat);
+    if (this.silence) clearTimeout(this.silence);
+    this.beat = null;
+    this.silence = null;
   }
 
   send(e: string, d: unknown): boolean {
+    return this.sendRaw(JSON.stringify({ e, d }));
+  }
+
+  sendRaw(json: string): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(JSON.stringify({ e, d }));
+    this.ws.send(json);
     return true;
   }
 
@@ -163,6 +200,7 @@ export class Realtime extends Emitter<RealtimeEvents> {
     this.closed = true;
     if (this.retry) clearTimeout(this.retry);
     this.retry = null;
+    this.stopBeat();
     const ws = this.ws;
     this.ws = null;
     this.ready = false;
@@ -192,6 +230,10 @@ export class Realtime extends Emitter<RealtimeEvents> {
   }
 
   private receive(raw: unknown): void {
+    if (this.silence) {
+      clearTimeout(this.silence);
+      this.silence = null;
+    }
     let frame: Record<string, unknown>;
     try {
       frame = record(JSON.parse(String(raw)));
@@ -211,7 +253,9 @@ export class Realtime extends Emitter<RealtimeEvents> {
       this.send("pong", {});
       return;
     }
+    if (e === "pong") return;
     if (e === "ready") {
+      if (this.ws) this.startBeat(this.ws);
       this.ready = true;
       this.backoff = MIN_BACKOFF;
       this.fastRetryUsed = false;

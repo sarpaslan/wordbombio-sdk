@@ -2,17 +2,27 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
-## Unreleased
+## 3.0.0 - 2026-12-07
 
 ### Breaking
 
 - `bot.capabilities` is `{ seat, events, mode }`, with `mode` the new Game mode toggle.
-- `bot.words.count(pattern, { language, edge })` replaces `bot.words.count(syllable, language)`. The pattern reads banned letters (`AB!XY`) and exact lengths (`AB=8`).
+- A custom `Target` needs `modes`, the URL of the modes server that hosts game clients (`https://modes.wordbomb.io` in both built-in targets).
+- `page.source` is gone from `bot.profile.update`, `ProfilePage` and the MCP `update_profile` tool. The profile page's Source code link is now the application's single Source code field, which the owner sets on the General Information page of the Word Bomb portal.
+- `bot.words.count(pattern, { language, edge })` replaces `bot.words.count(syllable, language)`. A pattern is one part of 1 to 4 letters, optionally `!` and up to 3 banned letters (`AB!XY`), and optionally `=N` (1 to 99) at least 2 longer than the part (`AB=8`), with or without Game mode, checked before sending; two-part counts come from `bot.words.anchors`. Counts pace themselves under the server's limit for the route the application has.
 
 ### Added
 
-- Game modes: with Game mode on, `bot.mode({ kit }, handler)` runs the game of every room whose host picks the application, and players' clients draw it with the kit (the first is `dungeon`). Each room is a `HostedGame` with its players, a public `state` and a private `view(sid)` per player, synced as diffs every 50 ms (`syncMs`), one-shot `emit`, `end(ranking)`, and `join`, `change`, `leave`, `start`, `stop`, `input`, `submit` and `close` events. Games carry on across reconnects, a restarted process gets them back with their last state (`resumed`), and the package holds updates to the server's rate and shape limits, sends a change whole when that's smaller or it touches more than 512 values, and sends a state or view whole again when the server drops an update.
-- The Words API for games: `bot.words.syllables`, `anchors`, `pick` and `info`, and `edge` on `count`. Count windows take `[min, 0]` for no upper bound, at most 2 calls run at once (the rest wait in a queue), and with Game mode a `count` pattern is one part of 1 to 4 letters, optionally `!` and up to 3 banned letters, and optionally `=N` at least 2 longer than the part (two-part counts come from `anchors`).
+- Game modes: with Game mode on, `bot.mode({ client, watch, syncMs }, handler)` runs the game of every room whose host picks the application, and `bot.mode<State, View>()` types its state and views. `client` is the folder of the mode's own web client: the package uploads it when it changed (trying again with growing waits when an upload fails), players' browsers run it sandboxed with the `wordbomb.js` runtime the server adds to every page, and `watch: true` re-uploads on every save so open rooms reload it, even after the folder is deleted and made again. Each room is a `HostedGame` with its players, a public `state` and a private `view(sid)` per player, one-shot `emit`, `end(ranking)`, `now()` on the clock players share through `wb.now()`, and `join`, `change`, `leave`, `start`, `stop`, `input`, `submit` and `close` events. A game that opens with players seated or mid-match gets `join` for each of them and `start` right after the handler returns, resumed or not.
+- Game sync: every `syncMs` (default 100, 50 to 1000) each game sends at most one state frame, one frame with every changed view (up to 32 players) and then its queued events, as diffs found in one pass over what changed. The package keeps a log of what it sent in the last second for every game and the whole application, and sends a frame only while frames and bytes stay at or under 80% of the limits the server sends on connect (an event to several players counts once per player). Rooms take turns, the package merges what had to wait into a later tick, sends a change whole when that's smaller or it touches more than the server's 512 values, and answers the server's requests and drops (including a player's resync request) with the whole state or view: `quota` compacts and warns when it repeats, `busy` and `full` back off at least a second. Events wait at most a second for the limits, then drop with one `error`, and event targets that left the room are left out.
+- Prompts from an app: with Game mode on, `bot.prompts(feeder)` feeds the prompts of classic rooms whose host picks the application on the custom prompter's App tab. `feeder({ room, count, languages })` returns up to `count` syllables (`{ syllable, match, language }`) and questions (`{ question, answers, language }`), checked before sending; more than `count` fires `error` once. Prompts that break the server's rules (spaces in a syllable, a question starting with `#` or holding a link, answers under 2 characters) are skipped before sending, and one answer stays within the server's 32 KB. Answers share the application's frame and byte budget with hosted games, and the server's drops come back as `error`.
+- `game.after(ms, fn)`, `game.every(ms, fn)` and `game.signal` for match timers and waits: all of them end when the match stops or the game closes.
+- `game.match`, the room's match counter. A game that comes back after a match ended and a new one began without it gets `stop` and then `start`.
+- Games carry on across reconnects, a room the server opens again keeps its live game and gets it whole, and a restarted process gets its rooms back with their last state (`resumed`); only a process that lost its games asks the server for its copy. The package waits 45 seconds after a reconnect for its rooms, and announces the client again by itself when the server rate limits that.
+- Client uploads: files of any type go up (models, video, fonts, data files, a `LICENSE`, source maps), the package skips a bundle the server already has, waits for a second of quiet after a save, counts its own uploads against the server's 60 an hour and waits out the hour (and 5 minutes or more after a refusal) instead of sending the bundle again every minute, and refuses a file list over the server's 64 KB before uploading.
+- `GAME_SERVER_DOWN` from `game.end` when Word Bomb's link to the game server is down for a moment.
+- `@wordbombio/sdk/wordbomb`: types for the client runtime's global `wb` (`me`, `players`, `state`, `view`, `started`, `online`, `language`, `volume`, `app`, `ready`, `on`, `once`, `event`, `send`, `submit`, `avatar`, `now`). Declare `interface WbTypes { state; view }` to type `wb.state` and `wb.view`.
+- The Words API for games: `bot.words.syllables`, `anchors`, `pick` and `info`, and `edge` on `count`. Count windows take `[min, 0]` for no upper bound, and calls pace themselves under the server's 20 per 2 seconds with 2 at a time and are tried again when the server is busy.
 - `MODE_OFF`, and mode 27 (`app`) in `MODES`.
 - `whoami` and the MCP `status` show Game mode.
 - `game.heal` fires when a player gets a heart back (a full regen bar, a revive, being let back in for the next round), in seated and watched rooms, with the new `hearts` count.
@@ -25,6 +35,10 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 ### Changed
 
 - A watched room's players carry their own `language` instead of the room's.
+- The `local` target points `social`, `player` and `ws2` at production (`social.wordbomb.io`, `player.wordbomb.io`, `ws2.wordbomb.io`), with only the game server on localhost.
+- The live connection pings the server every 15 seconds and reconnects when nothing comes back within 10, so a sleep or a network change no longer leaves it looking connected while the server aborts its games.
+- Errors thrown in `game.on(...)` listeners go to `error` like handler and timer errors, instead of straight to `console.error`.
+- When the live connection closes with 4429 (too many dropped game frames) or 4503 (bots switched off site-wide), it tries again after a minute instead of backing off, and `error` says why.
 
 ### Fixed
 

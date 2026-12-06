@@ -24,7 +24,8 @@ export type ErrorCode =
   | "LINK_DROPPED"
   | "NOT_YOUR_TURN"
   | "TURN_LIVE"
-  | "WORDS_DOWN";
+  | "WORDS_DOWN"
+  | "GAME_SERVER_DOWN";
 
 export class WordBombError extends Error {
   override readonly name = "WordBombError";
@@ -89,6 +90,8 @@ export const REALTIME_CLOSE = {
   REPLACED_ELSEWHERE: 4009,
   BANNED: 4201,
   TOKEN_EXPIRED: 4401,
+  BENCHED: 4429,
+  BOTS_OFF: 4503,
 } as const;
 
 function readError(e: unknown): { code: number; message: string } {

@@ -11,7 +11,6 @@ await bot.profile.update({
       { title: "What I do", text: "I host friendly rooms, ask trivia questions with /quiz and post a summary after every game." },
       { title: "Commands", text: "/quiz asks a question, /stats shows a player's recent games, /help lists everything." },
     ],
-    source: "https://github.com/your-name/your-bot",
   },
 });
 
