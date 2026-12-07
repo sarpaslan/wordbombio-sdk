@@ -11,6 +11,13 @@ interface WbApp {
   readonly name: string;
 }
 
+interface WbVerdict {
+  readonly typed: string;
+  readonly word: string;
+  readonly valid: boolean;
+  readonly categories: readonly string[];
+}
+
 interface WbEvents<State, View> {
   ready: [wb: Wb<State, View>];
   state: [next: State | null, previous: State | null];
@@ -20,7 +27,9 @@ interface WbEvents<State, View> {
   stop: [];
   host: [online: boolean];
   volume: [volume: number];
+  keys: [keys: Readonly<Record<string, string>>];
   event: [name: string, data: unknown];
+  verdict: [verdict: WbVerdict];
 }
 
 interface Wb<State = Record<string, unknown>, View = Record<string, unknown>> {
@@ -34,6 +43,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>> {
   readonly online: boolean;
   readonly language: string;
   readonly volume: number;
+  readonly keys: Readonly<Record<string, string>>;
   readonly app: WbApp | null;
   on<K extends keyof WbEvents<State, View>>(name: K, fn: (...args: WbEvents<State, View>[K]) => void): () => void;
   once<K extends keyof WbEvents<State, View>>(name: K, fn: (...args: WbEvents<State, View>[K]) => void): () => void;
@@ -41,7 +51,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>> {
   player(sid: string): WbPlayer | null;
   now(): number;
   send(name: string, data?: unknown): void;
-  submit(word: string): void;
+  submit(word: string, data?: unknown): void;
   avatar(sid: string): Promise<string | null>;
 }
 

@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { bundlePublisher, packBundle, watchBundle } from "../src/bundle.js";
 import { WordBombError } from "../src/errors.js";
+import { AppLink } from "../src/link.js";
 import { HostedGames } from "../src/modes.js";
-import { AppBudget } from "../src/pace.js";
-import { FakeRealtime, fakeSession } from "./fakes.js";
+import { FakeNet, fakeSession } from "./fakes.js";
 
 async function folder(t: TestContext, files: Record<string, string>): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "wb-bundle-"));
@@ -69,15 +69,14 @@ describe("client bundles", () => {
 
   it("publishes again when the watched folder changes and announces the new hash", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
+    const net = new FakeNet(t);
     const session = fakeSession();
-    const rt = new FakeRealtime(session);
+    const link = new AppLink({ session, failed: (e) => assert.fail(String(e)) });
     const hashes = ["a".repeat(32), "b".repeat(32)];
     let changed: () => void = () => {};
     let stopped = false;
     const games = new HostedGames({
-      realtime: rt,
-      session,
-      budget: new AppBudget(),
+      link,
       failed: (e) => assert.fail(String(e)),
       publish: async () => hashes.shift() ?? "b".repeat(32),
       watch: (_dir, fn) => {
@@ -86,13 +85,14 @@ describe("client bundles", () => {
       },
     });
     games.define({ client: "client", watch: true }, () => {});
+    net.open();
     await new Promise((resolve) => setImmediate(resolve));
     changed();
     await new Promise((resolve) => setImmediate(resolve));
     changed();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(rt.frames("am:ready"), [{ client: "a".repeat(32), v: 2, resume: true }, { client: "b".repeat(32), v: 2, resume: true }]);
-    games.stop();
+    assert.deepEqual(net.frames("hello"), [{ client: "a".repeat(32), resume: true }, { client: "b".repeat(32), resume: true }]);
+    link.close();
     assert.equal(stopped, true);
   });
 

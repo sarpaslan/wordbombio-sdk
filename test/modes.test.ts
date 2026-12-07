@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { WordBombError } from "../src/errors.js";
+import { AppLink } from "../src/link.js";
 import { HostedGames, type HostedGame, type HostedGameEvents } from "../src/modes.js";
-import { AppBudget } from "../src/pace.js";
-import { FakeRealtime, fakeSession, LIMITS, type Frame } from "./fakes.js";
+import { applyPatch, type Patch } from "../src/patch.js";
+import type { Capabilities } from "../src/session.js";
+import { FakeNet, fakeSession, LIMITS, type Frame } from "./fakes.js";
 
 const ANN = { s: "s1", u: "u1", n: "Ann", l: "en-US" };
 const BOB = { s: "s2", u: "u2", n: "Bob", l: "tr-TR", sp: 1 };
@@ -11,31 +13,50 @@ const CEM = { s: "s3", u: "u3", n: "Cem", l: "en-US" };
 const PAD = "x".repeat(100);
 const HASH = "f".repeat(32);
 const TICK = 100;
-const publishing = () => ({ budget: new AppBudget(), publish: async () => HASH, watch: () => () => {} });
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-async function setup(t: TestContext, options: { syncMs?: number; limits?: Partial<typeof LIMITS>; rooms?: number } = {}) {
+interface HostOptions {
+  publish?: (dir: string) => Promise<string>;
+  watch?: (dir: string, changed: () => void) => () => void;
+  capabilities?: Partial<Capabilities>;
+}
+
+function host(t: TestContext, options: HostOptions = {}) {
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
-  const session = fakeSession();
-  const rt = new FakeRealtime(session);
-  rt.limits = { ...LIMITS, ...options.limits };
+  const net = new FakeNet(t);
+  const session = fakeSession(options.capabilities);
   const errors: unknown[] = [];
-  const games = new HostedGames({ realtime: rt, session, failed: (e) => errors.push(e), ...publishing() });
+  const link = new AppLink({ session, failed: (e) => errors.push(e) });
+  const games = new HostedGames({ link, failed: (e) => errors.push(e), publish: options.publish ?? (async () => HASH), watch: options.watch ?? (() => () => {}) });
+  return { net, session, link, errors, games };
+}
+
+async function reconnect(t: TestContext, net: FakeNet): Promise<void> {
+  net.drop(1006);
+  t.mock.timers.tick(1000);
+  net.open();
+  await settle();
+}
+
+async function setup(t: TestContext, options: { syncMs?: number; limits?: Partial<typeof LIMITS> } = {}) {
+  const { net, session, link, errors, games } = host(t);
+  net.limits = { ...LIMITS, ...options.limits };
   const opened: HostedGame[] = [];
   games.define({ client: "client", syncMs: options.syncMs }, (game) => {
     opened.push(game);
   });
+  net.open();
   await settle();
   await settle();
-  rt.clear();
+  net.clear();
   const open = (frame: Record<string, unknown> = {}): HostedGame => {
-    games.receive("am:open", { k: "K1", locale: "en-US", started: false, players: [ANN, BOB], ...frame });
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN, BOB], ...frame });
     const game = opened[opened.length - 1];
     assert.ok(game);
     return game;
   };
-  return { session, rt, games, opened, errors, open };
+  return { session, net, link, games, opened, errors, open };
 }
 
 function record<K extends keyof HostedGameEvents>(game: HostedGame, event: K): Array<HostedGameEvents[K]> {
@@ -59,96 +80,73 @@ function windows(frames: Frame[], ms: number, cost: (f: Frame) => number): numbe
 const isCode = (code: string, pattern: RegExp) => (e: unknown) => e instanceof WordBombError && e.code === code && pattern.test(e.message);
 
 describe("bot.mode", () => {
-  it("publishes the client, then sends am:ready with its hash on define and on every reconnect", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
-    const session = fakeSession();
-    const rt = new FakeRealtime(session);
-    const games = new HostedGames({ realtime: rt, session, failed: () => {}, ...publishing() });
+  it("publishes the client, then says hello with its hash once uploaded and on every reconnect", async (t) => {
+    const { net, session, games } = host(t);
     games.define({ client: "client" }, () => {});
-    assert.deepEqual(rt.frames("am:ready"), []);
+    net.open();
+    assert.deepEqual(net.frames("hello"), [], "a drawn mode waits for its upload before saying hello");
     await settle();
-    assert.deepEqual(rt.frames("am:ready"), [{ client: HASH, v: 2, resume: true }]);
-    games.up();
-    await settle();
-    assert.equal(rt.frames("am:ready").length, 2);
+    assert.deepEqual(net.frames("hello"), [{ client: HASH, resume: true }]);
+    await reconnect(t, net);
+    assert.equal(net.frames("hello").length, 2);
     session.capabilities = { ...session.capabilities, mode: false };
-    games.up();
-    await settle();
-    assert.equal(rt.frames("am:ready").length, 2);
+    net.drop(1006);
+    t.mock.timers.tick(1000);
+    assert.equal(net.sockets.length, 2, "no reconnect without Game mode");
   });
 
-  it("game.now() follows the server clock from the am:ready reply", async (t) => {
-    const { rt, games, open } = await setup(t);
-    rt.reply = (e) => (e === "am:ready" ? { ok: true, rooms: 0, limits: LIMITS, now: Date.now() + 5000 } : { ok: true });
-    games.up();
-    await settle();
+  it("game.now() follows the server clock from the hello reply", async (t) => {
+    const { net, open } = await setup(t);
+    net.reply = (type) => (type === "hello" ? { ok: true, rooms: 0, limits: LIMITS, now: Date.now() + 5000 } : { ok: true });
+    await reconnect(t, net);
     const game = open();
     assert.equal(game.now(), Date.now() + 5000);
     t.mock.timers.tick(1000);
     assert.equal(game.now(), Date.now() + 5000);
   });
 
-  it("reports a refused am:ready", async (t) => {
-    const { rt, games, errors } = await setup(t);
-    rt.reply = () => ({ ok: false, reason: "denied" });
-    games.up();
-    await settle();
+  it("reports a refused hello", async (t) => {
+    const { net, errors } = await setup(t);
+    net.reply = () => ({ ok: false, reason: "denied" });
+    await reconnect(t, net);
     assert.equal(errors.length, 1);
     assert.ok(errors[0] instanceof WordBombError && errors[0].code === "FORBIDDEN");
   });
 
-  it("announces the latest client again once a rate limited am:ready is allowed", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
-    const session = fakeSession();
-    const rt = new FakeRealtime(session);
-    const errors: unknown[] = [];
-    const hashes = ["a".repeat(32), "b".repeat(32)];
+  it("paces hellos under 10 a minute and says the latest client once one is allowed", async (t) => {
+    let n = 0;
     let changed: () => void = () => {};
-    const games = new HostedGames({ realtime: rt, session, budget: new AppBudget(), failed: (e) => errors.push(e), publish: async () => hashes.shift() ?? "b".repeat(32), watch: (_dir, fn) => ((changed = fn), () => {}) });
-    let limited = 2;
-    rt.reply = (e) => {
-      if (e === "am:ready" && limited-- > 0) throw new WordBombError("RATE_LIMITED", "am:ready was rejected");
-      return { ok: true, rooms: 0, limits: LIMITS, now: Date.now() };
-    };
+    const hash = (i: number) => String(i).padStart(32, "0");
+    const { net, games, errors } = host(t, { publish: async () => hash(++n), watch: (_dir, fn) => ((changed = fn), () => {}) });
     games.define({ client: "client", watch: true }, () => {});
+    net.open();
     await settle();
+    for (let i = 0; i < 12; i++) {
+      changed();
+      await settle();
+    }
+    assert.equal(net.frames("hello").length, 10);
+    t.mock.timers.tick(61_000);
     await settle();
-    assert.equal(rt.frames("am:ready").length, 1);
-    assert.equal(errors.filter(isCode("RATE_LIMITED", /am:ready/)).length, 1);
-    changed();
-    await settle();
-    await settle();
-    assert.equal(rt.frames("am:ready").length, 1, "a new hash waits for the retry instead of hitting the limit again");
-    t.mock.timers.tick(2000);
-    await settle();
-    await settle();
-    assert.equal(rt.frames("am:ready").length, 2);
-    t.mock.timers.tick(4000);
-    await settle();
-    assert.deepEqual(rt.frames("am:ready").map((f) => f.client), ["a".repeat(32), "b".repeat(32), "b".repeat(32)]);
-    assert.equal(errors.length, 1);
+    assert.deepEqual(
+      net.frames("hello").map((f) => f.client),
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13].map(hash),
+    );
+    assert.deepEqual(errors, []);
   });
 
   it("retries a failed upload with backoff and reports it once", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
-    const session = fakeSession();
-    const rt = new FakeRealtime(session);
-    const errors: unknown[] = [];
     let fails = 3;
     let calls = 0;
-    const games = new HostedGames({
-      realtime: rt,
-      session,
-      budget: new AppBudget(),
-      failed: (e) => errors.push(e),
+    const { net, games, errors } = host(t, {
       publish: async () => {
         calls++;
         if (fails-- > 0) throw new WordBombError("HTTP", "could not reach the modes server");
         return HASH;
       },
-      watch: () => () => {},
     });
     games.define({ client: "client" }, () => {});
+    net.open();
     await settle();
     assert.equal(calls, 1);
     for (const wait of [999, 1, 2000, 4000]) {
@@ -158,24 +156,16 @@ describe("bot.mode", () => {
     await settle();
     assert.equal(calls, 4);
     assert.equal(errors.length, 1);
-    assert.deepEqual(rt.frames("am:ready"), [{ client: HASH, v: 2, resume: true }]);
+    assert.deepEqual(net.frames("hello"), [{ client: HASH, resume: true }]);
   });
 
   it("doesn't retry a client folder the server would refuse", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
-    const session = fakeSession();
-    const rt = new FakeRealtime(session);
     let calls = 0;
-    const games = new HostedGames({
-      realtime: rt,
-      session,
-      budget: new AppBudget(),
-      failed: () => {},
+    const { games } = host(t, {
       publish: async () => {
         calls++;
         throw new WordBombError("INVALID", "client bundle: no index.html");
       },
-      watch: () => () => {},
     });
     games.define({ client: "client" }, () => {});
     await settle();
@@ -185,42 +175,33 @@ describe("bot.mode", () => {
   });
 
   it("checks the definition", (t) => {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
-    const session = fakeSession();
-    const games = new HostedGames({ realtime: new FakeRealtime(session), session, failed: () => {}, ...publishing() });
+    const { games } = host(t);
     assert.throws(() => games.define({ client: "" }, () => {}), { code: "INVALID" });
     assert.throws(() => games.define({ client: new URL("https://example.com/client") }, () => {}), { code: "INVALID" });
     assert.throws(() => games.define({ client: "client", syncMs: 49 }, () => {}), { code: "INVALID" });
     assert.throws(() => games.define({ client: "client", syncMs: 1001 }, () => {}), { code: "INVALID" });
     games.define({ client: "client", syncMs: 50 }, () => {});
     assert.throws(() => games.define({ client: "client" }, () => {}), { code: "INVALID" });
-    const offline = new HostedGames({ realtime: null, session, failed: () => {}, ...publishing() });
-    assert.throws(() => offline.define({ client: "client" }, () => {}), { code: "REALTIME_DOWN" });
   });
 
-  it("warns when Game mode is off", (t) => {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
-    const session = fakeSession({ mode: false });
-    const rt = new FakeRealtime(session);
-    const errors: unknown[] = [];
-    new HostedGames({ realtime: rt, session, failed: (e) => errors.push(e), ...publishing() }).define({ client: "client" }, () => {});
+  it("warns when Game mode is off and doesn't connect", (t) => {
+    const { net, games, errors } = host(t, { capabilities: { mode: false } });
+    games.define({ client: "client" }, () => {});
     assert.ok(errors[0] instanceof WordBombError && errors[0].code === "MODE_OFF");
-    assert.deepEqual(rt.frames("am:ready"), []);
+    assert.equal(net.sockets.length, 0);
   });
 
   it("types state and views from bot.mode's type arguments", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
-    const session = fakeSession();
-    const rt = new FakeRealtime(session);
-    const games = new HostedGames({ realtime: rt, session, failed: () => {}, ...publishing() });
+    const { net, games } = host(t);
     const seen: number[] = [];
     games.define<{ round: number }, { secret: string }>({ client: "client" }, (game) => {
       game.state = { round: 1 };
       game.view("s1", { secret: "ANT" });
       seen.push(game.state.round, game.view("s1").secret.length);
     });
+    net.open();
     await settle();
-    games.receive("am:open", { k: "K1", locale: "en-US", started: false, players: [ANN] });
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN] });
     assert.deepEqual(seen, [1, 3]);
   });
 });
@@ -240,7 +221,7 @@ describe("HostedGame", () => {
   });
 
   it("tracks joins, changes, leaves, starts and stops", async (t) => {
-    const { games, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open();
     const joins = record(game, "join");
     const changes = record(game, "change");
@@ -248,14 +229,14 @@ describe("HostedGame", () => {
     const starts = record(game, "start");
     const stops = record(game, "stop");
     game.view("s1").x = 1;
-    games.receive("am:join", { k: "K1", p: CEM });
-    games.receive("am:join", { k: "K1", p: { ...BOB, sp: undefined } });
-    games.receive("am:join", { k: "K1", p: { ...BOB, sp: undefined } });
-    games.receive("am:leave", { k: "K1", s: "s1" });
-    games.receive("am:join", { k: "OTHER", p: CEM });
-    games.receive("am:start", { k: "K1" });
+    net.push("join", { k: "K1", p: CEM });
+    net.push("join", { k: "K1", p: { ...BOB, sp: undefined } });
+    net.push("join", { k: "K1", p: { ...BOB, sp: undefined } });
+    net.push("leave", { k: "K1", s: "s1" });
+    net.push("join", { k: "OTHER", p: CEM });
+    net.push("start", { k: "K1" });
     assert.equal(game.started, true);
-    games.receive("am:stop", { k: "K1" });
+    net.push("stop", { k: "K1" });
     assert.equal(game.started, false);
     assert.deepEqual(joins.map((e) => e.player.sid), ["s3"]);
     assert.equal(changes.length, 1);
@@ -268,149 +249,194 @@ describe("HostedGame", () => {
     assert.throws(() => game.view("s1"), { code: "NOT_FOUND" });
   });
 
-  it("maps inputs and submits", async (t) => {
-    const { games, open } = await setup(t);
+  it("maps inputs and submits, with the data a submit carries", async (t) => {
+    const { net, open } = await setup(t);
     const game = open();
     const inputs = record(game, "input");
     const submits = record(game, "submit");
-    games.receive("am:in", { k: "K1", s: "s2", u: "u2", n: "dg-watch", d: { s: "s1" } });
-    games.receive("am:in", { k: "K1", s: "s1", u: "u1", n: "submit", d: { w: "hello", rw: "HELLO", ok: true, fo: false, cat: ["animals", 3, {}] } });
-    games.receive("am:in", { k: "K1", s: "nobody", u: "u9", n: "dg-skip" });
+    net.push("in", { k: "K1", s: "s2", u: "u2", n: "dg-watch", d: { s: "s1" } });
+    net.push("submit", { k: "K1", s: "s1", u: "u1", w: "hello", rw: "HELLO", ok: true, fo: false, cat: ["animals", "sea"], d: { aim: 3 } });
+    net.push("submit", { k: "K1", s: "s2", u: "u2", w: "xq", rw: "XQ", ok: false, fo: false, cat: [] });
+    net.push("in", { k: "K1", s: "nobody", u: "u9", n: "dg-skip" });
+    net.push("submit", { k: "K1", s: "nobody", u: "u9", w: "ab", rw: "AB", ok: true, fo: false, cat: [] });
     assert.deepEqual(
       inputs.map((e) => [e.player.sid, e.name]),
-      [
-        ["s2", "dg-watch"],
-        ["s1", "submit"],
-      ],
+      [["s2", "dg-watch"]],
+      "submits aren't inputs",
     );
-    assert.equal(submits.length, 1);
+    assert.equal(submits.length, 2);
     const { game: from, player, ...rest } = submits[0]!;
     assert.equal(from, game);
     assert.equal(player.sid, "s1");
-    assert.deepEqual(rest, { word: "HELLO", typed: "hello", valid: true, folded: false, categories: ["animals", "3"] });
+    assert.deepEqual(rest, { word: "HELLO", typed: "hello", valid: true, folded: false, categories: ["animals", "sea"], data: { aim: 3 } });
+    assert.equal(submits[1]?.valid, false);
+    assert.equal(submits[1]?.data, undefined);
   });
 
   it("syncs the state every 100 ms by default: full first, then one batch of patches per tick", async (t) => {
-    const { rt, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open();
     game.state.pad = PAD;
     game.state.a = 1;
     t.mock.timers.tick(TICK - 1);
-    assert.deepEqual(rt.frames("am:state"), []);
+    assert.deepEqual(net.frames("state"), []);
     t.mock.timers.tick(1);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: { pad: PAD, a: 1 } }]);
-    rt.clear();
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: { pad: PAD, a: 1 } }]);
+    net.clear();
     game.state.a = 2;
     game.state.b = { c: [1, 2] };
     game.state.a = 3;
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", p: [[["a"], 3], [["b"], { c: [1, 2] }]] }]);
-    rt.clear();
+    assert.deepEqual(net.frames("state"), [{ k: "K1", p: [[["a"], 3], [["b"], { c: [1, 2] }]] }]);
+    net.clear();
     t.mock.timers.tick(5 * TICK);
-    assert.deepEqual(rt.sent, []);
+    assert.deepEqual(net.sent, []);
     const b = game.state.b as { c: number[] };
     b.c[1] = 5;
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", p: [[["b", "c", 1], 5]] }]);
-    rt.clear();
+    assert.deepEqual(net.frames("state"), [{ k: "K1", p: [[["b", "c", 1], 5]] }]);
+    net.clear();
     game.state = { pad: PAD, z: 1 };
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", p: [[["z"], 1], [["a"]], [["b"]]] }]);
+    assert.deepEqual(net.frames("state"), [{ k: "K1", p: [[["z"], 1], [["a"]], [["b"]]] }]);
     assert.throws(() => Reflect.set(game, "state", []), { code: "INVALID" });
   });
 
   it("sends state as JSON: toJSON, dropped undefined and functions, null for non-finite numbers", async (t) => {
-    const { rt, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open();
     game.state = { at: new Date(0), gone: undefined, fn: () => 1, list: [undefined, Number.NaN, 1], line: "one\ntwo\t\"three\"" };
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: JSON.parse(JSON.stringify(game.state)) }]);
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: JSON.parse(JSON.stringify(game.state)) }]);
   });
 
   it("uses the configured cadence", async (t) => {
-    const { rt, open } = await setup(t, { syncMs: 250 });
+    const { net, open } = await setup(t, { syncMs: 250 });
     const game = open();
     game.state.a = 1;
     t.mock.timers.tick(100);
-    assert.deepEqual(rt.frames("am:state"), []);
+    assert.deepEqual(net.frames("state"), []);
     t.mock.timers.tick(150);
-    assert.equal(rt.frames("am:state").length, 1);
+    assert.equal(net.frames("state").length, 1);
   });
 
   it("flush sends right away", async (t) => {
-    const { rt, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open();
     game.state.a = 1;
     game.flush();
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: { a: 1 } }]);
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: { a: 1 } }]);
   });
 
   it("batches every player's view into one frame per tick", async (t) => {
-    const { rt, games, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open();
-    games.receive("am:join", { k: "K1", p: CEM });
+    net.push("join", { k: "K1", p: CEM });
     game.view("s1", { pad: PAD, seats: { s3: { w: "AB" } } });
     game.view("s2", { pad: PAD, seats: { s3: { w: "AB" } } });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:view"), [{ k: "K1", v: { s1: { f: { pad: PAD, seats: { s3: { w: "AB" } } } }, s2: { f: { pad: PAD, seats: { s3: { w: "AB" } } } } } }]);
-    rt.clear();
+    assert.deepEqual(net.frames("view"), [{ k: "K1", v: { s1: { f: { pad: PAD, seats: { s3: { w: "AB" } } } }, s2: { f: { pad: PAD, seats: { s3: { w: "AB" } } } } } }]);
+    net.clear();
     const seats = (sid: string) => game.view(sid).seats as Record<string, { w: string }>;
     seats("s1").s3!.w = "ABC";
     seats("s2").s3!.w = "ABC";
     game.view("s3", { pad: PAD, x: 1 });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:view"), [{ k: "K1", v: { s3: { f: { pad: PAD, x: 1 } }, s1: { p: [[["seats", "s3", "w"], "ABC"]] }, s2: { p: [[["seats", "s3", "w"], "ABC"]] } } }]);
-    rt.clear();
+    assert.deepEqual(net.frames("view"), [{ k: "K1", v: { s3: { f: { pad: PAD, x: 1 } }, s1: { p: [[["seats", "s3", "w"], "ABC"]] }, s2: { p: [[["seats", "s3", "w"], "ABC"]] } } }]);
+    net.clear();
     game.view("s3", { pad: PAD, x: 2 });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:view"), [{ k: "K1", v: { s3: { p: [[["x"], 2]] } } }]);
+    assert.deepEqual(net.frames("view"), [{ k: "K1", v: { s3: { p: [[["x"], 2]] } } }]);
   });
 
-  it("puts at most 32 views in a frame and the rest in the next tick", async (t) => {
-    const { rt, games, open } = await setup(t);
+  it("puts every changed view in one frame, however many players there are", async (t) => {
+    const { net, open } = await setup(t);
     const game = open({ players: [] });
     for (let i = 0; i < 40; i++) {
-      games.receive("am:join", { k: "K1", p: { s: `p${i}`, u: `u${i}`, n: `P${i}`, l: "en-US" } });
+      net.push("join", { k: "K1", p: { s: `p${i}`, u: `u${i}`, n: `P${i}`, l: "en-US" } });
       game.view(`p${i}`).watching = "p0";
     }
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:view").map((f) => Object.keys(f.v as object).length), [32]);
-    t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:view").map((f) => Object.keys(f.v as object).length), [32, 8]);
-    const sids = new Set(rt.frames("am:view").flatMap((f) => Object.keys(f.v as object)));
-    assert.equal(sids.size, 40);
+    assert.deepEqual(net.frames("view").map((f) => Object.keys(f.v as object).length), [40]);
   });
 
-  it("keeps a view frame under 64 KB", async (t) => {
-    const { rt, games, open } = await setup(t);
+  it("keeps a view frame within the link's frame size and sends the rest on the next tick", async (t) => {
+    const { net, open } = await setup(t, { limits: { appBytes: 1_048_576 } });
     const game = open({ players: [] });
-    for (let i = 0; i < 12; i++) {
-      games.receive("am:join", { k: "K1", p: { s: `p${i}`, u: `u${i}`, n: `P${i}`, l: "en-US" } });
+    for (let i = 0; i < 30; i++) {
+      net.push("join", { k: "K1", p: { s: `p${i}`, u: `u${i}`, n: `P${i}`, l: "en-US" } });
       game.view(`p${i}`, { blob: "v".repeat(8000) });
     }
-    for (let i = 0; i < 30; i++) t.mock.timers.tick(TICK);
-    const frames = rt.sent.filter((f) => f.e === "am:view");
-    assert.ok(frames.length >= 2);
-    assert.ok(frames.every((f) => f.bytes <= 65536));
-    assert.equal(new Set(frames.flatMap((f) => Object.keys(f.d.v as object))).size, 12);
+    for (let i = 0; i < 3; i++) t.mock.timers.tick(TICK);
+    const frames = net.sent.filter((f) => f.e === "view");
+    assert.equal(frames.length, 2);
+    assert.ok(frames.every((f) => f.bytes <= LIMITS.frameMax));
+    assert.equal(new Set(frames.flatMap((f) => Object.keys(f.d.v as object))).size, 30);
+  });
+
+  it("paces each player's view under their own byte budget", async (t) => {
+    const { net, open } = await setup(t, { limits: { seatBytes: 10_000 } });
+    const game = open();
+    game.view("s1", { blob: "a".repeat(7000) });
+    game.view("s2", { blob: "b".repeat(1000) });
+    t.mock.timers.tick(TICK);
+    game.view("s1").blob = "c".repeat(7000);
+    game.view("s2").blob = "d".repeat(1000);
+    t.mock.timers.tick(TICK);
+    assert.deepEqual(
+      net.frames("view").map((f) => Object.keys(f.v as object)),
+      [["s1", "s2"], ["s2"]],
+      "s1 used up its budget, s2 didn't",
+    );
+    for (let i = 0; i < 10; i++) t.mock.timers.tick(TICK);
+    assert.deepEqual(net.frames("view").at(-1), { k: "K1", v: { s1: { f: { blob: "c".repeat(7000) } } } });
+  });
+
+  it("paces each player's view frames under their own frame budget and merges the changes that waited", async (t) => {
+    const limits = { seatFrames: 5 };
+    const { net, open } = await setup(t, { limits });
+    const game = open();
+    for (let step = 0; step < 50; step++) {
+      game.view("s1").n = step;
+      if (step % 10 === 5) game.view("s2").n = step;
+      game.flush();
+      t.mock.timers.tick(10);
+    }
+    for (let i = 0; i < 20; i++) t.mock.timers.tick(TICK);
+    const frames = net.sent.filter((f) => f.e === "view");
+    const sections = (sid: string) => frames.filter((f) => (f.d.v as Record<string, unknown>)[sid] !== undefined);
+    for (const sid of ["s1", "s2"]) {
+      assert.equal(meterDrops(sections(sid), limits.seatFrames, () => 1), 0, sid);
+      assert.ok(windows(sections(sid), 1000, () => 1) <= limits.seatFrames, sid);
+    }
+    assert.ok(sections("s1").length <= 2 * limits.seatFrames, `${sections("s1").length} frames for s1`);
+    assert.ok(frames.some((f) => Object.keys(f.d.v as object).join() === "s2"), "s2's view goes out while s1 waits");
+    for (const [sid, n] of [["s1", 49], ["s2", 45]] as const) {
+      let shown: unknown;
+      for (const f of sections(sid)) {
+        const section = (f.d.v as Record<string, { f?: unknown; p?: Patch[] }>)[sid];
+        shown = section?.f !== undefined ? section.f : applyPatch(shown, section?.p ?? []);
+      }
+      assert.deepEqual(shown, { n }, sid);
+    }
   });
 
   it("sends the whole object when a patch would be bigger than it", async (t) => {
-    const { rt, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open();
     game.state.a = 1;
     t.mock.timers.tick(TICK);
     game.state.a = 2;
     game.state.b = { c: [1, 2] };
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [
+    assert.deepEqual(net.frames("state"), [
       { k: "K1", f: { a: 1 } },
       { k: "K1", f: { a: 2, b: { c: [1, 2] } } },
     ]);
   });
 
-  it("sends the whole object when a patch would have more operations than the server takes", async (t) => {
-    const { rt, open } = await setup(t);
+  it("sends a patch with any number of operations while it is smaller than the whole object", async (t) => {
+    const { net, open } = await setup(t);
     const game = open();
     const big: Record<string, number> = {};
     for (let i = 0; i < 600; i++) big[`k${i}`] = 0;
@@ -418,181 +444,237 @@ describe("HostedGame", () => {
     game.state.big = big;
     t.mock.timers.tick(TICK);
     t.mock.timers.tick(2000);
-    rt.clear();
-    for (let i = 0; i < 512; i++) big[`k${i}`] = 1;
+    net.clear();
+    for (let i = 0; i < 600; i++) big[`k${i}`] = 1;
     t.mock.timers.tick(TICK);
-    const patched = rt.frames("am:state")[0];
-    assert.ok(Array.isArray(patched?.p) && patched.p.length === 512);
-    rt.clear();
-    t.mock.timers.tick(2000);
-    for (let i = 0; i < 513; i++) big[`k${i}`] = 2;
-    t.mock.timers.tick(TICK);
-    const full = rt.frames("am:state")[0];
-    assert.equal(full?.p, undefined);
-    assert.deepEqual(full?.f, game.state);
+    const patched = net.frames("state")[0];
+    assert.ok(Array.isArray(patched?.p) && patched.p.length === 600);
+  });
+
+  it("keeps a big lively state on patches, going whole only before the server's log of patches would pass its limit", async (t) => {
+    const { net, open } = await setup(t, { limits: { stateMax: 131_072, bytes: 1_048_576, appBytes: 4_194_304, appEgress: 16_777_216 } });
+    const game = open({ started: true });
+    const cells = Array.from({ length: 1500 }, () => 0);
+    game.state.pad = "z".repeat(60_000);
+    game.state.cells = cells;
+    for (let step = 0; step < 50; step++) {
+      for (let i = 0; i < cells.length; i++) if (i % 5 === step % 5 || i % 5 === (step + 1) % 5) cells[i] = step;
+      t.mock.timers.tick(TICK);
+    }
+    const states = net.frames("state");
+    const fulls = states.filter((f) => f.f !== undefined);
+    const patches = states.filter((f) => f.p !== undefined);
+    assert.ok(states.length >= 45, `${states.length} state frames`);
+    assert.ok(patches.length >= 3 * fulls.length, `${patches.length} patches, ${fulls.length} whole states`);
+    assert.ok(patches.every((f) => (f.p as unknown[]).length === 600));
+    let shown: unknown;
+    let fullBytes = 0;
+    let logBytes = 0;
+    let logged = 0;
+    let sent = 0;
+    for (const f of states) {
+      const json = JSON.stringify(f.f ?? f.p);
+      sent += Buffer.byteLength(json);
+      if (f.f !== undefined) {
+        shown = f.f;
+        fullBytes = Buffer.byteLength(json);
+        logBytes = 0;
+        logged = 0;
+        continue;
+      }
+      shown = applyPatch(shown, f.p as Patch[]);
+      logBytes += Buffer.byteLength(json);
+      logged++;
+      assert.ok(logged <= 64 && logBytes <= Math.max(fullBytes, 16_384), `log of ${logged} patches and ${logBytes} bytes on a ${fullBytes} byte state`);
+    }
+    assert.deepEqual(shown, JSON.parse(JSON.stringify(game.state)));
+    assert.ok(sent < (states.length * Buffer.byteLength(JSON.stringify(game.state))) / 2, `${sent} bytes sent`);
+  });
+
+  it("follows the application's share of egress from the server at once", async (t) => {
+    const { net, opened } = await setup(t, { limits: { appSends: 30 } });
+    for (let r = 0; r < 4; r++) net.push("open", { k: `R${r}`, locale: "en-US", started: true, players: [ANN, BOB, CEM] });
+    const run = (from: number) => {
+      net.clear();
+      for (let step = from; step < from + 20; step++) {
+        for (const game of opened) game.state.step = step;
+        t.mock.timers.tick(TICK);
+      }
+      return net.frames("state").length;
+    };
+    const before = run(0);
+    assert.ok(before <= 20, `${before} state frames on the hello's share`);
+    net.push("share", { sends: 3000, bytes: 10_000_000 });
+    const after = run(20);
+    assert.ok(after >= 76, `${after} state frames on the bigger share`);
+    net.push("share", { sends: "lots", bytes: 10_000_000 });
+    net.push("share", { sends: 30 });
+    assert.ok(run(40) >= 76, "malformed shares change nothing");
   });
 
   it("answers resync and full with the whole state, without warnings or waiting", async (t) => {
-    const { rt, games, errors, open } = await setup(t);
+    const { net, errors, open } = await setup(t);
     const game = open();
     game.state.pad = PAD;
     game.state.a = 1;
     t.mock.timers.tick(TICK);
     game.state.a = 2;
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state")[1], { k: "K1", p: [[["a"], 2]] });
-    rt.clear();
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "resync" });
+    assert.deepEqual(net.frames("state")[1], { k: "K1", p: [[["a"], 2]] });
+    net.clear();
+    net.push("drop", { k: "K1", kind: "state", reason: "resync" });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: { pad: PAD, a: 2 } }]);
-    rt.clear();
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "resync" });
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: { pad: PAD, a: 2 } }]);
+    net.clear();
+    net.push("drop", { k: "K1", kind: "state", reason: "resync" });
     t.mock.timers.tick(TICK);
-    assert.equal(rt.frames("am:state").length, 1);
+    assert.equal(net.frames("state").length, 1);
     assert.deepEqual(errors, []);
-    rt.clear();
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "quota" });
+    net.clear();
+    net.push("drop", { k: "K1", kind: "state", reason: "quota" });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: { pad: PAD, a: 2 } }], "quota is answered with a whole state to compact");
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: { pad: PAD, a: 2 } }], "quota is answered with a whole state to compact");
     assert.deepEqual(errors, []);
   });
 
   it("warns when the storage quota keeps refusing a game's updates", async (t) => {
-    const { rt, games, errors, open } = await setup(t);
+    const { net, errors, open } = await setup(t);
     const game = open();
     game.state.a = 1;
     t.mock.timers.tick(TICK);
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "quota" });
+    net.push("drop", { k: "K1", kind: "state", reason: "quota" });
     t.mock.timers.tick(3000);
     assert.deepEqual(errors, []);
-    games.receive("am:drop", { k: "K1", kind: "view", s: "s1", reason: "quota" });
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "quota" });
+    net.push("drop", { k: "K1", kind: "view", s: "s1", reason: "quota" });
+    net.push("drop", { k: "K1", kind: "state", reason: "quota" });
     assert.equal(errors.filter(isCode("INVALID", /too big, or change too much/)).length, 1);
-    rt.clear();
+    net.clear();
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: { a: 1 } }]);
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "quota" });
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: { a: 1 } }]);
+    net.push("drop", { k: "K1", kind: "state", reason: "quota" });
     assert.equal(errors.length, 1, "warned once");
   });
 
   it("backs off quietly while Word Bomb is busy and resends whole", async (t) => {
-    const { rt, games, errors, open } = await setup(t);
+    const { net, errors, open } = await setup(t);
     const game = open();
     game.state.a = 1;
     t.mock.timers.tick(TICK);
-    rt.clear();
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "busy" });
+    net.clear();
+    net.push("drop", { k: "K1", kind: "state", reason: "busy" });
     for (let i = 0; i < 9; i++) t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), []);
+    assert.deepEqual(net.frames("state"), []);
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: { a: 1 } }]);
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: { a: 1 } }]);
     assert.deepEqual(errors, []);
-    rt.clear();
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "full" });
+    net.clear();
+    net.push("drop", { k: "K1", kind: "state", reason: "full" });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), []);
+    assert.deepEqual(net.frames("state"), []);
     for (let i = 0; i < 20; i++) t.mock.timers.tick(TICK);
-    assert.equal(rt.frames("am:state").length, 1);
+    assert.equal(net.frames("state").length, 1);
     assert.equal(errors.filter(isCode("RATE_LIMITED", /store for game state is full/)).length, 1);
   });
 
   it("answers a player's resync request with their whole view", async (t) => {
-    const { rt, games, errors, open } = await setup(t);
+    const { net, errors, open } = await setup(t);
     const game = open();
     game.view("s1", { w: "A" });
     game.view("s2", { w: "B" });
     t.mock.timers.tick(TICK);
-    rt.clear();
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "resync" });
-    games.receive("am:drop", { k: "K1", kind: "view", s: "s2", reason: "resync" });
+    net.clear();
+    net.push("drop", { k: "K1", kind: "state", reason: "resync" });
+    net.push("drop", { k: "K1", kind: "view", s: "s2", reason: "resync" });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: {} }]);
-    assert.deepEqual(rt.frames("am:view"), [{ k: "K1", v: { s2: { f: { w: "B" } } } }]);
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: {} }]);
+    assert.deepEqual(net.frames("view"), [{ k: "K1", v: { s2: { f: { w: "B" } } } }]);
     assert.deepEqual(errors, []);
   });
 
   it("sends a dropped state whole again, backing off when the same one keeps being dropped", async (t) => {
-    const { rt, games, errors, open } = await setup(t);
+    const { net, errors, open } = await setup(t);
     const game = open();
     game.state.pad = PAD;
     game.state.a = 1;
     t.mock.timers.tick(TICK);
-    rt.clear();
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "invalid" });
+    net.clear();
+    net.push("drop", { k: "K1", kind: "state", reason: "invalid" });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: { pad: PAD, a: 1 } }]);
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: { pad: PAD, a: 1 } }]);
     assert.ok(errors.some(isCode("INVALID", /dropped a state update \(invalid\)/)));
-    rt.clear();
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "limited" });
+    net.clear();
+    net.push("drop", { k: "K1", kind: "state", reason: "limited" });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), []);
+    assert.deepEqual(net.frames("state"), []);
     t.mock.timers.tick(2 * TICK);
-    assert.equal(rt.frames("am:state").length, 1);
+    assert.equal(net.frames("state").length, 1);
     assert.ok(errors.some(isCode("RATE_LIMITED", /dropped a state update \(limited\)/)));
   });
 
   it("sends a dropped view whole again, and every view when the whole frame was refused", async (t) => {
-    const { rt, games, errors, open } = await setup(t);
+    const { net, errors, open } = await setup(t);
     const game = open();
     game.view("s1", { pad: PAD, w: "A" });
     game.view("s2", { pad: PAD, w: "B" });
     t.mock.timers.tick(TICK);
-    rt.clear();
-    games.receive("am:drop", { k: "K1", kind: "view", s: "s2", reason: "invalid" });
+    net.clear();
+    net.push("drop", { k: "K1", kind: "view", s: "s2", reason: "invalid" });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:view"), [{ k: "K1", v: { s2: { f: { pad: PAD, w: "B" } } } }]);
-    assert.deepEqual(rt.frames("am:state"), []);
-    rt.clear();
+    assert.deepEqual(net.frames("view"), [{ k: "K1", v: { s2: { f: { pad: PAD, w: "B" } } } }]);
+    assert.deepEqual(net.frames("state"), []);
+    net.clear();
     t.mock.timers.tick(3000);
-    games.receive("am:drop", { k: "K1", kind: "view", reason: "limited" });
+    net.push("drop", { k: "K1", kind: "view", reason: "limited" });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:view"), [{ k: "K1", v: { s1: { f: { pad: PAD, w: "A" } }, s2: { f: { pad: PAD, w: "B" } } } }]);
-    rt.clear();
-    games.receive("am:drop", { k: "K1", kind: "view", s: "gone", reason: "seat" });
+    assert.deepEqual(net.frames("view"), [{ k: "K1", v: { s1: { f: { pad: PAD, w: "A" } }, s2: { f: { pad: PAD, w: "B" } } } }]);
+    net.clear();
+    net.push("drop", { k: "K1", kind: "view", s: "gone", reason: "seat" });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.sent, []);
+    assert.deepEqual(net.sent, []);
     assert.equal(errors.filter((e) => /view update/.test(String(e))).length, 2);
   });
 
   it("warns once about a dropped event and doesn't send it again", async (t) => {
-    const { rt, games, errors, open } = await setup(t);
+    const { net, errors, open } = await setup(t);
     const game = open();
     game.emit("boom");
     t.mock.timers.tick(TICK);
-    rt.clear();
-    games.receive("am:drop", { k: "K1", kind: "event", n: "boom", reason: "limited" });
-    games.receive("am:drop", { k: "K1", kind: "event", n: "boom", reason: "limited" });
-    games.receive("am:drop", { k: "K1", kind: "event", n: "hint", reason: "seat" });
+    net.clear();
+    net.push("drop", { k: "K1", kind: "event", n: "boom", reason: "limited" });
+    net.push("drop", { k: "K1", kind: "event", n: "boom", reason: "limited" });
+    net.push("drop", { k: "K1", kind: "event", n: "hint", reason: "seat" });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.sent, []);
+    assert.deepEqual(net.sent, []);
     assert.equal(errors.filter(isCode("RATE_LIMITED", /dropped event boom/)).length, 1);
     assert.equal(errors.length, 1, "a targeted event whose players left isn't an error");
   });
 
-  it("closes the game when the server says the room isn't hosted", async (t) => {
-    const { games, open } = await setup(t);
+  it("closes the game when the server says the room isn't hosted, and leaves prompt drops to the feed", async (t) => {
+    const { net, games, open } = await setup(t);
     const game = open();
     const closes = record(game, "close");
-    games.receive("am:drop", { k: "K1", kind: "state", reason: "room" });
+    net.push("drop", { k: "K1", kind: "prompts", reason: "room" });
+    assert.equal(game.isOpen, true);
+    net.push("drop", { k: "K1", kind: "state", reason: "room" });
     assert.deepEqual(closes.map((e) => e.reason), ["lost"]);
     assert.equal(games.size, 0);
   });
 
   it("keeps the state under the server's size limit", async (t) => {
-    const { rt, errors, open } = await setup(t);
+    const { net, errors, open } = await setup(t);
     const game = open();
     game.state.parts = Array.from({ length: 33 }, () => "z".repeat(2000));
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), []);
+    assert.deepEqual(net.frames("state"), []);
     assert.match(String(errors[0]), /state is \d+ bytes as JSON, the limit is 65000/);
     (game.state.parts as string[]).pop();
     t.mock.timers.tick(TICK);
-    assert.equal(rt.frames("am:state").length, 1);
+    assert.equal(net.frames("state").length, 1);
     assert.equal(errors.length, 1);
   });
 
   it("refuses state JSON can't hold or a patch can't carry", async (t) => {
-    const { rt, errors, open } = await setup(t);
+    const { net, errors, open } = await setup(t);
     const game = open();
     const loop: Record<string, unknown> = {};
     loop.self = loop;
@@ -602,36 +684,38 @@ describe("HostedGame", () => {
     t.mock.timers.tick(TICK);
     game.state = JSON.parse('{"__proto__":{"x":1}}');
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), []);
+    assert.deepEqual(net.frames("state"), []);
     assert.match(String(errors[0]), /state\.loop\.self is circular/);
     assert.match(String(errors[1]), /state\.n is a BigInt/);
     assert.match(String(errors[2]), /state has the key __proto__/);
     assert.throws(() => game.emit("hit", { n: 1n }), { code: "INVALID" });
     game.state = { fine: "line\nbreaks and \u0001 control characters are just text" };
     t.mock.timers.tick(TICK);
-    assert.equal(rt.frames("am:state").length, 1);
+    assert.equal(net.frames("state").length, 1);
   });
 
   it("end flushes the state and asks the server to end", async (t) => {
-    const { rt, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open();
     game.state.over = true;
     await game.end(["s2", "s1"]);
     assert.deepEqual(
-      rt.sent.map((f) => f.e),
-      ["am:state", "am:end"],
+      net.sent.map((f) => f.e),
+      ["state", "end"],
     );
-    assert.deepEqual(rt.frames("am:end"), [{ k: "K1", r: ["s2", "s1"] }]);
+    assert.deepEqual(net.frames("end"), [{ k: "K1", r: ["s2", "s1"] }]);
     await game.end([]);
-    assert.deepEqual(rt.frames("am:end")[1], { k: "K1", r: [] });
-    rt.reply = () => ({ ok: false, reason: "limited" });
+    assert.deepEqual(net.frames("end")[1], { k: "K1", r: [] });
+    net.reply = () => ({ ok: false, reason: "limited" });
     await assert.rejects(game.end(["s1"]), { code: "RATE_LIMITED" });
+    net.reply = () => ({ ok: false, reason: "stopped" });
+    await assert.rejects(game.end(["s1"]), isCode("INVALID", /no match is running/));
     await assert.rejects(game.end(["s1", "s1"]), { code: "INVALID" });
     await assert.rejects(game.end(Array.from({ length: 65 }, (_, i) => `p${i}`)), { code: "INVALID" });
   });
 
   it("queues one-shot events and sends them after the state and views of the same tick", async (t) => {
-    const { rt, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open();
     game.state.hp = 3;
     game.view("s1").mine = 1;
@@ -640,47 +724,57 @@ describe("HostedGame", () => {
     game.emit("correct", { id: "s1", word: "ANT" }, { to: "s1" });
     game.emit("wrong", { id: "s2", word: "XQ", result: 5 }, { to: new Set(["s1", "s2"]) });
     assert.equal(game.emit("dg-det", {}, { to: [] }), false);
-    assert.equal(rt.sent.length, 0);
+    assert.equal(net.sent.length, 0);
     t.mock.timers.tick(TICK);
     assert.deepEqual(
-      rt.sent.map((f) => f.e),
-      ["am:state", "am:view", "am:event", "am:event", "am:event", "am:event"],
+      net.sent.map((f) => f.e),
+      ["state", "view", "event", "event", "event", "event"],
     );
-    assert.deepEqual(rt.frames("am:event"), [
+    assert.deepEqual(net.frames("event"), [
       { k: "K1", n: "dg-hit", d: { s: "s1", d: 4 } },
       { k: "K1", n: "dg-roar" },
       { k: "K1", n: "correct", d: { id: "s1", word: "ANT" }, to: "s1" },
       { k: "K1", n: "wrong", d: { id: "s2", word: "XQ", result: 5 }, to: ["s1", "s2"] },
     ]);
     assert.throws(() => game.emit("Bad Name"), { code: "INVALID" });
-    assert.throws(() => game.emit("dg-hit", {}, { to: Array.from({ length: 33 }, (_, i) => `p${i}`) }), { code: "INVALID" });
     assert.throws(() => game.emit("big", { s: "x".repeat(9000) }), { code: "INVALID" });
+    const others = Array.from({ length: 63 }, (_, i) => `p${i}`);
+    assert.throws(() => game.emit("hint", 1, { to: [...others, "s1", "s2"] }), { code: "INVALID" });
+    assert.equal(game.emit("hint", 1, { to: [...others, "s1", "s1"] }), true, "64 distinct players is the most");
   });
 
-  it("refuses an event whose targets make it cost more than a game sends in a second", async (t) => {
-    const { open } = await setup(t, { limits: { bytes: 20000 } });
-    const game = open({ players: ["s1", "s2", "s3", "s4", "s5"].map((s) => ({ s, u: `u-${s}`, n: s, l: "en-US" })) });
-    const to = ["s1", "s2", "s3", "s4", "s5"];
-    assert.throws(() => game.emit("big", { s: "x".repeat(4000) }, { to }), { code: "INVALID" });
-    assert.equal(game.emit("big", { s: "x".repeat(4000) }, { to: "s1" }), true);
+  it("paces events to players under each player's own byte budget", async (t) => {
+    const { net, errors, open } = await setup(t, { limits: { seatBytes: 10_000 } });
+    const game = open();
+    const hint = { s: "x".repeat(3000) };
+    for (const to of ["s1", "s2", "s1", "s2", "s1"]) assert.equal(game.emit("hint", hint, { to }), true);
+    t.mock.timers.tick(TICK);
+    assert.deepEqual(
+      net.frames("event").map((f) => f.to),
+      ["s1", "s2", "s1", "s2"],
+      "every player has a budget of their own",
+    );
+    for (let i = 0; i < 10; i++) t.mock.timers.tick(TICK);
+    assert.equal(net.frames("event").length, 4);
+    assert.equal(errors.filter(isCode("RATE_LIMITED", /waited over 1000 ms/)).length, 1);
   });
 
   it("paces events under the room's rate and drops ones that waited too long, warning once", async (t) => {
-    const { rt, errors, open } = await setup(t, { limits: { events: 10 } });
+    const { net, errors, open } = await setup(t, { limits: { events: 10 } });
     const game = open();
     for (let i = 0; i < 10; i++) assert.equal(game.emit("tick", { i }), true);
     assert.equal(game.emit("tick", { i: 10 }), false);
     for (let i = 0; i < 15; i++) t.mock.timers.tick(TICK);
-    const sent = rt.frames("am:event").length;
+    const sent = net.frames("event").length;
     assert.ok(sent >= 7 && sent < 10, `sent ${sent}`);
     assert.equal(errors.filter(isCode("RATE_LIMITED", /waited over 1000 ms/)).length, 1);
-    assert.ok(windows(rt.sent.filter((f) => f.e === "am:event"), 1000, () => 1) <= 10);
+    assert.ok(windows(net.sent.filter((f) => f.e === "event"), 1000, () => 1) <= 10);
   });
 
   it("holds every room and the whole application under the server's limits", async (t) => {
     const limits = { frames: 12, events: 10, bytes: 9000, appFrames: 30, appBytes: 20000 };
-    const { rt, games, opened, errors } = await setup(t, { limits });
-    for (let r = 0; r < 4; r++) games.receive("am:open", { k: `R${r}`, locale: "en-US", started: true, players: [ANN, BOB, CEM] });
+    const { net, opened, errors } = await setup(t, { limits });
+    for (let r = 0; r < 4; r++) net.push("open", { k: `R${r}`, locale: "en-US", started: true, players: [ANN, BOB, CEM] });
     let seed = 7;
     const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
     for (let step = 0; step < 300; step++) {
@@ -693,21 +787,21 @@ describe("HostedGame", () => {
       }
       t.mock.timers.tick(50);
     }
-    const frames = rt.sent.filter((f) => f.e === "am:state" || f.e === "am:view" || f.e === "am:event");
+    const frames = net.sent.filter((f) => f.e === "state" || f.e === "view" || f.e === "event");
     assert.ok(frames.length > 100);
     assert.ok(windows(frames, 1000, () => 1) <= limits.appFrames, "app frames");
     assert.ok(windows(frames, 1000, (f) => f.bytes) <= limits.appBytes, "app bytes");
     for (const game of opened) {
       const mine = frames.filter((f) => f.d.k === game.key);
-      assert.ok(windows(mine.filter((f) => f.e !== "am:event"), 1000, () => 1) <= limits.frames, "room frames");
-      assert.ok(windows(mine.filter((f) => f.e === "am:event"), 1000, () => 1) <= limits.events, "room events");
-      assert.ok(windows(mine, 1000, (f) => f.bytes) <= limits.bytes, "room bytes");
-      const states = mine.filter((f) => f.e === "am:state");
+      assert.ok(windows(mine.filter((f) => f.e !== "event"), 1000, () => 1) <= limits.frames, "room frames");
+      assert.ok(windows(mine.filter((f) => f.e === "event"), 1000, () => 1) <= limits.events, "room events");
+      assert.ok(windows(mine.filter((f) => f.e !== "view"), 1000, (f) => f.bytes) <= limits.bytes, "room bytes");
+      const states = mine.filter((f) => f.e === "state");
       assert.ok(states.length > 10, `${game.key} got ${states.length} state frames`);
     }
     for (let i = 0; i < 40; i++) t.mock.timers.tick(TICK);
     for (const game of opened) {
-      const last = rt.sent.filter((f) => f.e === "am:state" && f.d.k === game.key);
+      const last = net.sent.filter((f) => f.e === "state" && f.d.k === game.key);
       let shown: unknown = {};
       for (const f of last) shown = f.d.f ?? shown;
       const fullAt = last.map((f) => f.d.f !== undefined).lastIndexOf(true);
@@ -717,20 +811,53 @@ describe("HostedGame", () => {
     assert.ok(errors.every((e) => !(e instanceof WordBombError && e.code === "INVALID")));
   });
 
+  it("paces what reaches players under the application's egress share, counting everyone in the room", async (t) => {
+    const limits = { appEgress: 24_000, appSends: 30 };
+    const { net, opened } = await setup(t, { limits });
+    for (let r = 0; r < 2; r++) net.push("open", { k: `R${r}`, locale: "en-US", started: true, players: [ANN, BOB, CEM] });
+    for (let step = 0; step < 200; step++) {
+      for (const game of opened) {
+        game.state.step = step;
+        game.state.pad = "x".repeat(step % 2 ? 900 : 1000);
+        game.emit("tick", { step });
+        game.emit("hint", { step }, { to: "s1" });
+      }
+      t.mock.timers.tick(50);
+    }
+    const out = net.sent.filter((f) => f.e === "state" || f.e === "event");
+    const recipients = (f: Frame) => (f.e === "event" && f.d.to !== undefined ? 1 : 3);
+    const json = (f: Frame) => Buffer.byteLength(JSON.stringify(f.e === "state" ? (f.d.f ?? f.d.p) : f.d.d));
+    assert.ok(windows(out, 1000, (f) => json(f) * recipients(f)) <= limits.appEgress, "egress bytes");
+    assert.ok(windows(out, 1000, recipients) <= limits.appSends, "sends");
+    assert.ok(net.frames("state").length > 10, "state still goes out");
+  });
+
+  it("sends a state bigger than the whole egress share alone, once nothing went to players for a second", async (t) => {
+    const { net, open } = await setup(t, { limits: { appEgress: 2000 } });
+    const game = open({ started: true, players: [ANN, BOB, CEM] });
+    for (let step = 0; step < 60; step++) {
+      game.state.pad = `${step}`.padEnd(1000, "x");
+      t.mock.timers.tick(TICK);
+    }
+    const at = net.sent.filter((f) => f.e === "state").map((f) => f.at);
+    assert.ok(at.length >= 3, `${at.length} states`);
+    assert.ok(at.every((ms, i) => i === 0 || ms - (at[i - 1] ?? 0) >= 1100));
+  });
+
   it("serves rooms in turn when the application is out of budget", async (t) => {
-    const { rt, games, opened } = await setup(t, { limits: { appFrames: 10 } });
-    for (let r = 0; r < 4; r++) games.receive("am:open", { k: `R${r}`, locale: "en-US", started: true, players: [ANN] });
+    const { net, opened } = await setup(t, { limits: { appFrames: 10 } });
+    for (let r = 0; r < 4; r++) net.push("open", { k: `R${r}`, locale: "en-US", started: true, players: [ANN] });
     for (let step = 0; step < 100; step++) {
       for (const game of opened) game.state.step = step;
       t.mock.timers.tick(TICK);
     }
-    const counts = opened.map((game) => rt.frames("am:state").filter((f) => f.k === game.key).length);
+    const counts = opened.map((game) => net.frames("state").filter((f) => f.k === game.key).length);
     assert.ok(Math.max(...counts) - Math.min(...counts) <= 2, counts.join(","));
     assert.ok(counts.reduce((a, b) => a + b, 0) <= 85);
   });
 
   it("keeps a game across a reconnect and sends everything again", async (t) => {
-    const { rt, games, opened, open } = await setup(t);
+    const { net, opened, open } = await setup(t);
     const game = open();
     game.state.a = 1;
     game.view("s1").v = 1;
@@ -738,73 +865,73 @@ describe("HostedGame", () => {
     const leaves = record(game, "leave");
     const joins = record(game, "join");
     const starts = record(game, "start");
-    games.down();
-    rt.connected = false;
+    net.drop(1006);
     game.state.a = 2;
     t.mock.timers.tick(TICK);
     assert.equal(game.emit("dg-hit"), false);
-    rt.connected = true;
-    rt.clear();
-    games.up();
+    net.clear();
+    t.mock.timers.tick(1000 - TICK);
+    net.open();
     await settle();
-    assert.deepEqual(rt.frames("am:ready"), [{ client: HASH, v: 2 }]);
+    assert.deepEqual(net.frames("hello"), [{ client: HASH }]);
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), []);
-    games.receive("am:open", { k: "K1", locale: "en-US", started: true, resume: 1, players: [ANN, CEM] });
+    assert.deepEqual(net.frames("state"), []);
+    net.push("open", { k: "K1", locale: "en-US", started: true, resume: 1, players: [ANN, CEM] });
     assert.equal(opened.length, 1);
     assert.deepEqual(leaves.map((e) => e.player.sid), ["s2"]);
     assert.deepEqual(joins.map((e) => e.player.sid), ["s3"]);
     assert.equal(starts.length, 1);
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: { a: 2 } }]);
-    assert.deepEqual(rt.frames("am:view"), [{ k: "K1", v: { s1: { f: { v: 1 } } } }]);
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: { a: 2 } }]);
+    assert.deepEqual(net.frames("view"), [{ k: "K1", v: { s1: { f: { v: 1 } } } }]);
     t.mock.timers.tick(60000);
     assert.equal(game.isOpen, true);
   });
 
   it("keeps a live game when the room opens again without resume and sends it whole", async (t) => {
-    const { rt, games, opened, open } = await setup(t);
+    const { net, opened, open } = await setup(t);
     const game = open();
     game.state.a = 1;
     game.view("s1").v = 1;
     t.mock.timers.tick(TICK);
-    rt.clear();
+    net.clear();
     const closes = record(game, "close");
-    games.receive("am:open", { k: "K1", locale: "en-US", started: false, players: [ANN, BOB] });
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN, BOB] });
     assert.equal(opened.length, 1);
     assert.deepEqual(closes, []);
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: { a: 1 } }]);
-    assert.deepEqual(rt.frames("am:view"), [{ k: "K1", v: { s1: { f: { v: 1 } } } }]);
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: { a: 1 } }]);
+    assert.deepEqual(net.frames("view"), [{ k: "K1", v: { s1: { f: { v: 1 } } } }]);
   });
 
-  it("rebuilds a resumed room from the server's last full state and the patches since", async (t) => {
-    const { rt, open } = await setup(t);
-    const state = { f: { dg: { lv: 3, foes: [1, 2] }, gone: 1 }, ps: [[[["dg", "lv"], 4]], [[["gone"]], [["dg", "foes", 1], 9]]] };
-    const game = open({ resume: 1, started: true, state, views: { s1: { f: null, ps: [[[["seats"], {}]]] }, ghost: { f: { x: 1 }, ps: [] } } });
+  it("rebuilds a resumed room from the server's last full state and the patches since, stopping at a patch players would reject", async (t) => {
+    const { net, open } = await setup(t);
+    const state = { f: { dg: { lv: 3, foes: [1, 2] }, gone: 1 }, ps: [[[["dg", "lv"], 4]], [[["gone"]], [["dg", "foes", 1], 9]], [[["dg", "foes", 5], 0]], [[["dg", "lv"], 6]]] };
+    const views = { s1: { f: { seats: {} }, ps: [[[["seats", "a"], 1]]] }, s2: { f: null, ps: [[[["x"], 1]]] }, ghost: { f: { x: 1 }, ps: [] } };
+    const game = open({ resume: 1, started: true, state, views });
     assert.equal(game.resumed, true);
     assert.equal(game.started, true);
     assert.deepEqual(game.state, { dg: { lv: 4, foes: [1, 9] } });
-    assert.deepEqual(game.view("s1"), { seats: {} });
+    assert.deepEqual(game.view("s1"), { seats: { a: 1 } });
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:state"), [{ k: "K1", f: { dg: { lv: 4, foes: [1, 9] } } }]);
-    assert.deepEqual(rt.frames("am:view"), [{ k: "K1", v: { s1: { f: { seats: {} } } } }]);
+    assert.deepEqual(net.frames("state"), [{ k: "K1", f: { dg: { lv: 4, foes: [1, 9] } } }]);
+    assert.deepEqual(net.frames("view"), [{ k: "K1", v: { s1: { f: { seats: { a: 1 } } } } }], "a view log with no full value isn't restored");
   });
 
-  it("closes on am:close and stops syncing", async (t) => {
-    const { rt, games, opened, open } = await setup(t);
+  it("closes on close and stops syncing", async (t) => {
+    const { net, games, opened, open } = await setup(t);
     const game = open();
     const closes = record(game, "close");
     t.mock.timers.tick(TICK);
-    rt.clear();
-    games.receive("am:close", { k: "K1" });
+    net.clear();
+    net.push("close", { k: "K1" });
     assert.deepEqual(closes.map((e) => e.reason), ["closed"]);
     assert.equal(game.isOpen, false);
     assert.equal(games.size, 0);
     game.state.a = 1;
     game.flush();
     t.mock.timers.tick(500);
-    assert.deepEqual(rt.sent, []);
+    assert.deepEqual(net.sent, []);
     assert.equal(game.emit("dg-hit"), false);
     await assert.rejects(game.end([]), { code: "NOT_IN_ROOM" });
     open();
@@ -813,12 +940,10 @@ describe("HostedGame", () => {
   });
 
   it("waits 45 seconds after a reconnect for the server to hand a room back", async (t) => {
-    const { games, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open();
     const closes = record(game, "close");
-    games.down();
-    games.up();
-    await settle();
+    await reconnect(t, net);
     t.mock.timers.tick(44999);
     assert.equal(game.isOpen, true);
     t.mock.timers.tick(1);
@@ -826,11 +951,13 @@ describe("HostedGame", () => {
   });
 
   it("closes every room when the connection stays down past the grace", async (t) => {
-    const { games, open } = await setup(t);
+    const { net, games, open } = await setup(t);
     const game = open();
     const closes = record(game, "close");
-    games.down();
-    t.mock.timers.tick(60000);
+    net.drop(1006);
+    t.mock.timers.tick(59999);
+    assert.equal(game.isOpen, true);
+    t.mock.timers.tick(1);
     assert.deepEqual(closes.map((e) => e.reason), ["lost"]);
     assert.equal(games.size, 0);
   });
@@ -838,7 +965,7 @@ describe("HostedGame", () => {
 
 describe("game timers and signal", () => {
   it("runs after and every, and clears them when the match stops", async (t) => {
-    const { games, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open({ started: true });
     const seen: string[] = [];
     game.after(250, () => seen.push("after"));
@@ -848,7 +975,7 @@ describe("game timers and signal", () => {
     t.mock.timers.tick(300);
     assert.deepEqual(seen, ["every", "every", "after", "every"]);
     const signal = game.signal;
-    games.receive("am:stop", { k: "K1" });
+    net.push("stop", { k: "K1" });
     assert.equal(signal.aborted, true);
     assert.equal(game.signal.aborted, false);
     t.mock.timers.tick(1000);
@@ -859,7 +986,7 @@ describe("game timers and signal", () => {
   });
 
   it("clears timers and aborts the signal for good when the game closes", async (t) => {
-    const { games, errors, open } = await setup(t);
+    const { net, errors, open } = await setup(t);
     const game = open();
     const seen: number[] = [];
     game.every(100, () => {
@@ -874,7 +1001,7 @@ describe("game timers and signal", () => {
     assert.equal(seen.length, 1);
     assert.ok(errors.some((e) => String(e).includes("tick failed")));
     assert.ok(errors.some((e) => String(e).includes("async failed")));
-    games.receive("am:close", { k: "K1" });
+    net.push("close", { k: "K1" });
     assert.equal(game.signal.aborted, true);
     t.mock.timers.tick(1000);
     assert.equal(seen.length, 1);
@@ -886,18 +1013,18 @@ describe("game timers and signal", () => {
   });
 
   it("clears timers when the bot stops hosting", async (t) => {
-    const { games, open } = await setup(t);
+    const { link, open } = await setup(t);
     const game = open();
     let runs = 0;
     game.every(100, () => runs++);
-    games.stop();
+    link.close();
     t.mock.timers.tick(1000);
     assert.equal(runs, 0);
     assert.equal(game.signal.aborted, true);
   });
 });
 
-function ws2Drops(frames: Frame[], limit: number, cost: (f: Frame) => number): number {
+function meterDrops(frames: Frame[], limit: number, cost: (f: Frame) => number): number {
   let at = Number.NEGATIVE_INFINITY;
   let used = 0;
   let drops = 0;
@@ -912,31 +1039,40 @@ function ws2Drops(frames: Frame[], limit: number, cost: (f: Frame) => number): n
   return drops;
 }
 
-const fanOf = (f: Frame) => (Array.isArray(f.d.to) ? f.d.to.length : 1);
+const roomCost = (f: Frame) => (f.e === "state" || (f.e === "event" && f.d.to === undefined) ? f.bytes : 0);
 
-describe("pacing against ws2's fixed one-second meters", () => {
+function seatCost(sid: string): (f: Frame) => number {
+  return (f) => {
+    if (f.e === "event") return f.d.to === sid || (Array.isArray(f.d.to) && f.d.to.includes(sid)) ? f.bytes : 0;
+    if (f.e !== "view") return 0;
+    const section = (f.d.v as Record<string, unknown>)[sid];
+    return section === undefined ? 0 : Buffer.byteLength(JSON.stringify(section)) + sid.length + 8;
+  };
+}
+
+describe("pacing against the server's fixed one-second meters", () => {
   for (const size of [26_000, 50_000, 60_000]) {
     it(`never overruns a room with a ${size} byte state changing every tick`, async (t) => {
-      const { rt, games, opened } = await setup(t);
-      games.receive("am:open", { k: "K1", locale: "en-US", started: true, players: [ANN] });
+      const { net, opened } = await setup(t);
+      net.push("open", { k: "K1", locale: "en-US", started: true, players: [ANN] });
       const game = opened[0]!;
       for (let step = 0; step < 100; step++) {
         game.state.board = String(step % 10).repeat(size);
         t.mock.timers.tick(TICK);
       }
-      const frames = rt.sent.filter((f) => f.e === "am:state");
+      const frames = net.sent.filter((f) => f.e === "state");
       assert.ok(frames.length >= 8, `${frames.length} frames in 10 s`);
-      assert.equal(ws2Drops(frames, LIMITS.bytes, (f) => f.bytes), 0);
-      assert.equal(ws2Drops(frames, LIMITS.frames, () => 1), 0);
+      assert.equal(meterDrops(frames, LIMITS.bytes, (f) => f.bytes), 0);
+      assert.equal(meterDrops(frames, LIMITS.frames, () => 1), 0);
       for (let i = 0; i < 20; i++) t.mock.timers.tick(TICK);
-      const last = rt.sent.filter((f) => f.e === "am:state").at(-1);
+      const last = net.sent.filter((f) => f.e === "state").at(-1);
       assert.deepEqual(last?.d.f, game.state);
     });
   }
 
-  it("never overruns the application with big states in many rooms, and serves every room", async (t) => {
-    const { rt, games, opened } = await setup(t);
-    for (let r = 0; r < 5; r++) games.receive("am:open", { k: `R${r}`, locale: "en-US", started: true, players: [ANN, BOB] });
+  it("never overruns the application, a room or a player with big states in many rooms, and serves every room", async (t) => {
+    const { net, opened } = await setup(t);
+    for (let r = 0; r < 5; r++) net.push("open", { k: `R${r}`, locale: "en-US", started: true, players: [ANN, BOB] });
     for (let step = 0; step < 150; step++) {
       for (const game of opened) {
         game.state.board = String(step % 10).repeat(40_000);
@@ -945,57 +1081,53 @@ describe("pacing against ws2's fixed one-second meters", () => {
       }
       t.mock.timers.tick(TICK);
     }
-    const frames = rt.sent.filter((f) => f.e.startsWith("am:") && f.e !== "am:ready");
-    const cost = (f: Frame) => f.bytes * (f.e === "am:event" ? fanOf(f) : 1);
-    assert.equal(ws2Drops(frames, LIMITS.appBytes, cost), 0);
-    assert.equal(ws2Drops(frames, LIMITS.appFrames, () => 1), 0);
+    const frames = net.sent.filter((f) => f.e === "state" || f.e === "view" || f.e === "event");
+    assert.equal(meterDrops(frames, LIMITS.appBytes, (f) => f.bytes), 0);
+    assert.equal(meterDrops(frames, LIMITS.appFrames, () => 1), 0);
     for (const game of opened) {
       const mine = frames.filter((f) => f.d.k === game.key);
-      assert.equal(ws2Drops(mine, LIMITS.bytes, cost), 0);
-      assert.ok(mine.filter((f) => f.e === "am:state").length >= 3, `${game.key} was starved`);
+      assert.equal(meterDrops(mine, LIMITS.bytes, roomCost), 0);
+      for (const sid of ["s1", "s2"]) assert.equal(meterDrops(mine, LIMITS.seatBytes, seatCost(sid)), 0);
+      assert.ok(mine.filter((f) => f.e === "state").length >= 3, `${game.key} was starved`);
     }
   });
 });
 
 describe("games that open with players seated or mid-match", () => {
   async function hosted(t: TestContext) {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
-    const session = fakeSession();
-    const rt = new FakeRealtime(session);
+    const { net, games } = host(t);
     const seen: string[] = [];
-    const games = new HostedGames({ realtime: rt, session, failed: () => {}, ...publishing() });
     games.define({ client: "client" }, (game) => {
       seen.push(`open ${game.key} ${game.resumed}`);
       game.on("join", ({ player }) => seen.push(`join ${player.sid}`));
       game.on("start", () => seen.push(`start ${game.key}`));
     });
+    net.open();
     await settle();
-    return { rt, games, seen };
+    return { net, games, seen };
   }
 
   it("fires join for every player already in the room, then start when the match runs", async (t) => {
-    const { games, seen } = await hosted(t);
-    games.receive("am:open", { k: "K1", locale: "en-US", started: true, players: [ANN, BOB] });
-    games.receive("am:open", { k: "K2", locale: "en-US", started: false, players: [CEM] });
+    const { net, seen } = await hosted(t);
+    net.push("open", { k: "K1", locale: "en-US", started: true, players: [ANN, BOB] });
+    net.push("open", { k: "K2", locale: "en-US", started: false, players: [CEM] });
     assert.deepEqual(seen, ["open K1 false", "join s1", "join s2", "start K1", "open K2 false", "join s3"]);
   });
 
   it("does the same for a resumed game, and only calls a game resumed when the server sent its state", async (t) => {
-    const { games, seen } = await hosted(t);
-    games.receive("am:open", { k: "K1", locale: "en-US", started: true, resume: 1, players: [ANN], state: { f: { a: 1 }, ps: [] }, views: {} });
-    games.receive("am:open", { k: "K2", locale: "en-US", started: true, resume: 1, players: [BOB] });
-    games.receive("am:open", { k: "K3", locale: "en-US", started: false, resume: 1, players: [CEM], state: { f: null, ps: [] }, views: {} });
+    const { net, seen } = await hosted(t);
+    net.push("open", { k: "K1", locale: "en-US", started: true, resume: 1, players: [ANN], state: { f: { a: 1 }, ps: [] }, views: {} });
+    net.push("open", { k: "K2", locale: "en-US", started: true, resume: 1, players: [BOB] });
+    net.push("open", { k: "K3", locale: "en-US", started: false, resume: 1, players: [CEM], state: { f: null, ps: [] }, views: {} });
     assert.deepEqual(seen, ["open K1 true", "join s1", "start K1", "open K2 false", "join s2", "start K2", "open K3 false", "join s3"]);
   });
 
   it("asks the server for its copy of the games only when the process holds none", async (t) => {
-    const { rt, games } = await hosted(t);
-    assert.deepEqual(rt.frames("am:ready"), [{ client: HASH, v: 2, resume: true }]);
-    games.receive("am:open", { k: "K1", locale: "en-US", started: false, players: [ANN] });
-    games.down();
-    games.up();
-    await settle();
-    assert.deepEqual(rt.frames("am:ready")[1], { client: HASH, v: 2 });
+    const { net } = await hosted(t);
+    assert.deepEqual(net.frames("hello"), [{ client: HASH, resume: true }]);
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN] });
+    await reconnect(t, net);
+    assert.deepEqual(net.frames("hello")[1], { client: HASH });
   });
 });
 
@@ -1057,46 +1189,43 @@ describe("the AGENTS.md game example", () => {
   };
 
   it("runs a fresh match, and picks up a resumed one mid-match without losing anything", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
-    const session = fakeSession();
-    const rt = new FakeRealtime(session);
-    const errors: unknown[] = [];
+    const { net, games, errors } = host(t);
     const opened: Game[] = [];
-    const games = new HostedGames({ realtime: rt, session, failed: (e) => errors.push(e), ...publishing() });
     games.define<State, View>({ client: "client" }, (game) => {
       opened.push(game);
       handler(game);
     });
+    net.open();
     await settle();
     await settle();
-    games.receive("am:open", { k: "K1", locale: "en-US", started: false, players: [ANN, BOB] });
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN, BOB] });
     const game = opened[0]!;
     assert.deepEqual(game.state, { scores: { s1: 0, s2: 0 }, bonus: "", endsAt: 0 });
     assert.equal(game.view("s1").typed, "");
-    games.receive("am:start", { k: "K1" });
+    net.push("start", { k: "K1" });
     assert.equal(game.state.endsAt, game.now() + 60_000);
-    games.receive("am:in", { k: "K1", s: "s1", u: "u1", n: "submit", d: { w: "zz", rw: "ZZ", ok: true } });
-    games.receive("am:in", { k: "K1", s: "s2", u: "u2", n: "submit", d: { w: "xq", rw: "XQ", ok: false } });
-    games.receive("am:in", { k: "K1", s: "s2", u: "u2", n: "typing", d: "HEL" });
+    net.push("submit", { k: "K1", s: "s1", u: "u1", w: "zz", rw: "ZZ", ok: true, fo: false, cat: [] });
+    net.push("submit", { k: "K1", s: "s2", u: "u2", w: "xq", rw: "XQ", ok: false, fo: false, cat: [] });
+    net.push("in", { k: "K1", s: "s2", u: "u2", n: "typing", d: "HEL" });
     assert.ok((game.state.scores.s1 ?? 0) >= 2);
     assert.equal(game.view("s2").typed, "HEL");
     for (let i = 0; i < 600; i++) t.mock.timers.tick(TICK);
     await settle();
-    assert.deepEqual(rt.frames("am:end"), [{ k: "K1", r: ["s1"] }], "spectators aren't ranked");
-    assert.ok(rt.frames("am:event").some((e) => e.n === "nope" && e.to === "s2"));
-    games.receive("am:stop", { k: "K1" });
+    assert.deepEqual(net.frames("end"), [{ k: "K1", r: ["s1"] }], "spectators aren't ranked");
+    assert.ok(net.frames("event").some((e) => e.n === "nope" && e.to === "s2"));
+    net.push("stop", { k: "K1" });
     assert.equal(game.state.endsAt, 0);
-    games.receive("am:start", { k: "K1" });
+    net.push("start", { k: "K1" });
     assert.deepEqual(game.state.scores, { s1: 0, s2: 0 }, "a new match starts from zero");
     const endsAt = Date.now() + 30_000;
-    games.receive("am:open", { k: "K2", locale: "en-US", started: true, resume: 1, players: [ANN, BOB], state: { f: { scores: { s1: 7 }, bonus: "A", endsAt }, ps: [] }, views: { s1: { f: { typed: "AB" }, ps: [] } } });
+    net.push("open", { k: "K2", locale: "en-US", started: true, resume: 1, players: [ANN, BOB], state: { f: { scores: { s1: 7 }, bonus: "A", endsAt }, ps: [] }, views: { s1: { f: { typed: "AB" }, ps: [] } } });
     const resumed = opened[1]!;
     assert.deepEqual(resumed.state, { scores: { s1: 7, s2: 0 }, bonus: "A", endsAt });
     assert.equal(resumed.view("s1").typed, "AB");
     for (let i = 0; i < 300; i++) t.mock.timers.tick(TICK);
     await settle();
-    assert.deepEqual(rt.frames("am:end")[1], { k: "K2", r: ["s1"] });
-    games.receive("am:open", { k: "K3", locale: "en-US", started: false, resume: 1, players: [ANN], state: { f: { scores: { s1: 3 }, bonus: "B", endsAt: Date.now() - 1_000 }, ps: [] }, views: {} });
+    assert.deepEqual(net.frames("end")[1], { k: "K2", r: ["s1"] });
+    net.push("open", { k: "K3", locale: "en-US", started: false, resume: 1, players: [ANN], state: { f: { scores: { s1: 3 }, bonus: "B", endsAt: Date.now() - 1_000 }, ps: [] }, views: {} });
     assert.deepEqual(opened[2]?.state, { scores: { s1: 0 }, bonus: "", endsAt: 0 }, "a game resumed between matches starts clean");
     assert.deepEqual(errors, []);
   });
@@ -1104,39 +1233,31 @@ describe("the AGENTS.md game example", () => {
 
 describe("events, ending and uploads", () => {
   it("leaves out event targets that left the room and drops an event with none left", async (t) => {
-    const { rt, games, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open();
     assert.equal(game.emit("both", { x: 1 }, { to: ["s1", "s2", "nobody"] }), true);
     assert.equal(game.emit("solo", {}, { to: "s2" }), true);
-    games.receive("am:leave", { k: "K1", s: "s2" });
+    net.push("leave", { k: "K1", s: "s2" });
     assert.equal(game.emit("gone", {}, { to: "s2" }), false);
     t.mock.timers.tick(TICK);
-    assert.deepEqual(rt.frames("am:event"), [{ k: "K1", n: "both", d: { x: 1 }, to: "s1" }]);
+    assert.deepEqual(net.frames("event"), [{ k: "K1", n: "both", d: { x: 1 }, to: "s1" }]);
   });
 
-  it("says so clearly when the game server link is down at the end", async (t) => {
-    const { rt, open } = await setup(t);
+  it("says so clearly when the connection to the game server is down at the end", async (t) => {
+    const { net, open } = await setup(t);
     const game = open();
-    rt.reply = (e) => (e === "am:end" ? { ok: false, reason: "down" } : { ok: true });
+    net.drop(1006);
     await assert.rejects(game.end(["s1"]), { code: "GAME_SERVER_DOWN" });
   });
 
   it("waits as long as the upload limit asks before trying again", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
-    const session = fakeSession();
-    const rt = new FakeRealtime(session);
     let calls = 0;
-    const games = new HostedGames({
-      realtime: rt,
-      session,
-      budget: new AppBudget(),
-      failed: () => {},
+    const { games } = host(t, {
       publish: async () => {
         calls++;
         if (calls === 1) throw new WordBombError("RATE_LIMITED", "client bundle upload: wait", 429, 300_000);
         return HASH;
       },
-      watch: () => () => {},
     });
     games.define({ client: "client" }, () => {});
     await settle();
@@ -1149,45 +1270,9 @@ describe("events, ending and uploads", () => {
   });
 });
 
-describe("reconnect announce", () => {
-  it("checks the bundle again before announcing after a reconnect, and announces the last one if that fails", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
-    const session = fakeSession();
-    const rt = new FakeRealtime(session);
-    let calls = 0;
-    let broken = false;
-    const games = new HostedGames({
-      realtime: rt,
-      session,
-      budget: new AppBudget(),
-      failed: () => {},
-      publish: async () => {
-        calls++;
-        if (broken) throw new WordBombError("INVALID", "client bundle: no index.html");
-        return HASH;
-      },
-      watch: () => () => {},
-    });
-    games.define({ client: "client" }, () => {});
-    await settle();
-    await settle();
-    games.up();
-    await settle();
-    await settle();
-    assert.equal(calls, 2);
-    assert.equal(rt.frames("am:ready").length, 2);
-    broken = true;
-    games.up();
-    await settle();
-    await settle();
-    assert.equal(calls, 3);
-    assert.deepEqual(rt.frames("am:ready")[2], { client: HASH, v: 2, resume: true });
-  });
-});
-
 describe("listener errors", () => {
   it("routes errors from game listeners to the error event, sync and async", async (t) => {
-    const { games, errors, open } = await setup(t);
+    const { net, errors, open } = await setup(t);
     const game = open();
     game.on("join", () => {
       throw new Error("join listener broke");
@@ -1195,8 +1280,8 @@ describe("listener errors", () => {
     game.on("start", async () => {
       throw new Error("start listener broke");
     });
-    games.receive("am:join", { k: "K1", p: CEM });
-    games.receive("am:start", { k: "K1" });
+    net.push("join", { k: "K1", p: CEM });
+    net.push("start", { k: "K1" });
     await settle();
     assert.deepEqual(errors.map((e) => String(e)), ["Error: join listener broke", "Error: start listener broke"]);
   });
@@ -1237,137 +1322,133 @@ describe("the README game example", () => {
   };
 
   it("resets scores each match, ranks only players, and keeps a resumed match's deadline", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
-    const session = fakeSession();
-    const rt = new FakeRealtime(session);
-    const errors: unknown[] = [];
+    const { net, games, errors } = host(t);
     const opened: Array<HostedGame<State>> = [];
-    const games = new HostedGames({ realtime: rt, session, failed: (e) => errors.push(e), ...publishing() });
     games.define<State>({ client: "client" }, (game) => {
       opened.push(game);
       handler(game);
     });
+    net.open();
     await settle();
     await settle();
-    games.receive("am:open", { k: "K1", locale: "en-US", started: false, players: [ANN, BOB, CEM] });
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN, BOB, CEM] });
     const game = opened[0]!;
-    games.receive("am:start", { k: "K1" });
-    games.receive("am:in", { k: "K1", s: "s3", u: "u3", n: "submit", d: { w: "wordy", rw: "WORDY", ok: true } });
-    games.receive("am:in", { k: "K1", s: "s1", u: "u1", n: "submit", d: { w: "ab", rw: "AB", ok: true } });
+    net.push("start", { k: "K1" });
+    net.push("submit", { k: "K1", s: "s3", u: "u3", w: "wordy", rw: "WORDY", ok: true, fo: false, cat: [] });
+    net.push("submit", { k: "K1", s: "s1", u: "u1", w: "ab", rw: "AB", ok: true, fo: false, cat: [] });
     for (let i = 0; i < 600; i++) t.mock.timers.tick(TICK);
     await settle();
-    assert.deepEqual(rt.frames("am:end"), [{ k: "K1", r: ["s3", "s1"] }], "the spectator isn't ranked");
-    games.receive("am:stop", { k: "K1" });
-    games.receive("am:start", { k: "K1" });
+    assert.deepEqual(net.frames("end"), [{ k: "K1", r: ["s3", "s1"] }], "the spectator isn't ranked");
+    net.push("stop", { k: "K1" });
+    net.push("start", { k: "K1" });
     assert.deepEqual(game.state.scores, { s1: 0, s2: 0, s3: 0 });
     const endsAt = Date.now() + 20_000;
-    games.receive("am:open", { k: "K2", locale: "en-US", started: true, resume: 1, players: [ANN], state: { f: { scores: { s1: 9 }, endsAt }, ps: [] }, views: {} });
+    net.push("open", { k: "K2", locale: "en-US", started: true, resume: 1, players: [ANN], state: { f: { scores: { s1: 9 }, endsAt }, ps: [] }, views: {} });
     assert.deepEqual(opened[1]?.state, { scores: { s1: 9 }, endsAt });
     for (let i = 0; i < 200; i++) t.mock.timers.tick(TICK);
     await settle();
-    assert.deepEqual(rt.frames("am:end")[1], { k: "K2", r: ["s1"] }, "the resumed match ends on its own deadline");
-    games.receive("am:open", { k: "K3", locale: "en-US", started: false, resume: 1, players: [ANN], state: { f: { scores: { s1: 4 }, endsAt: Date.now() - 5_000 }, ps: [] }, views: {} });
+    assert.deepEqual(net.frames("end")[1], { k: "K2", r: ["s1"] }, "the resumed match ends on its own deadline");
+    net.push("open", { k: "K3", locale: "en-US", started: false, resume: 1, players: [ANN], state: { f: { scores: { s1: 4 }, endsAt: Date.now() - 5_000 }, ps: [] }, views: {} });
     const between = opened[2]!;
     assert.deepEqual(between.state, { scores: { s1: 0 }, endsAt: 0 }, "a game resumed between matches starts clean");
     let refusals = 2;
-    rt.reply = (e, d) => (e === "am:end" && d.k === "K3" && refusals-- > 0 ? { ok: false, reason: "down" } : { ok: true });
-    games.receive("am:start", { k: "K3" });
+    const plain = net.reply;
+    net.reply = (type, d) => (type === "end" && d.k === "K3" && refusals-- > 0 ? { ok: false, reason: "limited" } : plain(type, d));
+    net.push("start", { k: "K3" });
     assert.equal(between.state.endsAt, Date.now() + 60_000, "the next match gets a whole minute");
     for (let i = 0; i < 600; i++) t.mock.timers.tick(TICK);
     await settle();
-    assert.equal(rt.frames("am:end").filter((f) => f.k === "K3").length, 1);
+    assert.equal(net.frames("end").filter((f) => f.k === "K3").length, 1);
     for (let i = 0; i < 70; i++) {
       t.mock.timers.tick(TICK);
       await settle();
     }
-    assert.equal(rt.frames("am:end").filter((f) => f.k === "K3").length, 3, "a refused end is tried again until it goes through");
-    games.receive("am:stop", { k: "K3" });
+    assert.equal(net.frames("end").filter((f) => f.k === "K3").length, 3, "a refused end is tried again until it goes through");
+    net.push("stop", { k: "K3" });
     for (let i = 0; i < 70; i++) {
       t.mock.timers.tick(TICK);
       await settle();
     }
-    assert.equal(rt.frames("am:end").filter((f) => f.k === "K3").length, 3, "no retries after the match stopped");
+    assert.equal(net.frames("end").filter((f) => f.k === "K3").length, 3, "no retries after the match stopped");
     assert.deepEqual(errors, []);
   });
 });
 
 describe("the room's match counter", () => {
   async function hostedGame(t: TestContext, frame: Record<string, unknown>) {
-    const { games, open } = await setup(t);
+    const { net, open } = await setup(t);
     const game = open(frame);
     const seen: string[] = [];
     game.on("start", () => seen.push("start"));
     game.on("stop", () => seen.push("stop"));
-    const reopen = (next: Record<string, unknown>) => {
-      games.down();
-      games.up();
-      games.receive("am:open", { k: "K1", locale: "en-US", players: [ANN, BOB], resume: 1, ...next });
+    const reopen = async (next: Record<string, unknown>) => {
+      await reconnect(t, net);
+      net.push("open", { k: "K1", locale: "en-US", players: [ANN, BOB], resume: 1, ...next });
     };
-    return { games, game, seen, reopen };
+    return { net, game, seen, reopen };
   }
 
   it("fires stop then start when a match ended and a new one began while away", async (t) => {
     const { game, seen, reopen } = await hostedGame(t, { started: true, match: 3 });
     assert.equal(game.match, 3);
     let signal = game.signal;
-    reopen({ started: true, match: 4 });
+    await reopen({ started: true, match: 4 });
     assert.deepEqual(seen, ["stop", "start"]);
     assert.equal(signal.aborted, true, "the old match's timers and signal end");
     assert.equal(game.match, 4);
     signal = game.signal;
-    reopen({ started: false, match: 6 });
+    await reopen({ started: false, match: 6 });
     assert.deepEqual(seen, ["stop", "start", "stop"]);
     assert.equal(signal.aborted, true);
   });
 
   it("fires only start when the game wasn't in a match, and nothing when the match is the same", async (t) => {
-    const { games, game, seen, reopen } = await hostedGame(t, { started: false, match: 2 });
-    reopen({ started: true, match: 3 });
+    const { net, game, seen, reopen } = await hostedGame(t, { started: false, match: 2 });
+    await reopen({ started: true, match: 3 });
     assert.deepEqual(seen, ["start"]);
-    reopen({ started: true, match: 3 });
+    await reopen({ started: true, match: 3 });
     assert.deepEqual(seen, ["start"]);
-    games.receive("am:stop", { k: "K1" });
-    games.receive("am:start", { k: "K1" });
-    assert.equal(game.match, 4, "counts the starts it saw");
-    games.receive("am:stop", { k: "K1", match: 4 });
-    games.receive("am:start", { k: "K1", match: 5 });
+    net.push("stop", { k: "K1", match: 3 });
+    net.push("start", { k: "K1", match: 4 });
+    assert.equal(game.match, 4);
+    net.push("stop", { k: "K1", match: 4 });
+    net.push("start", { k: "K1", match: 5 });
     assert.equal(game.match, 5, "takes the server's counter when start and stop carry it");
-    reopen({ started: true, match: 5 });
+    await reopen({ started: true, match: 5 });
     assert.deepEqual(seen, ["start", "stop", "start", "stop", "start"]);
   });
 
   it("ends the old match when a start with a newer counter arrives before the room is handed back", async (t) => {
-    const { games, game, reopen } = await hostedGame(t, { started: true, match: 3 });
+    const { net, game } = await hostedGame(t, { started: true, match: 3 });
     const seen: string[] = [];
     game.on("stop", () => seen.push(`stop@${game.match}`));
     game.on("start", () => seen.push(`start@${game.match}`));
     const before = game.signal;
-    games.down();
-    games.up();
-    games.receive("am:start", { k: "K1", match: 4 });
-    reopen({ started: true, match: 4 });
+    await reconnect(t, net);
+    net.push("start", { k: "K1", match: 4 });
+    net.push("open", { k: "K1", locale: "en-US", players: [ANN, BOB], resume: 1, started: true, match: 4 });
     assert.deepEqual(seen, ["stop@3", "start@4"]);
     assert.equal(before.aborted, true, "the old match's timers and signal end");
     assert.equal(game.match, 4);
   });
 
   it("reads the old counter inside stop and the new one inside start", async (t) => {
-    const { games, game, reopen } = await hostedGame(t, { started: true, match: 3 });
+    const { net, game, reopen } = await hostedGame(t, { started: true, match: 3 });
     const seen: string[] = [];
     game.on("stop", () => seen.push(`stop@${game.match}`));
     game.on("start", () => seen.push(`start@${game.match}`));
-    games.receive("am:stop", { k: "K1", match: 3 });
-    games.receive("am:start", { k: "K1", match: 4 });
-    reopen({ started: true, match: 5 });
+    net.push("stop", { k: "K1", match: 3 });
+    net.push("start", { k: "K1", match: 4 });
+    await reopen({ started: true, match: 5 });
     assert.deepEqual(seen, ["stop@3", "start@4", "stop@4", "start@5"]);
   });
 
   it("falls back to the started flag when the server sends no counter", async (t) => {
     const { game, seen, reopen } = await hostedGame(t, { started: true });
     assert.equal(game.match, 0);
-    reopen({ started: true });
+    await reopen({ started: true });
     assert.deepEqual(seen, []);
-    reopen({ started: false });
+    await reopen({ started: false });
     assert.deepEqual(seen, ["stop"]);
   });
 });

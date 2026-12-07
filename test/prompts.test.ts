@@ -1,29 +1,35 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { WordBombError } from "../src/errors.js";
-import { AppBudget } from "../src/pace.js";
+import { AppLink } from "../src/link.js";
 import { PromptFeed, type FedPrompt, type PromptAsk, type PromptFeeder } from "../src/prompts.js";
-import { FakeRealtime, fakeSession } from "./fakes.js";
+import { FakeNet, fakeSession, LIMITS } from "./fakes.js";
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+const NO_LANGUAGE = { shape: () => null, fits: () => true };
 
-function setup(feeder: PromptFeeder, mode = true) {
-  const session = fakeSession({ mode });
-  const rt = new FakeRealtime(session);
+async function setup(t: TestContext, feeder: PromptFeeder) {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
+  const net = new FakeNet(t);
+  const session = fakeSession();
   const errors: unknown[] = [];
-  const budget = new AppBudget();
-  const feed = new PromptFeed({ realtime: rt, session, budget, failed: (e) => errors.push(e) });
+  const link = new AppLink({ session, failed: (e) => errors.push(e) });
+  const feed = new PromptFeed({ link, failed: (e) => errors.push(e), language: NO_LANGUAGE });
   feed.define(feeder);
-  const need = (n: number, languages: string[] = ["en-US"], k = "K1") => feed.receive("am:need", { k, n, languages });
-  return { rt, errors, feed, need, budget };
+  net.open();
+  await settle();
+  net.clear();
+  let seq = 0;
+  const need = (n: number, languages: string[] = ["en-US"], k = "K1") => net.push("need", { k, i: ++seq, n, languages });
+  return { net, link, session, errors, feed, need };
 }
 
 const codes = (errors: unknown[]) => errors.map((e) => (e instanceof WordBombError ? e.code : "?"));
 
 describe("bot.prompts", () => {
-  it("answers each am:need with am:prompts in the wire shape, at most the asked count", async () => {
+  it("answers each need with prompts in the wire shape, at most the asked count", async (t) => {
     const asks: PromptAsk[] = [];
-    const { rt, errors, need } = setup((ask) => {
+    const { net, errors, need } = await setup(t, (ask) => {
       asks.push(ask);
       return [
         { syllable: " ing " },
@@ -37,17 +43,33 @@ describe("bot.prompts", () => {
     await settle();
     assert.deepEqual(asks, [{ room: "K1", count: 4, languages: ["en-US", "tr-TR"] }]);
     assert.ok(Object.isFrozen(asks[0]));
-    assert.deepEqual(rt.frames("am:prompts"), [{
+    assert.deepEqual(net.frames("prompts"), [{
       k: "K1",
+      i: 1,
       p: [{ s: "ing" }, { s: "UN", m: "starts", l: "tr-TR" }, { s: "ER" }, { q: "Capital of Peru?", a: ["LIMA", "Lima"], l: "en-US" }],
     }]);
     assert.deepEqual(codes(errors), ["INVALID"]);
     assert.match(String(errors[0]), /returned more prompts than the room asked for/);
   });
 
-  it("caps an ask at 32 and sends nothing for an empty answer", async () => {
+  it("names the ask each answer is for and skips an ask without an id", async (t) => {
+    let calls = 0;
+    const { net, need } = await setup(t, () => {
+      calls++;
+      return [{ syllable: "AN" }];
+    });
+    net.push("need", { k: "K1", n: 3, languages: ["en-US"] });
+    await settle();
+    assert.equal(calls, 0);
+    need(3, ["en-US"], "K1");
+    need(3, ["en-US"], "K2");
+    await settle();
+    assert.deepEqual(net.frames("prompts").map((f) => [f.k, f.i]), [["K1", 1], ["K2", 2]]);
+  });
+
+  it("caps an ask at 32 and sends nothing for an empty answer", async (t) => {
     const asks: PromptAsk[] = [];
-    const { rt, need } = setup((ask) => {
+    const { net, need } = await setup(t, (ask) => {
       asks.push(ask);
       return asks.length === 1 ? Array.from({ length: 40 }, () => ({ syllable: "AN" })) : asks.length === 2 ? [] : null;
     });
@@ -61,12 +83,12 @@ describe("bot.prompts", () => {
     await settle();
     assert.equal(asks[0]?.count, 32);
     assert.equal(asks.length, 3);
-    const sent = rt.frames("am:prompts");
+    const sent = net.frames("prompts");
     assert.equal(sent.length, 1);
     assert.equal((sent[0]?.p as unknown[]).length, 32);
   });
 
-  it("skips prompts the server would refuse and reports each rule once", async () => {
+  it("skips prompts the server would refuse and reports each rule once", async (t) => {
     const bad: unknown[] = [
       { syllable: "" },
       { syllable: "ABCDEFG" },
@@ -81,10 +103,10 @@ describe("bot.prompts", () => {
       "ING",
       null,
     ];
-    const { rt, errors, need } = setup(() => [...(bad as FedPrompt[]), { syllable: "OK" }]);
+    const { net, errors, need } = await setup(t, () => [...(bad as FedPrompt[]), { syllable: "OK" }]);
     need(32);
     await settle();
-    assert.deepEqual(rt.frames("am:prompts"), [{ k: "K1", p: [{ s: "OK" }] }]);
+    assert.deepEqual(net.frames("prompts"), [{ k: "K1", i: 1, p: [{ s: "OK" }] }]);
     assert.ok(errors.length >= 8);
     assert.ok(codes(errors).every((c) => c === "INVALID"));
     const before = errors.length;
@@ -93,10 +115,10 @@ describe("bot.prompts", () => {
     assert.equal(errors.length, before);
   });
 
-  it("asks one room once at a time and reports a failing feeder without stopping the feed", async () => {
+  it("asks one room once at a time and reports a failing feeder without stopping the feed", async (t) => {
     let release: () => void = () => {};
     let calls = 0;
-    const { rt, errors, need } = setup(async () => {
+    const { net, errors, need } = await setup(t, async () => {
       const call = ++calls;
       if (call === 1) await new Promise<void>((resolve) => (release = resolve));
       if (call === 2) throw new Error("feeder broke");
@@ -113,107 +135,109 @@ describe("bot.prompts", () => {
     release();
     await settle();
     await settle();
-    assert.deepEqual(rt.frames("am:prompts"), [{ k: "K1", p: [{ s: "AN" }] }]);
+    assert.deepEqual(net.frames("prompts"), [{ k: "K1", i: 1, p: [{ s: "AN" }] }]);
     need(5);
     await settle();
     assert.equal(calls, 3);
-    assert.equal(rt.frames("am:prompts").length, 2);
+    assert.equal(net.frames("prompts").length, 2);
   });
 
-  it("refuses a feeder that doesn't return a list", async () => {
-    const { rt, errors, need } = setup(() => "ING" as unknown as FedPrompt[]);
+  it("refuses a feeder that doesn't return a list", async (t) => {
+    const { net, errors, need } = await setup(t, () => "ING" as unknown as FedPrompt[]);
     need(5);
     await settle();
-    assert.deepEqual(rt.frames("am:prompts"), []);
+    assert.deepEqual(net.frames("prompts"), []);
     assert.deepEqual(codes(errors), ["INVALID"]);
   });
 
-  it("turns the server's prompt drops into errors", () => {
-    const { errors, feed } = setup(() => []);
-    feed.receive("am:drop", { k: "K1", kind: "prompts", reason: "limited" });
-    feed.receive("am:drop", { k: "K1", kind: "prompts", reason: "invalid", i: [0, 2] });
-    feed.receive("am:drop", { k: "K1", kind: "prompts", reason: "unasked" });
-    feed.receive("am:drop", { k: "K1", kind: "prompts", reason: "unasked", i: [3] });
-    feed.receive("am:drop", { k: "K1", kind: "prompts", reason: "room" });
-    feed.receive("am:drop", { k: "K1", kind: "prompts", reason: "busy" });
-    feed.receive("am:drop", { k: "K1", kind: "prompts", reason: "full" });
+  it("turns the server's prompt drops into errors and leaves game drops to hosted games", async (t) => {
+    const { net, errors } = await setup(t, () => []);
+    net.push("drop", { k: "K1", kind: "state", reason: "invalid" });
+    net.push("drop", { k: "K1", kind: "prompts", reason: "limited" });
+    net.push("drop", { k: "K1", kind: "prompts", reason: "invalid", i: [0, 2] });
+    net.push("drop", { k: "K1", kind: "prompts", reason: "unasked" });
+    net.push("drop", { k: "K1", kind: "prompts", reason: "unasked", i: [3] });
+    net.push("drop", { k: "K1", kind: "prompts", reason: "room" });
+    net.push("drop", { k: "K1", kind: "prompts", reason: "busy" });
+    net.push("drop", { k: "K1", kind: "prompts", reason: "full" });
     assert.deepEqual(codes(errors), ["RATE_LIMITED", "INVALID", "INVALID", "INVALID", "INVALID", "RATE_LIMITED", "RATE_LIMITED"]);
     assert.match((errors[1] as Error).message, /at 0, 2/);
     assert.match((errors[2] as Error).message, /wasn't waiting for/);
     assert.match((errors[3] as Error).message, /past the count the room asked for at 3/);
   });
 
-  it("is defined once, needs the live connection, and reports MODE_OFF without Game mode", async () => {
-    const { feed, rt } = setup(() => []);
+  it("is defined once and reports MODE_OFF without Game mode", async (t) => {
+    const { feed, link } = await setup(t, () => []);
     assert.throws(() => feed.define(() => []), (e: unknown) => e instanceof WordBombError && e.code === "INVALID");
-    const off = setup(() => [{ syllable: "AN" }], false);
-    assert.deepEqual(codes(off.errors), ["MODE_OFF"]);
-    const session = fakeSession();
-    assert.throws(() => new PromptFeed({ realtime: null, session, budget: new AppBudget(), failed: () => {} }).define(() => []), (e: unknown) => e instanceof WordBombError && e.code === "REALTIME_DOWN");
-    assert.throws(() => new PromptFeed({ realtime: rt, session, budget: new AppBudget(), failed: () => {} }).define("x" as unknown as PromptFeeder), (e: unknown) => e instanceof WordBombError && e.code === "INVALID");
+    assert.throws(() => new PromptFeed({ link, failed: () => {}, language: NO_LANGUAGE }).define("x" as unknown as PromptFeeder), (e: unknown) => e instanceof WordBombError && e.code === "INVALID");
+    const off: unknown[] = [];
+    const offline = new AppLink({ session: fakeSession({ mode: false }), failed: (e) => off.push(e) });
+    new PromptFeed({ link: offline, failed: (e) => off.push(e), language: NO_LANGUAGE }).define(() => [{ syllable: "AN" }]);
+    assert.deepEqual(codes(off), ["MODE_OFF"]);
   });
 
-  it("stops answering after stop()", async () => {
-    let calls = 0;
-    const { rt, feed, need } = setup(() => {
-      calls++;
-      return [{ syllable: "AN" }];
-    });
-    feed.stop();
+  it("sends nothing for an answer that comes after the connection closed", async (t) => {
+    let answer: (fed: FedPrompt[]) => void = () => {};
+    const { net, errors, link, need } = await setup(t, () => new Promise<FedPrompt[]>((resolve) => (answer = resolve)));
     need(5);
     await settle();
-    assert.equal(calls, 0);
-    assert.deepEqual(rt.frames("am:prompts"), []);
+    link.close();
+    answer([{ syllable: "AN" }]);
+    await settle();
+    t.mock.timers.tick(5000);
+    assert.deepEqual(net.frames("prompts"), []);
+    assert.deepEqual(errors, []);
   });
 
   it("shares the application's frame and byte budget with hosted games", async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
-    const { rt, errors, need, budget } = setup(() => [{ syllable: "AN" }]);
-    budget.limit(10, 10_000);
+    const { net, errors, need, link } = await setup(t, () => [{ syllable: "AN" }]);
+    const budget = link.budget;
+    budget.limit({ ...LIMITS, appFrames: 10, appBytes: 10_000 });
     for (let i = 0; i < 8; i++) budget.take(10, Date.now());
     need(3);
     await settle();
-    assert.deepEqual(rt.frames("am:prompts"), []);
+    assert.deepEqual(net.frames("prompts"), []);
     t.mock.timers.tick(1100);
-    assert.deepEqual(rt.frames("am:prompts"), [{ k: "K1", p: [{ s: "AN" }] }]);
+    assert.deepEqual(net.frames("prompts"), [{ k: "K1", i: 1, p: [{ s: "AN" }] }]);
     assert.equal(budget.fits(0, Date.now()), true);
     for (let i = 0; i < 7; i++) budget.take(10, Date.now());
     assert.equal(budget.fits(0, Date.now()), false, "the prompt frame was charged");
-    budget.limit(10, 30);
+    budget.limit({ ...LIMITS, appFrames: 10, appBytes: 30 });
     need(3, ["en-US"], "K2");
     await settle();
-    assert.equal(rt.frames("am:prompts").length, 1);
+    assert.equal(net.frames("prompts").length, 1);
     assert.deepEqual(codes(errors), ["RATE_LIMITED"]);
   });
 
-  it("gets the README example's question to the room within the asked count", async () => {
+  it("gets the README example's question to the room within the asked count", async (t) => {
     const bot = {
       words: {
         syllables: async ({ n, language }: { n: number; language: string; kind: string; count: [number, number] }) =>
           Array.from({ length: n }, (_, i) => ({ syllable: `${language === "en-US" ? "E" : "T"}${String.fromCharCode(65 + i)}`, count: 500 })),
       },
     };
-    const { rt, errors, need } = setup(async ({ count, languages }) => {
+    const { net, errors, need } = await setup(t, async ({ count, languages }) => {
       const language = languages[0] ?? "en-US";
       const quiz = language === "en-US" ? [{ question: "Capital of Peru?", answers: ["LIMA"], language }] : [];
       const n = count - quiz.length;
       const rolls = n > 0 ? await bot.words.syllables({ language, kind: "contains", count: [300, 3000], n }) : [];
-      return [...quiz, ...rolls.map((roll) => ({ syllable: roll.syllable, language }))];
+      return [...quiz, ...rolls.map((roll) => ({ syllable: roll.syllable, count: roll.count, language }))];
     });
     need(24, ["en-US"]);
     need(1, ["en-US"], "K2");
     need(5, ["tr-TR"], "K3");
     await settle();
     await settle();
-    const sent = rt.frames("am:prompts").map((f) => f.p as Array<Record<string, unknown>>);
+    const sent = net.frames("prompts").map((f) => f.p as Array<Record<string, unknown>>);
     assert.equal(sent[0]?.length, 24);
     assert.ok(sent[0]?.some((p) => p.q === "Capital of Peru?"));
     assert.deepEqual(sent[1], [{ q: "Capital of Peru?", a: ["LIMA"], l: "en-US" }]);
     assert.equal(sent[2]?.length, 5);
+    assert.deepEqual(sent[2]?.[0], { s: "TA", c: 500, l: "tr-TR" });
     assert.deepEqual(errors, []);
   });
 
-  it("checks ws2's entry rules before sending, so no prompt costs a strike", async () => {
+  it("checks the server's entry rules before sending, so no prompt costs a strike", async (t) => {
     const fed: FedPrompt[] = [
       { syllable: "A B" },
       { question: "#hashtag?", answers: ["AB"] },
@@ -223,21 +247,37 @@ describe("bot.prompts", () => {
       { question: "Mixed?", answers: ["A", "OK"] },
       { syllable: "ING" },
     ];
-    const { rt, errors, need } = setup(() => fed);
+    const { net, errors, need } = await setup(t, () => fed);
     need(10);
     await settle();
-    assert.deepEqual(rt.frames("am:prompts"), [{ k: "K1", p: [{ q: "Mixed?", a: ["OK"] }, { s: "ING" }] }]);
+    assert.deepEqual(net.frames("prompts"), [{ k: "K1", i: 1, p: [{ q: "Mixed?", a: ["OK"] }, { s: "ING" }] }]);
     assert.equal(errors.length, 3, "one warning per rule");
     assert.ok(codes(errors).every((c) => c === "INVALID"));
   });
 
-  it("keeps one answer under the server's 32 KB a frame", async () => {
+  it("sends a syllable's count as c and skips counts out of range", async (t) => {
+    const fed: FedPrompt[] = [
+      { syllable: "ING", count: 1520 },
+      { syllable: "UN", match: "starts", count: 0 },
+      { syllable: "ER", count: 1_000_001 },
+      { syllable: "AN", count: 2.5 },
+      { syllable: "ON", count: -1 },
+    ];
+    const { net, errors, need } = await setup(t, () => fed);
+    need(10);
+    await settle();
+    assert.deepEqual(net.frames("prompts"), [{ k: "K1", i: 1, p: [{ s: "ING", c: 1520 }, { s: "UN", m: "starts", c: 0 }] }]);
+    assert.deepEqual(codes(errors), ["INVALID"]);
+    assert.match(String(errors[0]), /count is a whole number from 0 to 1000000/);
+  });
+
+  it("keeps one answer under the server's 32 KB a frame", async (t) => {
     const wide = String.fromCharCode(0x4e2d);
     const big = (i: number): FedPrompt => ({ question: `${wide.repeat(110)} ${i}?`, answers: Array.from({ length: 16 }, (_, j) => `${wide.repeat(28)}${String(j).padStart(2, "0")}`) });
-    const { rt, errors, need } = setup(() => Array.from({ length: 32 }, (_, i) => big(i)));
+    const { net, errors, need } = await setup(t, () => Array.from({ length: 32 }, (_, i) => big(i)));
     need(32);
     await settle();
-    const frame = rt.sent.find((f) => f.e === "am:prompts");
+    const frame = net.sent.find((f) => f.e === "prompts");
     assert.ok(frame && frame.bytes <= 32 * 1024);
     const sent = (frame.d.p as unknown[]).length;
     assert.ok(sent > 0 && sent < 32, `${sent} prompts`);

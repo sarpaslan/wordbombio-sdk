@@ -10,7 +10,6 @@ const PAUSED_RETRY = 60000;
 const PING_MS = 15000;
 const PONG_WAIT = 10000;
 const DEAD_CODE = 1006;
-const PING = '{"e":"ping"}';
 const REQUEST_TIMEOUT = 8000;
 const SYLLABLE_MAX = 30;
 
@@ -125,7 +124,7 @@ export class Realtime extends Emitter<RealtimeEvents> {
     this.stopBeat();
     this.beat = setInterval(() => {
       if (this.ws !== ws || this.silence) return;
-      this.sendRaw(PING);
+      this.send("ping", undefined);
       this.silence = setTimeout(() => {
         this.silence = null;
         try {
@@ -144,12 +143,8 @@ export class Realtime extends Emitter<RealtimeEvents> {
   }
 
   send(e: string, d: unknown): boolean {
-    return this.sendRaw(JSON.stringify({ e, d }));
-  }
-
-  sendRaw(json: string): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(json);
+    this.ws.send(JSON.stringify({ e, d }));
     return true;
   }
 

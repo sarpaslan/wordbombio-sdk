@@ -49,21 +49,19 @@ export class Differ {
   overflow = false;
   problem = "";
   private opBytes = 0;
-  private maxOps = 0;
   private maxBytes = 0;
   private root = "";
   private readonly path: PathKey[] = [];
   private readonly stack: object[] = [];
   private readonly meta = new WeakMap<object, Meta>();
 
-  run(prev: unknown, value: unknown, root: string, maxOps: number, maxBytes: number): boolean {
+  run(prev: unknown, value: unknown, root: string, maxBytes: number): boolean {
     this.ops.length = 0;
     this.opBytes = 0;
     this.overflow = prev === undefined;
     this.problem = "";
     this.path.length = 0;
     this.stack.length = 0;
-    this.maxOps = maxOps;
     this.maxBytes = maxBytes;
     this.root = root;
     try {
@@ -255,7 +253,7 @@ export class Differ {
   private set(node: unknown): void {
     if (this.overflow) return;
     const bytes = this.pathBytes() + this.sizeOf(node) + 3;
-    if (this.ops.length >= this.maxOps || this.opBytes + bytes > this.maxBytes) {
+    if (this.opBytes + bytes > this.maxBytes) {
       this.overflow = true;
       return;
     }
@@ -266,7 +264,7 @@ export class Differ {
   private remove(): void {
     if (this.overflow) return;
     const bytes = this.pathBytes() + 2;
-    if (this.ops.length >= this.maxOps || this.opBytes + bytes > this.maxBytes) {
+    if (this.opBytes + bytes > this.maxBytes) {
       this.overflow = true;
       return;
     }
@@ -345,10 +343,14 @@ function put(target: Record<string, unknown>, key: string, value: unknown): void
   Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
 }
 
+const pathKey = (key: unknown) => (typeof key === "string" ? key !== "__proto__" : Number.isInteger(key) && (key as number) >= 0);
+
 function child(container: unknown, key: PathKey, path: readonly PathKey[], create: boolean): unknown {
   if (Array.isArray(container)) {
-    if (typeof key !== "number" || !Number.isInteger(key) || key < 0 || key >= container.length) throw reject(path, "no such array index");
-    return container[key];
+    if (typeof key !== "number") throw reject(path, "an array is walked by index");
+    if (key < container.length) return container[key];
+    if (create) throw reject(path, "no such array index");
+    return undefined;
   }
   if (!isObject(container) || typeof key !== "string") throw reject(path, "can't walk into a value that isn't an object or array");
   if (Object.hasOwn(container, key)) return container[key];
@@ -360,7 +362,7 @@ function child(container: unknown, key: PathKey, path: readonly PathKey[], creat
 
 function applyOne(root: unknown, patch: Patch): unknown {
   const path = patch[0];
-  if (!Array.isArray(path)) throw reject([], "the path isn't an array");
+  if (!Array.isArray(path) || !path.every(pathKey)) throw reject(Array.isArray(path) ? path : [], "a path is string keys (not __proto__) and whole indexes from 0");
   const isSet = patch.length > 1;
   if (!path.length) {
     if (!isSet) throw reject(path, "the root can't be deleted");

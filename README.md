@@ -36,9 +36,9 @@ Every application is one account with three toggles on its Settings page in the 
 
 - **Bot**: it sits in rooms like a player. It joins up to 10 rooms at once (waiting in at most one with no humans in it), plays turns in any language without a dictionary (the server hands it a word on its own turn) and types them like a person, hosts and runs its own rooms, chats, accepts friends, follows invites, plays DM chat games and comes back by itself after drops and server restarts.
 - **Events**: players install it, and it gets live, server-truth game events from every room they play in, posts to them (only installers see it) and can notify and DM them.
-- **Game mode**: hosts pick it in room settings and it runs the room's game: your code owns the rules and the state, and your own web client draws it in players' browsers ([Game modes](#game-modes)). It can also feed the prompts of a classic room ([Prompts from an app](#prompts-from-an-app)).
+- **Game mode**: hosts pick it in room settings and it runs the room's game: your code owns the rules and the state, and your own web client draws it in players' browsers ([Game modes](#game-modes)). It can also feed the prompts of a classic room, from Word Bomb's dictionary or its own ([Prompts from an app](#prompts-from-an-app)).
 
-Both get:
+Bot and Events both get:
 
 - Slash commands defined and handled in one call, from rooms and from DMs.
 - Replies and posts with embeds, buttons and select menus, public or ephemeral.
@@ -50,15 +50,19 @@ Applications never play ranked, placement, tournaments or event rooms, never app
 
 ## Game modes
 
-With Game mode on, a host picks App mode and your application in room settings. The room keeps seats, chat and results, and your process runs the game: it gets the players and what they type, keeps a `state` everyone sees and a private `view` per player, and the package sends only what changed, paced under the server's limits. Your own web client draws it: a folder of HTML, JS and assets that players' browsers download and run sandboxed, so the game can look like anything.
+With Game mode on, hosts pick App mode and your application in room settings, and your process runs the room's game. It comes in two kinds:
+
+- **Drawn**: `bot.mode` gets the players and what they type, keeps a `state` everyone sees and a private `view` per player, and the package sends only what changed, paced under the server's limits. Your own web client draws it: a folder of HTML, JS and assets that players' browsers run sandboxed, so the game can be anything a browser can draw.
+- **Fed**: with no client, Word Bomb plays its classic circle game and your process feeds its prompts with `bot.prompts`, from Word Bomb's dictionary or, with `bot.language`, your own ([Prompts from an app](#prompts-from-an-app)).
+
+The application's Game mode page sets the fewest and most players a room starts with. The process runs anywhere, your own machine included: its connection to the game server goes out from it, notices a dead network within 25 seconds and reconnects by itself.
 
 ```ts
-import { fileURLToPath } from "node:url";
 import { WordBomb } from "@wordbombio/sdk";
 
 const bot = await WordBomb.connect();
 
-bot.mode<{ scores: Record<string, number>; endsAt: number }>({ client: fileURLToPath(new URL("./client", import.meta.url)), watch: true }, (game) => {
+bot.mode<{ scores: Record<string, number>; endsAt: number }>({ client: new URL("./client", import.meta.url), watch: true }, (game) => {
   if (!game.resumed || !game.started) game.state = { scores: {}, endsAt: 0 };
   const ranking = () =>
     [...game.players.values()]
@@ -123,11 +127,11 @@ box.addEventListener("keydown", (e) => {
 });
 ```
 
-`join` and `start` also fire for a game that opens with players seated or mid-match, `game.every` and `game.after` stop with the match, `game.now()` and `wb.now()` share one clock, and `@wordbombio/sdk/wordbomb` types the client's `wb`. Words come from `bot.words` (prompt rolls, single random picks, counts of short patterns), never a dictionary of your own. Complete modes, one repo each: [Meteor Shower](https://github.com/sarpaslan/wordbombio-meteor-shower), [Imposter](https://github.com/sarpaslan/wordbombio-imposter) and [Letter Planet](https://github.com/sarpaslan/wordbombio-letter-planet). The API, the client runtime, the sandbox and the limits are in [AGENTS.md, Game modes](./AGENTS.md#game-modes).
+`join` and `start` also fire for a game that opens with players seated or mid-match, `game.every` and `game.after` stop with the match, `game.now()` and `wb.now()` share one clock, and `@wordbombio/sdk/wordbomb` types the client's `wb`. The player's client gets its own word's verdict the moment the server checks it (`wb.on("verdict")`), so it can show the hit before your state arrives and set it right when it does. `wb.keys` holds the player's key bindings, which the runtime applies in text fields. Words come from `bot.words` (prompt rolls, random picks, counts of short patterns) or your own list with `bot.language`. Complete modes, one repo each: [Meteor Shower](https://github.com/sarpaslan/wordbombio-meteor-shower) (real time, with prediction), [Imposter](https://github.com/sarpaslan/wordbombio-imposter) and [Letter Planet](https://github.com/sarpaslan/wordbombio-letter-planet).
 
-## Prompts from an app
+### Prompts from an app
 
-A Game mode application with no client (no `index.html`) gets Word Bomb's own classic circle game. Hosts pick it on the Apps tile like any other mode; Word Bomb runs the turns, hearts and dictionary, and your code answers when the room runs low on prompts. Turns never wait for it.
+A Game mode application with no client gets Word Bomb's classic circle game: Word Bomb runs the turns, hearts and dictionary, and your code answers when a room runs low on prompts. Turns never wait for it.
 
 ```ts
 bot.prompts(async ({ count, languages }) => {
@@ -135,11 +139,22 @@ bot.prompts(async ({ count, languages }) => {
   const quiz = language === "en-US" ? [{ question: "Capital of Peru?", answers: ["LIMA"], language }] : [];
   const n = count - quiz.length;
   const rolls = n > 0 ? await bot.words.syllables({ language, kind: "contains", count: [300, 3000], n }) : [];
-  return [...quiz, ...rolls.map((roll) => ({ syllable: roll.syllable, language }))];
+  return [...quiz, ...rolls.map((roll) => ({ syllable: roll.syllable, count: roll.count, language }))];
 });
 ```
 
-A room asks for `count` prompts and takes at most that many, so the example rolls only what its own question leaves. Prompts are syllables (`match` of `contains`, `starts` or `ends`) or questions with accepted answers, for any of the room's languages. These rooms give no rewards. [Prompt Ladder](https://github.com/sarpaslan/wordbombio-prompt-ladder) is a complete feed. Rules and limits are in [AGENTS.md, Prompts from an app](./AGENTS.md#prompts-from-an-app).
+A room asks for `count` prompts and takes at most that many. Prompts are syllables (`match` of `contains`, `starts` or `ends`, and the `count` of words that solve it, shown to players) or questions with accepted answers, for any of the room's languages. [5 Letter Prompts](https://github.com/sarpaslan/wordbombio-five-letter-prompts) is a complete feed built from `bot.words.pick` words.
+
+With `bot.language` the rooms play your own dictionary: you set the letters players can type (digits, spaces and punctuation too), the regen bar, the case rule and the longest word, and Word Bomb asks your `check` about every word. In a drawn mode it judges submits instead.
+
+```ts
+const words = new Set(["KALO", "TOKA", "ZUMI"]);
+bot.language({ letters: "AEIKLMNORTUZ'", check: ({ word }) => words.has(word) });
+```
+
+[Custom Dictionary](https://github.com/sarpaslan/wordbombio-custom-dictionary) plays a word list of your own, with prompts and counts built from it.
+
+The full API, the client runtime and its sandbox, limits, close codes and troubleshooting are in [AGENTS.md, Game modes](./AGENTS.md#game-modes).
 
 ## Examples
 

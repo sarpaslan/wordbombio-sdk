@@ -9,11 +9,12 @@ import { EVENTS_OFF_TEXT, REALTIME_CLOSE, WordBombError } from "./errors.js";
 import type { SharedRoomEvents } from "./feed.js";
 import { Http } from "./http.js";
 import { Interactions, type ButtonInteraction, type CommandInteraction } from "./interactions.js";
+import { AppLanguage, type LanguageDef } from "./language.js";
+import { AppLink } from "./link.js";
 import { ImageSlot } from "./media.js";
 import { bundlePublisher, watchBundle } from "./bundle.js";
 import { HostedGames, type ModeDef, type ModeHandler } from "./modes.js";
 import { NotificationFeed, Notifications } from "./notifications.js";
-import { AppBudget } from "./pace.js";
 import { PromptFeed, type PromptFeeder } from "./prompts.js";
 import { Clans, Leaderboards, Matches } from "./reads.js";
 import { Realtime } from "./realtime.js";
@@ -109,12 +110,14 @@ export class WordBomb extends Emitter<BotEvents> {
   private readonly commandRegistry: CommandRegistry;
   private readonly interactions: Interactions;
   private readonly watched: WatchedRooms;
+  private readonly link: AppLink;
   private readonly modes: HostedGames;
   private readonly promptFeed: PromptFeed;
+  private readonly appLanguage: AppLanguage;
   private readonly feed: NotificationFeed;
   private readonly names = new Names();
   private readonly requests = new Map<string, FriendRequest>();
-  private readonly language: string;
+  private readonly defaultLanguage: string;
   private readonly autoplayWith: AutoplayOptions | null;
   private readonly acceptFriends: boolean;
   private readonly followInvites: boolean;
@@ -135,7 +138,7 @@ export class WordBomb extends Emitter<BotEvents> {
     super();
     const env = readEnv();
     const target = resolveTarget(opts.target ?? targetName(env.target));
-    this.language = opts.language?.trim() || env.language;
+    this.defaultLanguage = opts.language?.trim() || env.language;
     const typing = resolveTyping(DEFAULT_TYPING, opts.typing);
     this.autoplayWith = opts.autoplay === true ? {} : opts.autoplay || null;
     if (this.autoplayWith) resolveTyping(typing, this.autoplayWith.typing, "autoplay.typing");
@@ -145,7 +148,7 @@ export class WordBomb extends Emitter<BotEvents> {
       target,
       requireKey(opts.key ?? env.key),
       (e) => this.fail(e),
-      () => this.cutOff("banned"),
+      () => this.cutOff(),
     );
     this.client = new Client(target.gameWs);
     this.session.onToken((token) => {
@@ -175,9 +178,9 @@ export class WordBomb extends Emitter<BotEvents> {
       failed: (e) => this.fail(e),
     });
     this.watched = new WatchedRooms({ realtime: this.realtime, interactions: this.interactions, hub: this.hub, events: () => this.session.capabilities.events });
-    const lobby = new Lobby(this.client, this.language);
+    const lobby = new Lobby(this.client, this.defaultLanguage);
     this.registry = new RoomRegistry(this.client, lobby, {
-      language: this.language,
+      language: this.defaultLanguage,
       keepAlive: opts.keepRoomsAlive !== false,
       typing,
       rejoin: opts.rejoinRooms !== false,
@@ -191,18 +194,12 @@ export class WordBomb extends Emitter<BotEvents> {
     });
     this.rooms = this.registry;
     this.cosmetics = new Cosmetics(this.session, (type, payload) => this.registry.broadcast(type, payload), lobby);
-    this.words = new Words(this.realtime, this.session, this.language);
-    const budget = new AppBudget();
-    this.modes = new HostedGames({
-      realtime: this.realtime,
-      session: this.session,
-      failed: (e) => this.fail(e),
-      budget,
-      publish: bundlePublisher(this.session),
-      watch: watchBundle,
-    });
-    this.promptFeed = new PromptFeed({ realtime: this.realtime, session: this.session, budget, failed: (e) => this.fail(e) });
-    this.chatGames = new ChatGames({ http: this.http, users: this.users, session: this.session, realtime: this.realtime, language: () => this.language, hub: this.hub });
+    this.words = new Words(this.realtime, this.session, this.defaultLanguage);
+    this.link = new AppLink({ session: this.session, failed: (e) => this.fail(e) });
+    this.modes = new HostedGames({ link: this.link, failed: (e) => this.fail(e), publish: bundlePublisher(this.session), watch: watchBundle });
+    this.appLanguage = new AppLanguage({ link: this.link, failed: (e) => this.fail(e) });
+    this.promptFeed = new PromptFeed({ link: this.link, failed: (e) => this.fail(e), language: this.appLanguage });
+    this.chatGames = new ChatGames({ http: this.http, users: this.users, session: this.session, realtime: this.realtime, language: () => this.defaultLanguage, hub: this.hub });
     this.avatar = new ImageSlot(this.http, "avatar");
     this.banner = new ImageSlot(this.http, "banner");
     this.background = new ImageSlot(this.http, "background");
@@ -229,6 +226,10 @@ export class WordBomb extends Emitter<BotEvents> {
     this.promptFeed.define(feeder);
   }
 
+  language(def: LanguageDef): void {
+    this.appLanguage.define(def);
+  }
+
   async notify(user: UserLike, text: string): Promise<void> {
     if (!(await this.session.allows("events"))) throw new WordBombError("EVENTS_OFF", `notifications need events: ${EVENTS_OFF_TEXT}`);
     const body = plain(text, "notification text", NOTIFY_MAX);
@@ -242,8 +243,7 @@ export class WordBomb extends Emitter<BotEvents> {
     await this.registry.leaveAll().catch(() => {});
     this.realtime?.close();
     this.watched.closeAll();
-    this.modes.stop();
-    this.promptFeed.stop();
+    this.link.close();
     this.session.close();
   }
 
@@ -262,25 +262,20 @@ export class WordBomb extends Emitter<BotEvents> {
       this.interactions.resubscribe();
       this.watched.recheck();
       this.chatGames.rejoin();
-      this.modes.up();
       this.emit("realtime.up", undefined);
     });
     rt.on("down", (info) => {
-      this.modes.down();
       if (info.code === REALTIME_CLOSE.BENCHED) {
-        this.fail(new WordBombError("RATE_LIMITED", "the server closed the live connection for a minute because this application sent too much: too many of its game frames were dropped. Hosted games pace themselves, so look for flush() or emit() in a tight loop", undefined, info.retryInMs));
+        this.fail(new WordBombError("RATE_LIMITED", "the server closed the live connection for a minute because this application sent too much", undefined, info.retryInMs));
       } else if (info.code === REALTIME_CLOSE.BOTS_OFF && !this.botsOffTold) {
         this.botsOffTold = true;
         this.fail(new WordBombError("BOTS_DISABLED", "bots and applications are switched off on Word Bomb right now; the live connection tries again every minute"));
       }
       this.emit("realtime.down", info);
     });
-    rt.on("banned", () => this.cutOff("banned"));
-    rt.on("replaced", () => this.cutOff("replaced"));
-    rt.on("closed", () => {
-      this.chatGames.closeAll();
-      this.modes.closeAll();
-    });
+    rt.on("banned", () => this.cutOff());
+    rt.on("replaced", () => this.replaced());
+    rt.on("closed", () => this.chatGames.closeAll());
     rt.connect();
   }
 
@@ -297,13 +292,17 @@ export class WordBomb extends Emitter<BotEvents> {
     this.emit("capabilities", { ...capabilities });
   }
 
-  private cutOff(why: "banned" | "replaced"): void {
+  private cutOff(): void {
     this.chatGames.closeAll();
     this.watched.closeAll();
-    this.modes.stop();
-    this.promptFeed.stop();
-    if (why === "banned") this.emit("banned", undefined);
-    else this.fail(new WordBombError("REPLACED", "another process connected with this key, so this one stopped getting DMs, invites, commands, chat games, watched rooms and hosted games"));
+    this.link.close();
+    this.emit("banned", undefined);
+  }
+
+  private replaced(): void {
+    this.chatGames.closeAll();
+    this.watched.closeAll();
+    this.fail(new WordBombError("REPLACED", "another process opened the live connection with this key, so this one stopped getting DMs, invites, commands, chat games and watched rooms, and bot.words stopped working. Run one process per key"));
   }
 
   private fail(e: unknown): void {
@@ -374,22 +373,6 @@ export class WordBomb extends Emitter<BotEvents> {
       case "cg:state":
       case "cg:tick":
         this.chatGames.receive(e, d);
-        return;
-      case "am:open":
-      case "am:join":
-      case "am:leave":
-      case "am:start":
-      case "am:stop":
-      case "am:close":
-      case "am:in":
-        this.modes.receive(e, d);
-        return;
-      case "am:need":
-        this.promptFeed.receive(e, d);
-        return;
-      case "am:drop":
-        if (str(data.kind) === "prompts") this.promptFeed.receive(e, d);
-        else this.modes.receive(e, d);
         return;
       case "notif":
         this.feed

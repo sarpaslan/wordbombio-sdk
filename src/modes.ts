@@ -1,18 +1,17 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Emitter } from "./emitter.js";
-import { invalid, MODE_OFF_TEXT, refusal, WordBombError } from "./errors.js";
-import { AppBudget, PACE, Window } from "./pace.js";
+import { invalid, refusal, WordBombError } from "./errors.js";
+import type { AppLimits, AppLink } from "./link.js";
+import { Window } from "./pace.js";
 import { applyPatch, Differ, isObject, type Patch } from "./patch.js";
-import { reasonOf, requireRealtime, type Realtime } from "./realtime.js";
-import type { Session } from "./session.js";
-import { list, record, str, wholeNumber } from "./util.js";
+import { reasonOf } from "./realtime.js";
+import { list, oncePerText, record, str, wholeNumber } from "./util.js";
 
 const NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const SYNC_MS = 100;
 const SYNC_MIN = 50;
 const SYNC_MAX = 1000;
-const FRAME_MAX = 65536;
 const RANKING_MAX = 64;
 const EVENT_WAIT_MS = 1000;
 const DROP_STREAK_MS = 2000;
@@ -20,13 +19,10 @@ const DROP_BACKOFF_MS = 250;
 const DROP_BACKOFF_MAX = 5000;
 const BUSY_MS = 1000;
 const QUOTA_REPEAT_MS = 60000;
-const REANNOUNCE_WAIT = 45000;
+const RECHECK_MS = 45000;
 const GRACE_MS = 60000;
-const READY_RETRY_MS = 2000;
-const READY_RETRY_MAX = 15000;
 const PUBLISH_RETRY_MS = 1000;
 const PUBLISH_RETRY_MAX = 60000;
-const PROBLEMS_MAX = 32;
 
 type Shape = Record<string, unknown>;
 type Timer = ReturnType<typeof setTimeout>;
@@ -72,6 +68,7 @@ export interface HostedSubmit<S extends object = Shape, V extends object = Shape
   valid: boolean;
   folded: boolean;
   categories: string[];
+  data: unknown;
 }
 
 export interface HostedGameClosed<S extends object = Shape, V extends object = Shape> {
@@ -94,52 +91,26 @@ export interface EmitOptions {
   to?: string | Iterable<string>;
 }
 
-interface ModeLimits {
-  frames: number;
-  events: number;
-  bytes: number;
-  appFrames: number;
-  appBytes: number;
-  rooms: number;
-  stateMax: number;
-  viewMax: number;
-  eventMax: number;
-  ops: number;
-  targets: number;
-}
-
-const LIMIT_KEYS = ["frames", "events", "bytes", "appFrames", "appBytes", "rooms", "stateMax", "viewMax", "eventMax", "ops", "targets"] as const;
-
-function limitsOf(value: unknown): ModeLimits | null {
-  const r = record(value);
-  const at = (key: keyof ModeLimits) => {
-    const n = r[key];
-    return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 0;
-  };
-  const limits: ModeLimits = {
-    frames: at("frames"),
-    events: at("events"),
-    bytes: at("bytes"),
-    appFrames: at("appFrames"),
-    appBytes: at("appBytes"),
-    rooms: at("rooms"),
-    stateMax: at("stateMax"),
-    viewMax: at("viewMax"),
-    eventMax: at("eventMax"),
-    ops: at("ops"),
-    targets: at("targets"),
-  };
-  return LIMIT_KEYS.every((key) => limits[key] > 0) ? limits : null;
-}
-
-function sameLimits(a: ModeLimits | null, b: ModeLimits): boolean {
-  return !!a && LIMIT_KEYS.every((key) => a[key] === b[key]);
+interface SeatBudget {
+  frames: Window;
+  bytes: Window;
 }
 
 interface RoomBudget {
+  limits: AppLimits;
   frames: Window;
   events: Window;
   bytes: Window;
+  seats: Map<string, SeatBudget>;
+}
+
+interface Charge {
+  count: "frames" | "events" | "views";
+  room: number;
+  seats: ReadonlyArray<readonly [string, number]>;
+  bytes: number;
+  out: number;
+  sends: number;
 }
 
 class GameEvents<S extends object, V extends object> extends Emitter<HostedGameEvents<S, V>> {
@@ -159,15 +130,18 @@ class GameEvents<S extends object, V extends object> extends Emitter<HostedGameE
 interface Doc {
   sent: unknown;
   full: boolean;
-  at: number;
   hold: number;
   drops: number;
   droppedAt: number;
+  fullBytes: number;
+  patchBytes: number;
+  patches: number;
 }
 
 interface ViewSlot extends Doc {
   sid: string;
   value: object;
+  at: number;
 }
 
 interface Queued {
@@ -178,14 +152,10 @@ interface Queued {
 }
 
 interface HostedContext {
+  link: AppLink;
   differ: Differ;
-  send(json: string): boolean;
-  request(e: string, d: unknown): Promise<unknown>;
   failed(e: unknown): void;
   lost(): void;
-  now(): number;
-  limits(): ModeLimits | null;
-  app: AppBudget;
   eventWait(): number;
 }
 
@@ -194,7 +164,7 @@ interface HostedHandle {
   sync(now: number): Step;
   reopen(frame: Record<string, unknown>): void;
   offline(): void;
-  receive(e: string, frame: Record<string, unknown>): void;
+  receive(t: string, frame: Record<string, unknown>): void;
   close(reason: HostedGameClosed["reason"]): void;
 }
 
@@ -213,19 +183,29 @@ function samePlayer(a: HostedPlayer, b: HostedPlayer): boolean {
 }
 
 function doc(): Doc {
-  return { sent: undefined, full: true, at: 0, hold: 0, drops: 0, droppedAt: 0 };
+  return { sent: undefined, full: true, hold: 0, drops: 0, droppedAt: 0, fullBytes: 0, patchBytes: 0, patches: 0 };
 }
 
 function rebuild(log: unknown): Shape | null {
   const l = record(log);
-  const base = isObject(l.f) ? l.f : {};
-  const ops: Patch[] = [];
-  for (const p of list(l.ps)) for (const op of list(p)) if (Array.isArray(op) && Array.isArray(op[0])) ops.push(op.length > 1 ? [op[0], op[1]] : [op[0]]);
+  if (!isObject(l.f)) return null;
+  let value: unknown = l.f;
+  for (const ops of list(l.ps)) {
+    try {
+      value = applyPatch(value, list(ops) as Patch[]);
+    } catch {
+      break;
+    }
+  }
+  return isObject(value) ? value : null;
+}
+
+function attempt(fn: () => unknown, failed: (e: unknown) => void): void {
   try {
-    const value = applyPatch(base, ops);
-    return isObject(value) ? value : null;
-  } catch {
-    return isObject(l.f) ? l.f : null;
+    const result = fn();
+    if (result instanceof Promise) result.catch(failed);
+  } catch (e) {
+    failed(e);
   }
 }
 
@@ -236,10 +216,9 @@ function checkMs(ms: number, min: number): void {
 export class HostedGame<S extends object = Shape, V extends object = Shape> {
   readonly key: string;
   readonly resumed: boolean;
-  private readonly quoted: string;
   private lang: string;
   private running: boolean;
-  private matchNo: number | null;
+  private matchNo: number;
   private current: object;
   private readonly stateDoc = doc();
   private open = true;
@@ -248,9 +227,8 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
   private readonly views = new Map<string, ViewSlot>();
   private readonly events = new GameEvents<S, V>((e) => this.ctx.failed(e));
   private readonly queue: Queued[] = [];
-  private readonly problems = new Set<string>();
+  private readonly firstTime = oncePerText();
   private budget: RoomBudget | null = null;
-  private budgetFor: ModeLimits | null = null;
   private scope = new AbortController();
   private quotas = 0;
   private quotaAt = 0;
@@ -264,7 +242,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
       sync: (now) => game.sync(now),
       reopen: (next) => game.reopen(next),
       offline: () => game.offline(),
-      receive: (e, next) => game.receive(e, next),
+      receive: (t, next) => game.receive(t, next),
       close: (reason) => game.close(reason),
     };
     return { game, handle };
@@ -276,10 +254,9 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     private readonly ctx: HostedContext,
   ) {
     this.key = key;
-    this.quoted = JSON.stringify(key);
     this.lang = str(frame.locale) || "en-US";
     this.running = flag(frame.started);
-    this.matchNo = counter(frame.match);
+    this.matchNo = counter(frame.match) ?? 0;
     this.resumed = flag(frame.resume) && isObject(record(frame.state).f);
     for (const raw of list(frame.players)) {
       const player = playerOf(raw, this.lang);
@@ -289,7 +266,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     if (!this.resumed) return;
     for (const [sid, log] of Object.entries(record(frame.views))) {
       const value = this.roster.has(sid) ? rebuild(log) : null;
-      if (value) this.views.set(sid, { sid, value, ...doc() });
+      if (value) this.views.set(sid, { sid, value, at: 0, ...doc() });
     }
   }
 
@@ -302,7 +279,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
   }
 
   get match(): number {
-    return this.matchNo ?? 0;
+    return this.matchNo;
   }
 
   get isOpen(): boolean {
@@ -343,7 +320,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     if (next !== undefined && !isObject(next)) throw invalid("view", "must be an object");
     let slot = this.views.get(sid);
     if (!slot) {
-      slot = { sid, value: next ?? {}, ...doc() };
+      slot = { sid, value: next ?? {}, at: 0, ...doc() };
       this.views.set(sid, slot);
     } else if (next !== undefined) {
       slot.value = next;
@@ -357,7 +334,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     if (!this.open) return () => {};
     const timer = setTimeout(() => {
       this.timeouts.delete(timer);
-      this.run(fn);
+      attempt(fn, (e) => this.ctx.failed(e));
     }, ms);
     this.timeouts.add(timer);
     return () => {
@@ -369,7 +346,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     checkMs(ms, 1);
     if (typeof fn !== "function") throw invalid("fn", "must be a function");
     if (!this.open) return () => {};
-    const timer = setInterval(() => this.run(fn), ms);
+    const timer = setInterval(() => attempt(fn, (e) => this.ctx.failed(e)), ms);
     this.intervals.add(timer);
     return () => {
       if (this.intervals.delete(timer)) clearInterval(timer);
@@ -381,18 +358,17 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
   }
 
   now(): number {
-    return this.ctx.now();
+    return this.ctx.link.now();
   }
 
   emit(name: string, data?: unknown, options: EmitOptions = {}): boolean {
     if (typeof name !== "string" || !NAME.test(name)) throw invalid("event name", "is 1 to 24 characters of a-z, 0-9 and -, starting with a letter");
-    const limits = this.ctx.limits();
+    const limits = this.ctx.link.limits;
     let to: string[] | null = null;
     if (options.to !== undefined) {
       to = typeof options.to === "string" ? [options.to] : [...options.to];
       if (to.some((sid) => typeof sid !== "string" || !sid)) throw invalid("to", "is a session id or a list of them");
-      if (limits && to.length > limits.targets) throw invalid("to", `is at most ${limits.targets} session ids`);
-      if (!to.length) return false;
+      if (limits && new Set(to).size > limits.targets) throw invalid("to", `lists at most ${limits.targets} players; leave it out to send to everyone`);
     }
     let json: string | undefined;
     if (data !== undefined) {
@@ -408,9 +384,6 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     if (!this.open || !this.live || !limits) return false;
     const targets = to ? this.seated(to) : null;
     if (targets && !targets.length) return false;
-    const { cost } = this.eventFrame(name, json, targets);
-    const most = Math.floor(limits.bytes * PACE);
-    if (cost > most) throw invalid("event", `costs ${cost} bytes (its frame times its ${targets?.length ?? 1} targets), more than a game sends in a second (${most})`);
     const now = Date.now();
     this.prune(now);
     if (this.queue.length >= limits.events) {
@@ -428,38 +401,20 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
       throw invalid("ranking", `is a list of up to ${RANKING_MAX} distinct session ids, best first`);
     }
     this.flush();
-    const reply = record(await this.ctx.request("am:end", { k: this.key, r }));
-    if (reply.ok === true) return;
-    const reason = reasonOf(reply);
-    if (reason === "down") throw new WordBombError("GAME_SERVER_DOWN", `game ${this.key}: Word Bomb's link to the game server is down, so the match didn't end. Try again in a moment`);
-    throw refusal("am:end", reason);
+    const reply = await this.ctx.link.request("end", { k: this.key, r });
+    if (reply.ok !== true) throw refusal("end", reasonOf(reply));
   }
 
   private begin(): void {
     if (!this.open) return;
-    for (const player of [...this.roster.values()]) if (this.roster.get(player.sid) === player) this.events.fire("join", { game: this, player });
-    if (this.open && this.running) this.events.fire("start", { game: this });
+    for (const player of this.roster.values()) this.events.fire("join", { game: this, player });
+    if (this.running) this.events.fire("start", { game: this });
   }
 
   private seated(to: readonly string[]): string[] {
     const out: string[] = [];
     for (const sid of to) if (this.roster.has(sid) && !out.includes(sid)) out.push(sid);
     return out;
-  }
-
-  private eventFrame(name: string, json: string | undefined, to: readonly string[] | null): { frame: string; cost: number } {
-    const target = to ? `,"to":${JSON.stringify(to.length === 1 ? to[0] : to)}` : "";
-    const frame = `{"e":"am:event","d":{"k":${this.quoted},"n":"${name}"${json === undefined ? "" : `,"d":${json}`}${target}}}`;
-    return { frame, cost: Buffer.byteLength(frame) * (to && to.length > 1 ? to.length : 1) };
-  }
-
-  private run(fn: () => unknown): void {
-    try {
-      const result = fn();
-      if (result instanceof Promise) result.catch((e: unknown) => this.ctx.failed(e));
-    } catch (e) {
-      this.ctx.failed(e);
-    }
   }
 
   private endScope(again: boolean): void {
@@ -472,58 +427,72 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
   }
 
   private report(code: "INVALID" | "RATE_LIMITED", text: string): void {
-    if (this.problems.has(text)) return;
-    if (this.problems.size >= PROBLEMS_MAX) this.problems.clear();
-    this.problems.add(text);
-    this.ctx.failed(new WordBombError(code, `game ${this.key}: ${text}`));
+    if (this.firstTime(text)) this.ctx.failed(new WordBombError(code, `game ${this.key}: ${text}`));
   }
 
   private problem(text: string): void {
     this.report("INVALID", `${text}, so it wasn't sent`);
   }
 
-  private roomBudget(limits: ModeLimits): RoomBudget {
-    if (!this.budget || this.budgetFor !== limits) {
-      this.budget = { frames: Window.of(limits.frames), events: Window.of(limits.events), bytes: Window.of(limits.bytes) };
-      this.budgetFor = limits;
-    }
+  private roomBudget(limits: AppLimits): RoomBudget {
+    if (!this.budget || this.budget.limits !== limits) this.budget = { limits, frames: Window.of(limits.frames), events: Window.of(limits.events), bytes: Window.of(limits.bytes), seats: new Map() };
     return this.budget;
   }
 
-  private admit(room: RoomBudget, app: AppBudget, cost: number, event: boolean, now: number): Step | null {
-    if (!(event ? room.events : room.frames).fits(1, now) || !room.bytes.fits(cost, now)) return "room";
-    if (!app.fits(cost, now)) return "app";
+  private seat(room: RoomBudget, sid: string): SeatBudget {
+    let meter = room.seats.get(sid);
+    if (!meter) {
+      meter = { frames: Window.of(room.limits.seatFrames), bytes: Window.of(room.limits.seatBytes) };
+      room.seats.set(sid, meter);
+    }
+    return meter;
+  }
+
+  private admit(room: RoomBudget, charge: Charge, now: number): Step | null {
+    if ((charge.count !== "views" && !room[charge.count].fits(1, now)) || !room.bytes.fits(charge.room, now)) return "room";
+    for (const [sid, bytes] of charge.seats) {
+      const seat = this.seat(room, sid);
+      if (!seat.bytes.fits(bytes, now) || (charge.count === "views" && !seat.frames.fits(1, now))) return "room";
+    }
+    if (!this.ctx.link.budget.fits(charge.bytes, now, charge.out, charge.sends)) return "app";
     return null;
   }
 
-  private charge(room: RoomBudget, app: AppBudget, cost: number, event: boolean, now: number): void {
-    (event ? room.events : room.frames).take(1, now);
-    room.bytes.take(cost, now);
-    app.take(cost, now);
+  private deliver(room: RoomBudget, frame: string, charge: Charge, now: number): Step {
+    const over = this.admit(room, charge, now);
+    if (over) return over;
+    if (!this.ctx.link.send(frame, charge.bytes, charge.out, charge.sends)) return "room";
+    if (charge.count !== "views") room[charge.count].take(1, now);
+    if (charge.room) room.bytes.take(charge.room, now);
+    for (const [sid, bytes] of charge.seats) {
+      const seat = this.seat(room, sid);
+      seat.bytes.take(bytes, now);
+      if (charge.count === "views") seat.frames.take(1, now);
+    }
+    return "sent";
   }
 
   private sync(now: number): Step {
     if (!this.open || !this.live) return "idle";
-    const limits = this.ctx.limits();
-    const app = this.ctx.app;
+    const limits = this.ctx.link.limits;
     if (!limits) return "idle";
     const room = this.roomBudget(limits);
     this.prune(now);
-    let step = this.syncState(now, limits, room, app);
+    let step = this.syncState(now, limits, room);
     if (step === "room" || step === "app") return step;
-    step = this.syncViews(now, limits, room, app);
+    step = this.syncViews(now, limits, room);
     if (step === "room" || step === "app") return step;
-    return this.syncEvents(now, room, app);
+    return this.syncEvents(now, room);
   }
 
-  private ready(room: RoomBudget, app: AppBudget, now: number): Step | null {
-    if (!room.frames.fits(1, now)) return "room";
-    if (!app.fits(0, now)) return "app";
+  private ready(room: RoomBudget | null, now: number): Step | null {
+    if (room && !room.frames.fits(1, now)) return "room";
+    if (!this.ctx.link.budget.fits(0, now)) return "app";
     return null;
   }
 
-  private changed(d: Differ, slot: Doc, value: object, what: string, ops: number, max: number): boolean {
-    if (!d.run(slot.sent, value, what, ops, max)) {
+  private changed(d: Differ, slot: Doc, value: object, what: string, max: number): boolean {
+    if (!d.run(slot.sent, value, what, max)) {
       this.problem(d.problem);
       return false;
     }
@@ -535,82 +504,100 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     return true;
   }
 
-  private payload(d: Differ, slot: Doc): string {
-    if (slot.full || slot.sent === undefined || d.overflow || d.patchBytes > d.size) return `"f":${JSON.stringify(d.next)}`;
-    return `"p":[${d.ops.join(",")}]`;
+  private payload(d: Differ, slot: Doc, limits: AppLimits): { kind: "f" | "p"; json: string } {
+    if (slot.full || slot.sent === undefined || d.overflow || d.patchBytes >= d.size || slot.patches >= limits.logPatches || slot.patchBytes + d.patchBytes > Math.max(slot.fullBytes, limits.logBytes)) {
+      return { kind: "f", json: JSON.stringify(d.next) };
+    }
+    return { kind: "p", json: `[${d.ops.join(",")}]` };
   }
 
-  private syncState(now: number, limits: ModeLimits, room: RoomBudget, app: AppBudget): Step {
+  private logged(slot: Doc, next: unknown, kind: "f" | "p", bytes: number): void {
+    slot.sent = next;
+    slot.full = false;
+    if (kind === "f") {
+      slot.fullBytes = bytes;
+      slot.patchBytes = 0;
+      slot.patches = 0;
+      return;
+    }
+    slot.patchBytes += bytes;
+    slot.patches++;
+  }
+
+  private syncState(now: number, limits: AppLimits, room: RoomBudget): Step {
     const slot = this.stateDoc;
     if (now < slot.hold) return "idle";
-    const blocked = this.ready(room, app, now);
+    const blocked = this.ready(room, now);
     if (blocked) return blocked;
     const d = this.ctx.differ;
-    if (!this.changed(d, slot, this.current, "state", limits.ops, limits.stateMax)) return "idle";
-    const frame = `{"e":"am:state","d":{"k":${this.quoted},${this.payload(d, slot)}}}`;
+    if (!this.changed(d, slot, this.current, "state", limits.stateMax)) return "idle";
+    const { kind, json } = this.payload(d, slot, limits);
+    const frame = `${kind} ${this.key}\n${json}`;
     const bytes = Buffer.byteLength(frame);
-    if (bytes > FRAME_MAX) {
-      this.problem(`state would be a frame of ${bytes} bytes, the limit is ${FRAME_MAX}`);
+    if (bytes > limits.frameMax) {
+      this.problem(`state would be a frame of ${bytes} bytes, the limit is ${limits.frameMax}`);
       return "idle";
     }
-    const over = this.admit(room, app, bytes, false, now);
-    if (over) return over;
-    if (!this.ctx.send(frame)) return "room";
-    this.charge(room, app, bytes, false, now);
-    slot.sent = d.next;
-    slot.full = false;
-    slot.at = now;
+    const size = Buffer.byteLength(json);
+    const step = this.deliver(room, frame, { count: "frames", room: size, seats: [], bytes, out: size * this.roster.size, sends: this.roster.size }, now);
+    if (step !== "sent") return step;
+    this.logged(slot, d.next, kind, size);
     return "sent";
   }
 
-  private syncViews(now: number, limits: ModeLimits, room: RoomBudget, app: AppBudget): Step {
+  private syncViews(now: number, limits: AppLimits, room: RoomBudget): Step {
     if (!this.views.size) return "idle";
-    const blocked = this.ready(room, app, now);
+    const blocked = this.ready(null, now);
     if (blocked) return blocked;
     const d = this.ctx.differ;
-    const head = `{"e":"am:view","d":{"k":${this.quoted},"v":{`;
-    const tail = "}}}";
+    const app = this.ctx.link.budget;
+    const head = `v ${this.key}\n`;
     const slots = [...this.views.values()].sort((a, b) => a.at - b.at);
-    const taken: Array<{ slot: ViewSlot; next: unknown }> = [];
+    const taken: Array<{ slot: ViewSlot; next: unknown; kind: "f" | "p"; cost: number }> = [];
+    const seats: Array<readonly [string, number]> = [];
     let body = "";
-    let bytes = head.length + tail.length;
+    let bytes = Buffer.byteLength(head);
+    let out = 0;
     for (const slot of slots) {
-      if (taken.length >= limits.targets) break;
       if (now < slot.hold) continue;
-      if (!this.changed(d, slot, slot.value, `view of ${slot.sid}`, limits.ops, limits.viewMax)) continue;
-      const part = `${JSON.stringify(slot.sid)}:{${this.payload(d, slot)}}`;
-      const size = Buffer.byteLength(part) + (taken.length ? 1 : 0);
-      if (bytes + size > FRAME_MAX) break;
-      if (taken.length && !(room.bytes.fits(bytes + size, now) && app.fits(bytes + size, now))) break;
-      body += taken.length ? `,${part}` : part;
+      const seat = this.seat(room, slot.sid);
+      if (!seat.frames.fits(1, now)) continue;
+      if (!this.changed(d, slot, slot.value, `view of ${slot.sid}`, limits.viewMax)) continue;
+      const { kind, json } = this.payload(d, slot, limits);
+      const cost = Buffer.byteLength(json);
+      const part = `${slot.sid} ${kind} ${cost}\n${json}`;
+      const size = Buffer.byteLength(part);
+      if (!seat.bytes.fits(cost, now)) continue;
+      if (bytes + size > limits.frameMax) break;
+      if (taken.length && !app.fits(bytes + size, now, out + cost, taken.length + 1)) break;
+      body += part;
       bytes += size;
-      taken.push({ slot, next: d.next });
+      out += cost;
+      taken.push({ slot, next: d.next, kind, cost });
+      seats.push([slot.sid, cost]);
     }
     if (!taken.length) return "idle";
-    const over = this.admit(room, app, bytes, false, now);
-    if (over) return over;
-    if (!this.ctx.send(head + body + tail)) return "room";
-    this.charge(room, app, bytes, false, now);
-    for (const { slot, next } of taken) {
-      slot.sent = next;
-      slot.full = false;
+    const step = this.deliver(room, head + body, { count: "views", room: 0, seats, bytes, out, sends: taken.length }, now);
+    if (step !== "sent") return step;
+    for (const { slot, next, kind, cost } of taken) {
+      this.logged(slot, next, kind, cost);
       slot.at = now;
     }
     return "sent";
   }
 
-  private syncEvents(now: number, room: RoomBudget, app: AppBudget): Step {
+  private syncEvents(now: number, room: RoomBudget): Step {
     for (let next = this.queue[0]; next; next = this.queue[0]) {
       const to = next.to ? this.seated(next.to) : null;
       if (to && !to.length) {
         this.queue.shift();
         continue;
       }
-      const { frame, cost } = this.eventFrame(next.name, next.json, to);
-      const over = this.admit(room, app, cost, true, now);
-      if (over) return over;
-      if (!this.ctx.send(frame)) return "room";
-      this.charge(room, app, cost, true, now);
+      const frame = `e ${this.key} ${next.name}${to ? ` ${to.join(",")}` : ""}\n${next.json ?? ""}`;
+      const data = next.json ? Buffer.byteLength(next.json) : 0;
+      const sends = to ? to.length : this.roster.size;
+      const step = this.deliver(room, frame, { count: "events", room: to ? 0 : data, seats: to ? to.map((sid) => [sid, data] as const) : [], bytes: Buffer.byteLength(frame), out: data * sends, sends }, now);
+      if (step !== "sent") return step;
       this.queue.shift();
     }
     return "idle";
@@ -641,14 +628,15 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
   }
 
   private dropped(frame: Record<string, unknown>): void {
+    const kind = str(frame.kind);
+    if (kind === "prompts") return;
     const reason = str(frame.reason) || "unknown";
     if (reason === "room") {
       this.ctx.lost();
       return;
     }
     if (reason === "seat") return;
-    const code = reason === "limited" ? "RATE_LIMITED" : "INVALID";
-    const kind = str(frame.kind);
+    const code = reason === "limited" || reason === "busy" || reason === "full" ? "RATE_LIMITED" : "INVALID";
     if (kind === "event") {
       this.report(code, `the server dropped event ${str(frame.n) || "with a bad name"} (${reason})`);
       return;
@@ -691,11 +679,14 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
       slot.hold = 0;
       slot.drops = 0;
     }
-    const started = flag(frame.started);
-    const match = counter(frame.match);
-    const missed = match !== null && this.matchNo !== null && match !== this.matchNo;
-    if (missed && this.running) this.setStarted(false);
-    if (match !== null) this.matchNo = match;
+    this.track(flag(frame.started), counter(frame.match));
+  }
+
+  private track(started: boolean, match: number | null): void {
+    if (match !== null && match !== this.matchNo) {
+      if (this.running) this.setStarted(false);
+      this.matchNo = match;
+    }
     this.setStarted(started);
   }
 
@@ -723,38 +714,37 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     if (!player) return;
     this.roster.delete(sid);
     this.views.delete(sid);
+    this.budget?.seats.delete(sid);
     this.events.fire("leave", { game: this, player });
   }
 
-  private receive(e: string, frame: Record<string, unknown>): void {
+  private receive(t: string, frame: Record<string, unknown>): void {
     if (!this.open) return;
-    switch (e) {
-      case "am:join": {
+    switch (t) {
+      case "join": {
         const player = playerOf(frame.p, this.lang);
         if (player) this.join(player);
         return;
       }
-      case "am:leave":
+      case "leave":
         this.leave(str(frame.s));
         return;
-      case "am:start": {
-        const match = counter(frame.match);
-        if (match !== null && this.running && this.matchNo !== null && match !== this.matchNo) this.setStarted(false);
-        if (match !== null) this.matchNo = match;
-        else if (this.matchNo !== null && !this.running) this.matchNo++;
-        this.setStarted(true);
+      case "start":
+        this.track(true, counter(frame.match));
         return;
-      }
-      case "am:stop": {
+      case "stop": {
         const match = counter(frame.match);
         if (match !== null) this.matchNo = match;
         this.setStarted(false);
         return;
       }
-      case "am:in":
+      case "in":
         this.input(frame);
         return;
-      case "am:drop":
+      case "submit":
+        this.submit(frame);
+        return;
+      case "drop":
         this.dropped(frame);
         return;
     }
@@ -763,17 +753,16 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
   private input(frame: Record<string, unknown>): void {
     const player = this.roster.get(str(frame.s));
     const name = str(frame.n);
-    if (!player || !name) return;
-    this.events.fire("input", { game: this, player, name, data: frame.d });
-    if (name !== "submit") return;
-    const d = record(frame.d);
-    const typed = str(d.w);
-    const word = str(d.rw) || typed;
-    if (!word) return;
-    const categories = list(d.cat)
-      .filter((c) => typeof c === "string" || typeof c === "number")
-      .map((c) => String(c));
-    this.events.fire("submit", { game: this, player, word, typed, valid: flag(d.ok), folded: flag(d.fo), categories });
+    if (player && name) this.events.fire("input", { game: this, player, name, data: frame.d });
+  }
+
+  private submit(frame: Record<string, unknown>): void {
+    const player = this.roster.get(str(frame.s));
+    const typed = str(frame.w);
+    if (!player || !typed) return;
+    const word = str(frame.rw);
+    const categories = list(frame.cat).filter((c): c is string => typeof c === "string");
+    this.events.fire("submit", { game: this, player, word, typed, valid: flag(frame.ok), folded: flag(frame.fo), categories, data: frame.d });
   }
 
   private close(reason: HostedGameClosed["reason"]): void {
@@ -788,9 +777,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
 }
 
 interface HostedGamesContext {
-  realtime: Realtime | null;
-  session: Session;
-  budget: AppBudget;
+  link: AppLink;
   failed(e: unknown): void;
   publish(dir: string): Promise<string>;
   watch(dir: string, changed: () => void, failed: (e: unknown) => void): () => void;
@@ -803,8 +790,6 @@ function clientDir(client: unknown): string {
   return typeof client === "string" && client.trim() ? resolve(client) : "";
 }
 
-const isCode = (e: unknown, ...codes: string[]) => e instanceof WordBombError && codes.includes(e.code);
-
 export class HostedGames {
   private dir = "";
   private client = "";
@@ -814,30 +799,29 @@ export class HostedGames {
   private publishError = "";
   private publishTimer: Timer | null = null;
   private unwatch: (() => void) | null = null;
-  private offset = 0;
   private syncMs = SYNC_MS;
   private opener: Opener | null = null;
-  private limits: ModeLimits | null = null;
   private turn = 0;
-  private readyTries = 0;
-  private reannounce = false;
   private stopped = false;
   private readonly differ = new Differ();
   private readonly games = new Map<string, HostedHandle>();
   private readonly unconfirmed = new Set<string>();
   private ticker: ReturnType<typeof setInterval> | null = null;
-  private readyTimer: Timer | null = null;
   private recheckTimer: Timer | null = null;
   private graceTimer: Timer | null = null;
 
-  constructor(private readonly ctx: HostedGamesContext) {}
+  constructor(private readonly ctx: HostedGamesContext) {
+    ctx.link.on("frame", (frame) => this.receive(frame));
+    ctx.link.on("down", () => this.down());
+    ctx.link.on("ready", () => this.ready());
+    ctx.link.on("closed", () => this.stop());
+  }
 
   get size(): number {
     return this.games.size;
   }
 
   define<S extends object = Shape, V extends object = Shape>(def: ModeDef, handler: ModeHandler<S, V>): void {
-    requireRealtime(this.ctx.realtime);
     if (this.opener) throw new WordBombError("INVALID", "bot.mode was already called: an application hosts one game mode");
     const dir = clientDir(def?.client);
     if (!dir) throw invalid("client", "is the folder with your mode's index.html, as a path or a file URL");
@@ -848,45 +832,48 @@ export class HostedGames {
       const { game, handle } = HostedGame.open<S, V>(key, frame, ctx);
       return { handle, start: () => handler(game) };
     };
-    if (!this.ctx.session.capabilities.mode) this.ctx.failed(new WordBombError("MODE_OFF", `bot.mode hosts games once Game mode is on. ${MODE_OFF_TEXT}`));
+    this.ctx.link.greet(() => (this.client ? { client: this.client, ...(this.games.size ? {} : { resume: true as const }) } : null));
+    this.ctx.link.use("bot.mode hosts games");
     this.publish();
     if (def.watch === true) this.unwatch = this.ctx.watch(dir, () => this.publish(), (e) => this.ctx.failed(e));
   }
 
-  receive(e: string, d: unknown): void {
-    if (!this.opener) return;
-    const frame = record(d);
+  private stop(): void {
+    this.stopped = true;
+    this.unwatch?.();
+    this.unwatch = null;
+    if (this.publishTimer) clearTimeout(this.publishTimer);
+    this.publishTimer = null;
+    this.closeAll();
+  }
+
+  closeAll(): void {
+    this.stopGrace();
+    this.stopRecheck();
+    this.unconfirmed.clear();
+    for (const key of [...this.games.keys()]) this.drop(key, "lost");
+  }
+
+  private receive(frame: Record<string, unknown>): void {
+    const t = str(frame.t);
     const key = str(frame.k);
     if (!key) return;
-    if (e === "am:open") {
+    if (t === "open") {
       this.open(key, frame);
       return;
     }
     const handle = this.games.get(key);
     if (!handle) return;
-    if (e === "am:close") this.drop(key, "closed");
-    else handle.receive(e, frame);
+    if (t === "close") this.drop(key, "closed");
+    else handle.receive(t, frame);
   }
 
-  up(): void {
-    this.stopGrace();
+  private down(): void {
     this.stopRecheck();
-    if (this.games.size) {
-      for (const [key, handle] of this.games) {
-        this.unconfirmed.add(key);
-        handle.offline();
-      }
-      this.armRecheck();
+    for (const [key, handle] of this.games) {
+      this.unconfirmed.add(key);
+      handle.offline();
     }
-    this.stopReady();
-    if (!this.client) return;
-    this.reannounce = true;
-    this.publish();
-  }
-
-  down(): void {
-    for (const handle of this.games.values()) handle.offline();
-    this.stopReady();
     if (!this.games.size || this.graceTimer) return;
     this.graceTimer = setTimeout(() => {
       this.graceTimer = null;
@@ -894,24 +881,14 @@ export class HostedGames {
     }, GRACE_MS);
   }
 
-  stop(): void {
-    this.stopped = true;
-    this.unwatch?.();
-    this.unwatch = null;
-    if (this.publishTimer) clearTimeout(this.publishTimer);
-    this.publishTimer = null;
-    this.stopReady();
-    this.closeAll();
-  }
-
-  closeAll(): void {
+  private ready(): void {
     this.stopGrace();
+    if (!this.unconfirmed.size) return;
     this.stopRecheck();
-    for (const key of [...this.games.keys()]) this.drop(key, "lost");
-  }
-
-  now(): number {
-    return Date.now() + this.offset;
+    this.recheckTimer = setTimeout(() => {
+      this.recheckTimer = null;
+      for (const key of [...this.unconfirmed]) this.drop(key, "lost");
+    }, RECHECK_MS);
   }
 
   private publish(): void {
@@ -929,10 +906,9 @@ export class HostedGames {
         this.publishing = false;
         this.publishTries = 0;
         this.publishError = "";
-        if (hash !== this.client || this.reannounce) {
+        if (hash !== this.client) {
           this.client = hash;
-          this.reannounce = false;
-          this.announce();
+          this.ctx.link.hello();
         }
         if (this.again) this.publish();
       },
@@ -943,15 +919,11 @@ export class HostedGames {
           this.publishError = text;
           this.ctx.failed(e);
         }
-        if (this.reannounce) {
-          this.reannounce = false;
-          this.announce();
-        }
         if (this.again) {
           this.publish();
           return;
         }
-        if (isCode(e, "INVALID") || this.stopped) return;
+        if ((e instanceof WordBombError && e.code === "INVALID") || this.stopped) return;
         const asked = e instanceof WordBombError ? (e.retryAfterMs ?? 0) : 0;
         const wait = Math.max(asked, Math.min(PUBLISH_RETRY_MS * 2 ** this.publishTries, PUBLISH_RETRY_MAX));
         this.publishTries++;
@@ -963,51 +935,9 @@ export class HostedGames {
     );
   }
 
-  private announce(): void {
-    const realtime = this.ctx.realtime;
-    if (this.readyTimer || this.stopped || !this.opener || !this.client || !realtime?.isOpen || !this.ctx.session.capabilities.mode) return;
-    const sent = Date.now();
-    realtime.request("am:ready", this.games.size ? { client: this.client, v: 2 } : { client: this.client, v: 2, resume: true }).then(
-      (reply) => {
-        const r = record(reply);
-        if (r.ok === false) {
-          this.ctx.failed(refusal("am:ready", reasonOf(r)));
-          return;
-        }
-        this.readyTries = 0;
-        if (typeof r.now === "number" && Number.isFinite(r.now)) this.offset = r.now - (sent + Date.now()) / 2;
-        const limits = limitsOf(r.limits);
-        if (limits) this.setLimits(limits);
-        else if (!this.limits) this.ctx.failed(new WordBombError("INVALID", "the server's am:ready reply had no limits, so hosted games can't send until it does"));
-        if (this.unconfirmed.size) this.armRecheck();
-      },
-      (e: unknown) => {
-        if (isCode(e, "REALTIME_DOWN")) return;
-        if (!isCode(e, "RATE_LIMITED", "TIMEOUT")) {
-          this.ctx.failed(e);
-          return;
-        }
-        if (!this.readyTries) this.ctx.failed(isCode(e, "RATE_LIMITED") ? new WordBombError("RATE_LIMITED", "the server rate limited am:ready, the package announces the client again once it's allowed") : e);
-        const wait = Math.min(READY_RETRY_MS * 2 ** this.readyTries, READY_RETRY_MAX);
-        this.readyTries++;
-        this.readyTimer = setTimeout(() => {
-          this.readyTimer = null;
-          this.announce();
-        }, wait);
-      },
-    );
-  }
-
-  private setLimits(limits: ModeLimits): void {
-    if (sameLimits(this.limits, limits)) return;
-    this.limits = limits;
-    this.ctx.budget.limit(limits.appFrames, limits.appBytes);
-  }
-
   private open(key: string, frame: Record<string, unknown>): void {
     const opener = this.opener;
-    const realtime = this.ctx.realtime;
-    if (!opener || !realtime) return;
+    if (!opener) return;
     this.unconfirmed.delete(key);
     const existing = this.games.get(key);
     if (existing) {
@@ -1015,24 +945,15 @@ export class HostedGames {
       return;
     }
     const { handle, start } = opener(key, frame, {
+      link: this.ctx.link,
       differ: this.differ,
-      send: (json) => realtime.sendRaw(json),
-      request: (e, d) => realtime.request(e, d),
       failed: (e) => this.ctx.failed(e),
       lost: () => this.drop(key, "lost"),
-      now: () => this.now(),
-      limits: () => this.limits,
-      app: this.ctx.budget,
       eventWait: () => Math.max(EVENT_WAIT_MS, 2 * this.syncMs),
     });
     this.games.set(key, handle);
     this.ticker ??= setInterval(() => this.tick(), this.syncMs);
-    try {
-      const result = start();
-      if (result instanceof Promise) result.catch((e: unknown) => this.ctx.failed(e));
-    } catch (e) {
-      this.ctx.failed(e);
-    }
+    attempt(start, (e) => this.ctx.failed(e));
     handle.begin();
   }
 
@@ -1051,7 +972,7 @@ export class HostedGames {
   private tick(): void {
     const handles = [...this.games.values()];
     const n = handles.length;
-    if (!n || !this.limits) return;
+    if (!n || !this.ctx.link.limits) return;
     const now = Date.now();
     const first = this.turn % n;
     for (let i = 0; i < n; i++) {
@@ -1064,24 +985,9 @@ export class HostedGames {
     this.turn = first + 1;
   }
 
-  private armRecheck(): void {
-    if (this.recheckTimer) clearTimeout(this.recheckTimer);
-    this.recheckTimer = setTimeout(() => {
-      this.recheckTimer = null;
-      for (const key of [...this.unconfirmed]) this.drop(key, "lost");
-    }, REANNOUNCE_WAIT);
-  }
-
-  private stopReady(): void {
-    if (this.readyTimer) clearTimeout(this.readyTimer);
-    this.readyTimer = null;
-    this.readyTries = 0;
-  }
-
   private stopRecheck(): void {
     if (this.recheckTimer) clearTimeout(this.recheckTimer);
     this.recheckTimer = null;
-    this.unconfirmed.clear();
   }
 
   private stopGrace(): void {

@@ -2,6 +2,48 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 4.0.0 - 2026-12-07
+
+Game modes moved to Word Bomb's game server. Hosted games, the prompt feed and app languages run over a connection of their own to it, so applications that use them need 4.0.0.
+
+### Breaking
+
+- Game modes have their own connection to the game server. The first call to `bot.mode`, `bot.prompts` or `bot.language` with Game mode on opens it, and the three share it and one frame and byte budget. The live connection keeps everything else, the Words API included, so these three also work with `realtime: false`. `GAME_SERVER_DOWN` from `game.end` now means this connection is down.
+- Close codes on the game connection: 4401 logs in again and reconnects, 4403 stops with `FORBIDDEN` (Game mode off, the application deleted or banned, or its owner can't run applications) until the toggles change, 4429 waits a minute with `RATE_LIMITED`, 4503 tries every minute with `BOTS_DISABLED` (once until it's back), and 4001 stops for good with `REPLACED`. Any other close reconnects after a second, doubling up to 30. The `error` has the close code as its `status`.
+- `REPLACED` is per connection: another process taking the live connection no longer stops hosted games, the prompt feed or the language, and one taking the game connection stops only those three.
+- `game.on("input")` no longer fires for submits, which come only as `submit`.
+- `game.end` throws `INVALID` when no match is running.
+- New game limits, all sent by the server when the game connection opens: per game 60 state frames and 60 events a second and 192 KB a second of state and events to everyone; per player 60 view frames and 64 KB a second of their view and the events sent to them (views count only there); per application 1,000 frames and 1 MB a second, 256 KB a second of control frames (hello, language, `end`, prompt answers, word check answers and pings), and a share of Word Bomb's egress to players (JSON bytes and sends a second, counted once per player reached) that grows with the rooms and players the application hosts: the hello reply carries it and the server's `share` message updates it, and the package paces under the newest one at once. State is up to 128 KB, views and event data 32 KB, frames 160 KB, prompt answers 32 KB. A hello reply missing any limit is refused. The package paces under each of them, puts every changed view in one frame, merges a player's view changes that come faster than their frame budget into a later frame, and queues control frames in order until they fit instead of sending one the server wouldn't read. `emit` takes up to 64 targets and throws `INVALID` past that. A state bigger than the whole share to players goes out alone once nothing else went to players for a second.
+- State and view changes go out as patches however many values they touch, and whole only when the whole value is no bigger or the server's log of patches since the last whole value would pass its limit (64 patches, or more patch bytes than the whole value or 16 KB). Lively games no longer send nearly every frame whole past 512 changed values.
+- Every state or view update the server keeps counts about 512 bytes on top of its JSON against the application's 32 MB store, until a whole value replaces it, so many small changes reach `quota` sooner.
+- Players send each game up to 60 inputs a second, submits included, and 10 submits a second. Input data is up to 2 KB, nested at most 8 deep, with keys up to 64 characters and no control (newlines included), bidi or unpaired surrogate characters. `wb.send` and `wb.submit` throw for data or words the server would drop, and `wb.submit` throws `RangeError` for words over 64 characters.
+- `wb.language` is the language the player plays in (theirs in a multi-language room), and every player's `language` in the client matches `game.players`.
+- After the server drops a state or view update it takes no more changes to it until the whole value arrives (changes already on their way come back as `resync`), and the package sends it whole. `busy` also means the application's own share of what goes to players is spent.
+
+### Added
+
+- The game connection pings after 15 seconds without hearing from the server and reconnects when nothing comes back within 10, so a process far from players, or on a laptop that slept, notices a dead network.
+- `bot.language({ letters, bar, case, map, max, check })` lets the rooms an application feeds play its own dictionary. Players type with its letters (any characters but control, format, private use and separator characters, in NFC form), regen bar, case rule, replacements and longest word, and `check({ room, sid, word, prompt, match })` decides every word that passes them. The package checks the rules before sending, sends them on every connect, and answers each check once: false when `check` throws, returns anything but a boolean or takes over 1.5 seconds. In a hosted game `check` judges submits (without `prompt` and `match`), and `submit` carries its answer as `valid`. New types: `LanguageDef`, `LetterCase`, `WordCheck` and `WordChecker`.
+- Fed syllables take `count`, the number of words that solve them (0 to 1,000,000), shown to players.
+- In a room with an app language, syllables that don't fit its letters and `max` once its case and map are applied are skipped before sending, and such answers are left out of their question.
+- Each prompt answer names the ask it answers, so a feeder slower than the room's 4 second re-ask still feeds the right ask.
+- `wb.submit(word, data)`: a submit carries data (JSON up to 2 KB), which `game.on("submit")` gets as `data`.
+- The client runtime's `verdict` event, `{ typed, word, valid, categories }`, fires the moment the server checks the player's own submit, so a mode can predict what the word does and reconcile when the game's state or event arrives. Meteor Shower predicts its lasers this way.
+- `wb.keys` in the client runtime: the player's key bindings, keyed by typed character or key code, applied by the runtime in text inputs and textareas (not under `data-wb-raw`), with a `keys` event.
+
+### Changed
+
+- Guests play App mode rooms like anyone else.
+- Word Bomb takes fed syllables as they are, without checking that a word solves them.
+- The examples are Meteor Shower, Imposter, Letter Planet, 5 Letter Prompts and Custom Dictionary. Prompt Ladder is gone.
+- AGENTS.md has a troubleshooting list for game modes, and documents the Minimum to start and Maximum seats settings.
+
+### Fixed
+
+- A game resumed after a restart keeps every change the server logged up to one players would reject, instead of dropping back to the last whole state.
+- AGENTS.md said `bot.words.syllables` takes a `length` from 1 to 8. Word Bomb's syllable data only holds prompts of 2 to 4 letters.
+- AGENTS.md said hosts pick a client-less application on an Apps tile. They pick App mode and the application in room settings.
+
 ## 3.0.1 - 2026-12-07
 
 - Docs: a Game mode application with no client gets Word Bomb's classic circle game. Hosts pick it on the Apps tile like any other mode, and `bot.prompts` feeds its prompts. An application that publishes a client runs its own game and is never asked for prompts.

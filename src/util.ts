@@ -61,6 +61,16 @@ export function remember<K, V>(map: Map<K, V>, key: K, value: V, max: number): v
   }
 }
 
+export function oncePerText(): (text: string) => boolean {
+  const seen = new Set<string>();
+  return (text) => {
+    if (seen.has(text)) return false;
+    if (seen.size >= 32) seen.clear();
+    seen.add(text);
+    return true;
+  };
+}
+
 export async function readBody(res: Response): Promise<{ data: unknown; text: string }> {
   const text = await res.text();
   if (!text) return { data: null, text };

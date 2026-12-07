@@ -1,0 +1,423 @@
+import { Emitter } from "./emitter.js";
+import { MODE_OFF_TEXT, refusal, WordBombError, type ErrorCode } from "./errors.js";
+import { AppBudget, Window } from "./pace.js";
+import { reasonOf } from "./realtime.js";
+import type { Session } from "./session.js";
+import { record, str } from "./util.js";
+
+const MIN_BACKOFF = 1000;
+const MAX_BACKOFF = 30000;
+const PAUSED_RETRY = 60000;
+const REQUEST_TIMEOUT = 8000;
+const HELLOS = 10;
+const HELLO_WINDOW_MS = 61000;
+const QUIET_MS = 15000;
+const PING_GAP_MS = 5000;
+const ANSWER_WAIT_MS = 10000;
+const DEAD_CODE = 1006;
+const PING = '{"t":"ping"}';
+
+type Timer = ReturnType<typeof setTimeout>;
+
+type Outcome = "retry" | "refresh" | "wait" | "refused" | "replaced";
+
+const BOTS_OFF = 4503;
+
+const CLOSES: Record<number, { outcome: Outcome; error?: [code: ErrorCode, text: string] }> = {
+  4001: { outcome: "replaced", error: ["REPLACED", "another process opened the game connection with this key, so this one stopped hosting games, feeding prompts and checking words. Run one process per key"] },
+  4401: { outcome: "refresh" },
+  4403: {
+    outcome: "refused",
+    error: [
+      "FORBIDDEN",
+      "the game server refused the application's game connection: Game mode is off, the application is deleted or banned, or its owner can't run applications right now. Hosted games, the prompt feed and the language stopped, and the connection tries again when the application's toggles change",
+    ],
+  },
+  4429: { outcome: "wait", error: ["RATE_LIMITED", "the game server closed the application's game connection for a minute because it sent too much or too many of its frames were dropped. Hosted games pace themselves, so look for flush() or emit() in a tight loop"] },
+  [BOTS_OFF]: { outcome: "wait", error: ["BOTS_DISABLED", "bots and applications are switched off on Word Bomb right now; the game connection tries again every minute"] },
+};
+
+const LIMIT_KEYS = ["frames", "events", "bytes", "seatBytes", "seatFrames", "appFrames", "appBytes", "appEgress", "appSends", "rooms", "stateMax", "viewMax", "eventMax", "frameMax", "controlMax", "controlBytes", "checkMs", "logPatches", "logBytes", "targets"] as const;
+
+export type AppLimits = Record<(typeof LIMIT_KEYS)[number], number>;
+
+function limitsOf(value: unknown): AppLimits | null {
+  const r = record(value);
+  const limits = {} as AppLimits;
+  for (const key of LIMIT_KEYS) {
+    const n = r[key];
+    if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return null;
+    limits[key] = n;
+  }
+  return limits;
+}
+
+const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+function sameLimits(a: AppLimits | null, b: AppLimits): boolean {
+  return !!a && LIMIT_KEYS.every((key) => a[key] === b[key]);
+}
+
+function down(): WordBombError {
+  return new WordBombError("GAME_SERVER_DOWN", "the application's connection to the game server is down, try again in a moment");
+}
+
+const isDown = (e: unknown) => e instanceof WordBombError && e.code === "GAME_SERVER_DOWN";
+
+export interface Hello {
+  client?: string;
+  resume?: true;
+}
+
+export interface AppLinkEvents {
+  frame: Record<string, unknown>;
+  ready: void;
+  down: void;
+  closed: void;
+}
+
+interface AppLinkContext {
+  session: Session;
+  failed(e: unknown): void;
+}
+
+interface Waiter {
+  resolve(reply: Record<string, unknown>): void;
+  reject(e: WordBombError): void;
+}
+
+interface Outgoing {
+  frame: string;
+  bytes: number;
+  until: number;
+  late: () => void;
+}
+
+export class AppLink extends Emitter<AppLinkEvents> {
+  readonly budget = new AppBudget();
+  private ws: WebSocket | null = null;
+  private used = false;
+  private closed = false;
+  private refused = false;
+  private backoff = MIN_BACKOFF;
+  private retry: Timer | null = null;
+  private seq = 0;
+  private readonly waiting = new Map<number, Waiter>();
+  private readonly outbox: Outgoing[] = [];
+  private outboxTimer: Timer | null = null;
+  private pumping = false;
+  private greeting: () => Hello | null = () => ({});
+  private lang: Record<string, unknown> | null = null;
+  private readonly hellos = new Window(HELLOS, HELLO_WINDOW_MS);
+  private helloTimer: Timer | null = null;
+  private offset = 0;
+  private current: AppLimits | null = null;
+  private readonly told = new Set<string>();
+  private heardAt = 0;
+  private pingAt = 0;
+  private quiet: Timer | null = null;
+  private silence: Timer | null = null;
+
+  constructor(private readonly ctx: AppLinkContext) {
+    super();
+    ctx.session.onCapabilities(() => {
+      this.refused = false;
+      this.connect();
+    });
+  }
+
+  get isOpen(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  get limits(): AppLimits | null {
+    return this.current;
+  }
+
+  now(): number {
+    return Date.now() + this.offset;
+  }
+
+  use(what: string): void {
+    this.used = true;
+    if (!this.ctx.session.capabilities.mode) this.ctx.failed(new WordBombError("MODE_OFF", `${what} once Game mode is on. ${MODE_OFF_TEXT}`));
+    this.connect();
+  }
+
+  greet(greeting: () => Hello | null): void {
+    this.greeting = greeting;
+  }
+
+  language(wire: Record<string, unknown>): void {
+    this.lang = wire;
+    this.hello();
+  }
+
+  connect(): void {
+    if (this.closed || this.refused || !this.used || this.ws || this.retry || !this.ctx.session.capabilities.mode) return;
+    const ws = new WebSocket(`${this.ctx.session.target.gameWs}/app?token=${encodeURIComponent(this.ctx.session.token)}`);
+    this.ws = ws;
+    ws.onopen = () => this.opened(ws);
+    ws.onmessage = (ev) => this.receive(ws, ev.data);
+    ws.onerror = () => {};
+    ws.onclose = (ev) => this.lost(ws, ev.code);
+  }
+
+  hello(): void {
+    if (this.helloTimer || !this.isOpen) return;
+    const body = this.greeting();
+    if (!body) return;
+    const now = Date.now();
+    const wait = this.hellos.wait(1, now);
+    if (wait > 0) {
+      this.helloTimer = setTimeout(() => {
+        this.helloTimer = null;
+        this.hello();
+      }, wait);
+      return;
+    }
+    this.hellos.take(1, now);
+    this.request("hello", { ...body }).then(
+      (reply) => this.greeted(reply, now),
+      (e: unknown) => this.unanswered(e),
+    );
+    const lang = this.lang;
+    if (!lang) return;
+    this.request("lang", lang).then(
+      (reply) => {
+        if (reply.ok !== true) this.ctx.failed(refusal("lang", reasonOf(reply)));
+      },
+      (e: unknown) => this.unanswered(e),
+    );
+  }
+
+  send(frame: string, bytes = Buffer.byteLength(frame), out = 0, sends = 0): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(frame);
+    this.budget.take(bytes, Date.now(), out, sends);
+    return true;
+  }
+
+  queue(frame: string, until = Number.POSITIVE_INFINITY, late: () => void = () => {}): void {
+    if (!this.isOpen) return;
+    this.outbox.push({ frame, bytes: Buffer.byteLength(frame), until, late });
+    this.pump();
+  }
+
+  private pump(): void {
+    if (this.outboxTimer || this.pumping) return;
+    this.pumping = true;
+    try {
+      for (let next = this.outbox[0]; next; next = this.outbox[0]) {
+        const ws = this.ws;
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          this.outbox.length = 0;
+          return;
+        }
+        const now = Date.now();
+        const wait = this.budget.controlWait(next.bytes, now);
+        if (!Number.isFinite(wait) || now + wait > next.until) {
+          this.outbox.shift();
+          next.late();
+          continue;
+        }
+        if (wait > 0) {
+          this.outboxTimer = setTimeout(() => {
+            this.outboxTimer = null;
+            this.pump();
+          }, wait);
+          return;
+        }
+        this.outbox.shift();
+        ws.send(next.frame);
+        this.budget.takeControl(next.bytes, now);
+      }
+    } finally {
+      this.pumping = false;
+    }
+  }
+
+  request(t: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => {
+      if (!this.isOpen) {
+        reject(down());
+        return;
+      }
+      const id = ++this.seq;
+      const timer = setTimeout(() => {
+        if (this.waiting.delete(id)) reject(new WordBombError("TIMEOUT", `${t} got no answer from the game server`));
+      }, REQUEST_TIMEOUT);
+      this.waiting.set(id, {
+        resolve: (reply) => {
+          clearTimeout(timer);
+          resolve(reply);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      this.queue(JSON.stringify({ t, id, ...body }), Date.now() + REQUEST_TIMEOUT, () => {
+        const waiter = this.waiting.get(id);
+        this.waiting.delete(id);
+        waiter?.reject(new WordBombError("RATE_LIMITED", `${t} waited too long for the application's control frame budget and wasn't sent`));
+      });
+    });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.retry) clearTimeout(this.retry);
+    this.retry = null;
+    const ws = this.ws;
+    this.ws = null;
+    this.reset();
+    ws?.close();
+    this.emit("closed", undefined);
+  }
+
+  protected override fault(_event: keyof AppLinkEvents, e: unknown): void {
+    this.ctx.failed(e);
+  }
+
+  private opened(ws: WebSocket): void {
+    if (this.ws !== ws) return;
+    this.told.clear();
+    this.heardAt = Date.now();
+    this.watch(ws);
+    this.hello();
+  }
+
+  private watch(ws: WebSocket): void {
+    const due = Math.max(this.heardAt + QUIET_MS, this.pingAt + PING_GAP_MS);
+    this.quiet = setTimeout(() => this.ping(ws), Math.max(0, due - Date.now()));
+  }
+
+  private ping(ws: WebSocket): void {
+    this.quiet = null;
+    if (this.ws !== ws) return;
+    const now = Date.now();
+    if (now < this.heardAt + QUIET_MS || now < this.pingAt + PING_GAP_MS) {
+      this.watch(ws);
+      return;
+    }
+    this.pingAt = now;
+    this.silence = setTimeout(() => {
+      this.silence = null;
+      if (this.ws !== ws) return;
+      try {
+        ws.close();
+      } catch {}
+      this.lost(ws, DEAD_CODE);
+    }, ANSWER_WAIT_MS);
+    this.queue(PING);
+  }
+
+  private greeted(reply: Record<string, unknown>, sent: number): void {
+    if (reply.ok !== true) {
+      this.ctx.failed(refusal("hello", reasonOf(reply)));
+      return;
+    }
+    if (typeof reply.now === "number" && Number.isFinite(reply.now)) this.offset = reply.now - (sent + Date.now()) / 2;
+    const limits = limitsOf(reply.limits);
+    if (!limits) {
+      this.ctx.failed(new WordBombError("INVALID", "the game server's hello reply had no limits, so the application can't send game frames until it does"));
+      return;
+    }
+    if (!sameLimits(this.current, limits)) {
+      this.current = limits;
+      this.budget.limit(limits);
+    } else {
+      this.budget.share(limits.appSends, limits.appEgress);
+    }
+    this.backoff = MIN_BACKOFF;
+    this.emit("ready", undefined);
+  }
+
+  private unanswered(e: unknown): void {
+    if (!isDown(e)) this.ctx.failed(e);
+  }
+
+  private reset(): void {
+    if (this.helloTimer) clearTimeout(this.helloTimer);
+    if (this.quiet) clearTimeout(this.quiet);
+    if (this.silence) clearTimeout(this.silence);
+    if (this.outboxTimer) clearTimeout(this.outboxTimer);
+    this.helloTimer = null;
+    this.quiet = null;
+    this.silence = null;
+    this.outboxTimer = null;
+    this.outbox.length = 0;
+    for (const waiter of this.waiting.values()) waiter.reject(down());
+    this.waiting.clear();
+  }
+
+  private tell(e: unknown, once: boolean): void {
+    const code = e instanceof WordBombError ? e.code : "";
+    if (once && this.told.has(code)) return;
+    if (once) this.told.add(code);
+    this.ctx.failed(e);
+  }
+
+  private lost(ws: WebSocket, code: number): void {
+    if (this.ws !== ws) return;
+    this.ws = null;
+    this.reset();
+    const close = CLOSES[code];
+    const outcome = close?.outcome ?? "retry";
+    const retryInMs = outcome === "wait" ? PAUSED_RETRY : outcome === "retry" || outcome === "refresh" ? this.backoff : null;
+    if (outcome === "retry" || outcome === "refresh") this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF);
+    if (outcome === "replaced") this.close();
+    else this.emit("down", undefined);
+    if (close?.error) this.tell(new WordBombError(close.error[0], close.error[1], code, retryInMs ?? undefined), code === BOTS_OFF);
+    if (outcome === "refused") {
+      this.refused = true;
+      this.ctx.session.refresh().catch(() => {});
+    }
+    if (retryInMs === null) return;
+    this.retry = setTimeout(() => {
+      this.retry = null;
+      if (outcome !== "refresh") {
+        this.connect();
+        return;
+      }
+      this.ctx.session
+        .refresh()
+        .catch((e: unknown) => this.tell(e, true))
+        .then(() => this.connect());
+    }, retryInMs);
+  }
+
+  private receive(ws: WebSocket, raw: unknown): void {
+    if (this.ws !== ws) return;
+    this.heardAt = Date.now();
+    if (this.silence) {
+      clearTimeout(this.silence);
+      this.silence = null;
+      this.watch(ws);
+    }
+    let frame: Record<string, unknown>;
+    try {
+      frame = record(JSON.parse(String(raw)));
+    } catch {
+      return;
+    }
+    const t = str(frame.t);
+    if (t === "pong") return;
+    if (t === "share") {
+      if (positive(frame.sends) && positive(frame.bytes)) this.budget.share(frame.sends, frame.bytes);
+      return;
+    }
+    if (t !== "re") {
+      if (t) this.emit("frame", frame);
+      return;
+    }
+    const id = frame.id;
+    if (typeof id !== "number") return;
+    const waiter = this.waiting.get(id);
+    this.waiting.delete(id);
+    waiter?.resolve(frame);
+  }
+}

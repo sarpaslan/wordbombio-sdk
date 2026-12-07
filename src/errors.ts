@@ -59,6 +59,7 @@ const REFUSALS: Record<string, [ErrorCode, string]> = {
   none: ["NOT_FOUND", "no word fits this prompt (masked prompts never have one)"],
   down: ["WORDS_DOWN", "the server can't look words up right now, try again shortly"],
   denied: ["FORBIDDEN", "not allowed for this application"],
+  stopped: ["INVALID", "no match is running"],
 };
 
 export function refusal(frame: string, reason: string): WordBombError {

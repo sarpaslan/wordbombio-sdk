@@ -1,27 +1,25 @@
-import { invalid, MODE_OFF_TEXT, WordBombError } from "./errors.js";
-import type { AppBudget } from "./pace.js";
-import { requireRealtime, type Realtime } from "./realtime.js";
-import type { Session } from "./session.js";
-import { list, num, record, str } from "./util.js";
+import { invalid, WordBombError } from "./errors.js";
+import type { AppLink } from "./link.js";
+import { list, num, oncePerText, record, str } from "./util.js";
 
 const PROMPTS_MAX = 32;
 const SYLLABLE_MAX = 6;
 const QUESTION_MAX = 120;
 const ANSWERS_MAX = 16;
 const ANSWER_MAX = 32;
-const PROBLEMS_MAX = 32;
+const COUNT_MAX = 1_000_000;
 const BUDGET_WAIT_MS = 2000;
-const FRAME_MAX = 32 * 1024;
 const ANSWER_MIN = 2;
 const NO_PROMPT = "FNSHD";
 const SPACE = /\s/;
-const MATCHES = ["contains", "starts", "ends"] as const;
+export const MATCHES = ["contains", "starts", "ends"] as const;
 
 export type FeedMatch = (typeof MATCHES)[number];
 
 export interface FedSyllable {
   syllable: string;
   match?: FeedMatch;
+  count?: number;
   language?: string;
 }
 
@@ -43,11 +41,15 @@ type Fed = Iterable<FedPrompt> | null | undefined;
 
 export type PromptFeeder = (ask: PromptAsk) => Fed | Promise<Fed>;
 
+interface PromptLanguage {
+  shape(text: string): string | null;
+  fits(shaped: string): boolean;
+}
+
 interface PromptFeedContext {
-  realtime: Realtime | null;
-  session: Session;
-  budget: AppBudget;
+  link: AppLink;
   failed(e: unknown): void;
+  language: PromptLanguage;
 }
 
 type Wire = Record<string, unknown>;
@@ -73,38 +75,33 @@ function isIterable(value: unknown): value is Iterable<unknown> {
 
 export class PromptFeed {
   private feeder: PromptFeeder | null = null;
-  private stopped = false;
   private readonly busy = new Set<string>();
-  private readonly problems = new Set<string>();
+  private readonly firstTime = oncePerText();
 
-  constructor(private readonly ctx: PromptFeedContext) {}
+  constructor(private readonly ctx: PromptFeedContext) {
+    ctx.link.on("frame", (frame) => this.receive(frame));
+  }
 
   define(feeder: PromptFeeder): void {
-    requireRealtime(this.ctx.realtime);
     if (this.feeder) throw new WordBombError("INVALID", "bot.prompts was already called: an application has one prompt feed");
     if (typeof feeder !== "function") throw invalid("feeder", "must be a function");
     this.feeder = feeder;
-    if (!this.ctx.session.capabilities.mode) this.ctx.failed(new WordBombError("MODE_OFF", `bot.prompts feeds rooms once Game mode is on. ${MODE_OFF_TEXT}`));
+    this.ctx.link.use("bot.prompts feeds rooms");
   }
 
-  receive(e: string, d: unknown): void {
-    if (!this.feeder || this.stopped) return;
-    const frame = record(d);
+  private receive(frame: Record<string, unknown>): void {
+    if (!this.feeder) return;
     const room = str(frame.k);
     if (!room) return;
-    if (e === "am:need") this.need(room, frame);
-    else if (e === "am:drop") this.dropped(room, frame);
-  }
-
-  stop(): void {
-    this.stopped = true;
-    this.busy.clear();
+    if (frame.t === "need") this.need(room, frame);
+    else if (frame.t === "drop" && frame.kind === "prompts") this.dropped(room, frame);
   }
 
   private need(room: string, frame: Record<string, unknown>): void {
     const feeder = this.feeder;
     const count = Math.min(Math.floor(num(frame.n)), PROMPTS_MAX);
-    if (!feeder || count < 1 || this.busy.has(room)) return;
+    const id = frame.i;
+    if (!feeder || count < 1 || !Number.isSafeInteger(id) || this.busy.has(room)) return;
     const languages = Object.freeze(list(frame.languages).filter((l): l is string => typeof l === "string" && l.length > 0));
     const ask: PromptAsk = Object.freeze({ room, count, languages });
     this.busy.add(room);
@@ -113,7 +110,7 @@ export class PromptFeed {
       .then(
         (fed) => {
           this.busy.delete(room);
-          this.send(ask, fed);
+          this.send(ask, id, fed);
         },
         (e: unknown) => {
           this.busy.delete(room);
@@ -122,14 +119,15 @@ export class PromptFeed {
       );
   }
 
-  private send(ask: PromptAsk, fed: unknown): void {
-    if (this.stopped || fed === null || fed === undefined) return;
+  private send(ask: PromptAsk, id: unknown, fed: unknown): void {
+    const limits = this.ctx.link.limits;
+    if (!limits || fed === null || fed === undefined) return;
     if (!isIterable(fed) || typeof fed === "string") {
       this.report("INVALID", "the feeder returns a list of prompts (or nothing)");
       return;
     }
-    const head = `{"e":"am:prompts","d":{"k":${JSON.stringify(ask.room)},"p":[`;
-    const tail = "]}}";
+    const head = `{"t":"prompts","k":${JSON.stringify(ask.room)},"i":${JSON.stringify(id)},"p":[`;
+    const tail = "]}";
     let body = "";
     let bytes = Buffer.byteLength(head) + tail.length;
     let count = 0;
@@ -144,7 +142,7 @@ export class PromptFeed {
       if (!wire) continue;
       const json = JSON.stringify(wire);
       const size = Buffer.byteLength(json) + (count ? 1 : 0);
-      if (bytes + size > FRAME_MAX) {
+      if (bytes + size > limits.controlMax) {
         full = true;
         break;
       }
@@ -153,21 +151,8 @@ export class PromptFeed {
       count++;
     }
     if (extra) this.report("INVALID", "the feeder returned more prompts than the room asked for (ask.count), so the ones past it weren't sent");
-    if (full) this.report("INVALID", `the prompts didn't fit the server's ${FRAME_MAX} bytes for one answer, so the last ones weren't sent`);
-    if (count) this.deliver(head + body + tail, Date.now() + BUDGET_WAIT_MS);
-  }
-
-  private deliver(json: string, until: number): void {
-    if (this.stopped) return;
-    const bytes = Buffer.byteLength(json);
-    const now = Date.now();
-    const wait = this.ctx.budget.wait(bytes, now);
-    if (wait > 0) {
-      if (now + wait > until) this.report("RATE_LIMITED", "prompts waited too long for the application's frame and byte budget and were dropped");
-      else setTimeout(() => this.deliver(json, until), wait);
-      return;
-    }
-    if (this.ctx.realtime?.sendRaw(json)) this.ctx.budget.take(bytes, now);
+    if (full) this.report("INVALID", `the prompts didn't fit the server's ${limits.controlMax} bytes for one answer, so the last ones weren't sent`);
+    if (count) this.ctx.link.queue(head + body + tail, Date.now() + BUDGET_WAIT_MS, () => this.report("RATE_LIMITED", "prompts waited too long for the application's frame and byte budget and were dropped"));
   }
 
   private wire(prompt: unknown, ask: PromptAsk): Wire | null {
@@ -179,10 +164,14 @@ export class PromptFeed {
     }
     if (typeof r.syllable === "string" && r.question === undefined) {
       const s = r.syllable.trim();
-      if (!s || [...s.normalize("NFC").toUpperCase()].length > SYLLABLE_MAX) return this.skip(`syllable ${JSON.stringify(r.syllable)} is 1 to ${SYLLABLE_MAX} letters`);
-      if (SPACE.test(s) || !shownText(s, false)) return this.skip("a syllable can't hold spaces or control characters");
+      const shaped = this.ctx.language.shape(s);
+      const shown = shaped ?? s.normalize("NFC").toUpperCase();
+      if (!s || s.length > SYLLABLE_MAX * 2 || [...shown].length > SYLLABLE_MAX) return this.skip(`syllable ${JSON.stringify(r.syllable)} is 1 to ${SYLLABLE_MAX} letters`);
+      if (SPACE.test(shown) || !shownText(s, false)) return this.skip("a syllable can't hold spaces or control characters");
       if (r.match !== undefined && !MATCHES.includes(r.match as FeedMatch)) return this.skip(`match is one of ${MATCHES.join(", ")}`);
-      return { s, ...(r.match !== undefined && r.match !== "contains" ? { m: r.match } : {}), ...out };
+      if (r.count !== undefined && !(typeof r.count === "number" && Number.isInteger(r.count) && r.count >= 0 && r.count <= COUNT_MAX)) return this.skip(`count is a whole number from 0 to ${COUNT_MAX}`);
+      if (shaped !== null && !this.ctx.language.fits(shaped)) return this.skip("a syllable uses only the letters set with bot.language");
+      return { s, ...(r.match !== undefined && r.match !== "contains" ? { m: r.match } : {}), ...(r.count !== undefined ? { c: r.count } : {}), ...out };
     }
     if (typeof r.question === "string" && r.syllable === undefined) {
       const q = r.question.trim();
@@ -196,12 +185,17 @@ export class PromptFeed {
         const text = answer.trim();
         if (text.length < ANSWER_MIN) continue;
         if (!shownText(text, false)) return this.skip("answers can't hold control characters");
+        const shaped = this.ctx.language.shape(text);
+        if (shaped !== null && (shaped.length < ANSWER_MIN || !this.ctx.language.fits(shaped))) {
+          this.report("INVALID", "answers players can't type with the letters set with bot.language, or longer than its max, were left out");
+          continue;
+        }
         a.push(text);
       }
-      if (!a.length) return this.skip(`a question needs an answer of at least ${ANSWER_MIN} characters`);
+      if (!a.length) return this.skip(`a question needs an answer of at least ${ANSWER_MIN} characters that players can type`);
       return { q, a, ...out };
     }
-    return this.skip("a prompt is { syllable, match?, language? } or { question, answers, language? }");
+    return this.skip("a prompt is { syllable, match?, count?, language? } or { question, answers, language? }");
   }
 
   private skip(text: string): null {
@@ -236,9 +230,6 @@ export class PromptFeed {
   }
 
   private report(code: "INVALID" | "RATE_LIMITED", text: string): void {
-    if (this.problems.has(text)) return;
-    if (this.problems.size >= PROBLEMS_MAX) this.problems.clear();
-    this.problems.add(text);
-    this.ctx.failed(new WordBombError(code, `prompt feed: ${text}`));
+    if (this.firstTime(text)) this.ctx.failed(new WordBombError(code, `prompt feed: ${text}`));
   }
 }

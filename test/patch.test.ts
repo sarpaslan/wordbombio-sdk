@@ -87,13 +87,13 @@ function checkRules(prev: unknown, next: unknown, patches: Patch[]): void {
 }
 
 function snapshot(d: Differ, live: unknown): unknown {
-  assert.ok(d.run(undefined, live, "state", 100_000, 10_000_000), d.problem);
+  assert.ok(d.run(undefined, live, "state", 10_000_000), d.problem);
   return d.next;
 }
 
 function patchesOf(prev: unknown, live: unknown): Patch[] {
   const d = new Differ();
-  assert.ok(d.run(prev, live, "state", 100_000, 10_000_000), d.problem);
+  assert.ok(d.run(prev, live, "state", 10_000_000), d.problem);
   return JSON.parse(`[${d.ops.join(",")}]`);
 }
 
@@ -107,7 +107,7 @@ describe("Differ and applyPatch", () => {
       const prev = snapshot(d, before);
       assert.equal(d.size, Buffer.byteLength(JSON.stringify(before)));
       const frozen = structuredClone(prev);
-      assert.ok(d.run(prev, live, "state", 100_000, 10_000_000), d.problem);
+      assert.ok(d.run(prev, live, "state", 10_000_000), d.problem);
       const patches: Patch[] = JSON.parse(`[${d.ops.join(",")}]`);
       assert.deepEqual(d.next, live);
       assert.equal(d.size, Buffer.byteLength(JSON.stringify(live)));
@@ -124,7 +124,7 @@ describe("Differ and applyPatch", () => {
     for (let i = 0; i < 300; i++) {
       const live = { root: value(rand, 4) };
       const prev = snapshot(d, live);
-      assert.ok(d.run(prev, structuredClone(live), "state", 100, 100_000));
+      assert.ok(d.run(prev, structuredClone(live), "state", 100_000));
       assert.deepEqual(d.ops, []);
       assert.equal(d.next, prev);
     }
@@ -135,7 +135,7 @@ describe("Differ and applyPatch", () => {
     const live = { a: { deep: [1, 2] }, b: { n: 1 } };
     const prev = record(snapshot(d, live));
     live.b.n = 2;
-    assert.ok(d.run(prev, live, "state", 100, 100_000));
+    assert.ok(d.run(prev, live, "state", 100_000));
     const next = record(d.next);
     assert.equal(next.a, prev.a);
     assert.notEqual(next.b, prev.b);
@@ -166,43 +166,42 @@ describe("Differ and applyPatch", () => {
     assert.equal(d.size, Buffer.byteLength(JSON.stringify(live)));
   });
 
-  it("stops collecting operations past the limits and says so", () => {
+  it("collects any number of operations, and stops past the byte limit and says so", () => {
     const d = new Differ();
     const live: Record<string, number> = {};
-    for (let i = 0; i < 10; i++) live[`k${i}`] = 0;
+    for (let i = 0; i < 2000; i++) live[`k${i}`] = 0;
     const prev = snapshot(d, live);
-    for (let i = 0; i < 10; i++) live[`k${i}`] = 1;
-    assert.ok(d.run(prev, live, "state", 10, 100_000));
+    for (let i = 0; i < 2000; i++) live[`k${i}`] = 1;
+    assert.ok(d.run(prev, live, "state", 100_000));
     assert.equal(d.overflow, false);
-    live.extra = 1;
-    assert.ok(d.run(prev, live, "state", 10, 100_000));
+    assert.equal(d.ops.length, 2000);
+    assert.equal(d.patchBytes, Buffer.byteLength(`[${d.ops.join(",")}]`));
+    assert.ok(d.run(prev, live, "state", 20));
     assert.equal(d.overflow, true);
     assert.deepEqual(d.next, live);
-    assert.ok(d.run(prev, live, "state", 100, 20));
-    assert.equal(d.overflow, true);
   });
 
   it("names what JSON can't hold or a patch can't carry", () => {
     const d = new Differ();
     const loop: Record<string, unknown> = { a: 1 };
     loop.self = { back: loop };
-    assert.equal(d.run(undefined, { loop }, "state", 10, 1000), false);
+    assert.equal(d.run(undefined, { loop }, "state", 1000), false);
     assert.match(d.problem, /^state\.loop\.self\.back is circular/);
-    assert.equal(d.run(undefined, { l: [1, 2n] }, "view of s1", 10, 1000), false);
+    assert.equal(d.run(undefined, { l: [1, 2n] }, "view of s1", 1000), false);
     assert.match(d.problem, /^view of s1\.l\[1\] is a BigInt/);
-    assert.equal(d.run(undefined, JSON.parse('{"a":{"__proto__":1}}'), "state", 10, 1000), false);
+    assert.equal(d.run(undefined, JSON.parse('{"a":{"__proto__":1}}'), "state", 1000), false);
     assert.match(d.problem, /^state\.a has the key __proto__/);
     const prev = snapshot(d, { a: {} });
-    assert.equal(d.run(prev, JSON.parse('{"a":{"__proto__":1}}'), "state", 10, 1000), false);
+    assert.equal(d.run(prev, JSON.parse('{"a":{"__proto__":1}}'), "state", 1000), false);
     assert.equal(d.next, prev);
     const getter = {
       get bad(): number {
         throw new Error("nope");
       },
     };
-    assert.equal(d.run(undefined, { getter }, "state", 10, 1000), false);
+    assert.equal(d.run(undefined, { getter }, "state", 1000), false);
     assert.match(d.problem, /^state\.getter\.bad can't be read as JSON \(nope\)/);
-    assert.equal(d.run(undefined, [1], "state", 10, 1000), false);
+    assert.equal(d.run(undefined, [1], "state", 1000), false);
     assert.match(d.problem, /^state must be an object/);
   });
 
@@ -215,6 +214,7 @@ describe("Differ and applyPatch", () => {
     assert.deepEqual(applyPatch({}, [[["a", "b", "c"], 1]]), { a: { b: { c: 1 } } });
     assert.deepEqual(applyPatch({ l: [1] }, [[["l", 1], 2]]), { l: [1, 2] });
     assert.deepEqual(applyPatch({ a: 1 }, [[["b"]]]), { a: 1 });
+    assert.deepEqual(applyPatch({ l: [] }, [[["l", 3, "x"]]]), { l: [] });
     assert.deepEqual(applyPatch({ a: 1 }, [[[], { b: 2 }]]), { b: 2 });
   });
 
@@ -236,10 +236,9 @@ describe("Differ and applyPatch", () => {
     }
   });
 
-  it("keeps keys like __proto__ as plain data", () => {
-    const next = applyPatch({}, [[["__proto__"], { polluted: true }]]);
+  it("refuses a __proto__ key in a path, as players' clients do", () => {
+    assert.throws(() => applyPatch({}, [[["__proto__"], { polluted: true }]]), { code: "INVALID" });
     assert.equal(record({}).polluted, undefined);
-    assert.deepEqual(Object.keys(record(next)), ["__proto__"]);
   });
 });
 
@@ -289,7 +288,7 @@ describe("Differ across many ticks of in-place changes", () => {
       for (let step = 0; step < 50; step++) {
         change(live, 0);
         if (rand() < 0.3) change(live.root, 1);
-        assert.ok(d.run(sent, live, "state", 512, 65_000), d.problem);
+        assert.ok(d.run(sent, live, "state", 65_000), d.problem);
         const expected = JSON.parse(JSON.stringify(live));
         if (sent === undefined || d.overflow || d.patchBytes > d.size) {
           shown = JSON.parse(JSON.stringify(d.next));
