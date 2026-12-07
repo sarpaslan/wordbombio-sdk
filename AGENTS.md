@@ -631,7 +631,7 @@ Complete modes built this way, one repo each: [Meteor Shower](https://github.com
 
 ## Prompts from an app
 
-With **Game mode** on, the application can also feed the prompts of a normal Word Bomb room. The host plays the classic circle game in the Custom scenario, turns on practice, opens the custom prompter and picks your application on its App tab. Word Bomb runs everything else: turns, hearts, the timer, the dictionary, the players' screens. Your code only answers when a room runs low on prompts.
+A **Game mode** application that ships no client (no `index.html`) gets Word Bomb's own game. Hosts pick it on the Apps tile like any other mode, and the room plays the classic circle game: Word Bomb runs the turns, hearts, the timer, the dictionary and the players' screens. Your code only answers when the room runs low on prompts.
 
 ```ts
 import { WordBomb, type FedPrompt } from "@wordbombio/sdk";
@@ -662,7 +662,7 @@ bot.prompts(async ({ count, languages }) => {
 - No rewards: rooms with app prompts give no coins, XP, items, stats or leaderboard credit, and save no match history.
 - Each answer counts against the application's frame and byte budget that hosted games share (see Limits and pacing). An answer that doesn't fit waits up to 2 seconds for room, then is dropped with `RATE_LIMITED`. Drops come back as `error`: `RATE_LIMITED` past the budget or while Word Bomb is busy (the room asks again), `INVALID` for refused prompts, prompts past the asked count or an answer the room wasn't waiting for (both count as strikes, like game frames), or a room that no longer takes your prompts.
 
-An application can run `bot.mode` and `bot.prompts` at once. [Prompt Ladder](https://github.com/sarpaslan/wordbombio-prompt-ladder) is a complete feed with syllables that get harder as a room plays and question rounds in between.
+An application that publishes a client runs its own game, and Word Bomb never asks it for prompts. [Prompt Ladder](https://github.com/sarpaslan/wordbombio-prompt-ladder) is a complete feed with syllables that get harder as a room plays and question rounds in between.
 
 ## People and profile
 

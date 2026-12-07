@@ -127,7 +127,7 @@ box.addEventListener("keydown", (e) => {
 
 ## Prompts from an app
 
-Game mode also lets an application feed the prompts of a normal room. The host plays the classic circle game in the Custom scenario and picks your application on the custom prompter's App tab; Word Bomb runs the turns, hearts and dictionary, and your code answers when the room runs low on prompts. Turns never wait for it.
+A Game mode application with no client (no `index.html`) gets Word Bomb's own classic circle game. Hosts pick it on the Apps tile like any other mode; Word Bomb runs the turns, hearts and dictionary, and your code answers when the room runs low on prompts. Turns never wait for it.
 
 ```ts
 bot.prompts(async ({ count, languages }) => {
