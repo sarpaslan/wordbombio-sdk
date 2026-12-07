@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Fixed
+
+- On Node 22 the live connection and the game connection stopped reconnecting for good after one failed handshake, such as a 502 while Word Bomb restarts, because Node 22 reports that only as an error. Both now reconnect with their usual backoff.
+
 ## 4.0.0 - 2026-12-07
 
 Game modes moved to Word Bomb's game server. Hosted games, the prompt feed and app languages run over a connection of their own to it, so applications that use them need 4.0.0.

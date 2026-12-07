@@ -159,7 +159,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     this.ws = ws;
     ws.onopen = () => this.opened(ws);
     ws.onmessage = (ev) => this.receive(ws, ev.data);
-    ws.onerror = () => {};
+    ws.onerror = () => this.lost(ws, DEAD_CODE);
     ws.onclose = (ev) => this.lost(ws, ev.code);
   }
 

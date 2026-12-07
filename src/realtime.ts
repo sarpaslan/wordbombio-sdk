@@ -85,7 +85,7 @@ export class Realtime extends Emitter<RealtimeEvents> {
     this.ws = ws;
     this.ready = false;
     ws.onmessage = (ev) => this.receive(ev.data);
-    ws.onerror = () => {};
+    ws.onerror = () => this.lost(ws, DEAD_CODE);
     ws.onclose = (ev) => this.lost(ws, ev.code);
   }
 
