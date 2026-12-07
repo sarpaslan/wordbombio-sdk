@@ -7,6 +7,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 ### Fixed
 
 - On Node 22 the live connection and the game connection stopped reconnecting for good after one failed handshake, such as a 502 while Word Bomb restarts, because Node 22 reports that only as an error. Both now reconnect with their usual backoff.
+- The MCP server stayed broken for the whole session when its first login failed (offline, or bots switched off). The next tool call now logs in again.
 
 ## 4.0.0 - 2026-12-07
 

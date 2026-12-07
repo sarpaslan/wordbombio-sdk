@@ -155,7 +155,8 @@ function gameReport(game: ChatGame): string {
 }
 
 class McpBot {
-  readonly ready: Promise<WordBomb>;
+  ready: Promise<WordBomb>;
+  private down = false;
   private lists: WordList[] = [];
   private autoplayOn = true;
   private typing: Required<Typing> = { ...DEFAULT_TYPING };
@@ -165,8 +166,22 @@ class McpBot {
   private readonly interactions = new Map<string, { at: number; x: AnyInteraction }>();
 
   constructor(private readonly env: Env) {
-    this.ready = this.connect();
-    this.ready.catch((e: unknown) => process.stderr.write(`[wordbomb] connect failed: ${e instanceof Error ? e.message : String(e)}\n`));
+    this.ready = this.start();
+  }
+
+  connected(): Promise<WordBomb> {
+    if (this.down) this.ready = this.start();
+    return this.ready;
+  }
+
+  private start(): Promise<WordBomb> {
+    this.down = false;
+    const attempt = this.connect();
+    attempt.catch((e: unknown) => {
+      this.down = true;
+      process.stderr.write(`[wordbomb] connect failed: ${e instanceof Error ? e.message : String(e)}\n`);
+    });
+    return attempt;
   }
 
   private async connect(): Promise<WordBomb> {
@@ -343,7 +358,7 @@ function pageArg(value: unknown): ProfilePage | null {
 }
 
 function tools(state: McpBot): Record<string, Tool> {
-  const bot = () => state.ready;
+  const bot = () => state.connected();
   const seated = (w: WordBomb) => w.rooms.seated.filter((r) => r.isOpen);
   const room = async (args: Record<string, unknown>): Promise<GameRoom> => {
     const w = await bot();
