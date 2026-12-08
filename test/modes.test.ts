@@ -1683,6 +1683,24 @@ describe("mode options", () => {
     ]);
   });
 
+  it("accepts real labels in every script, emoji sequences and stacked marks included", async (t) => {
+    const labels = {
+      en: "\ud83c\udff3\ufe0f\u200d\ud83c\udf08 Pride",
+      es: "\ud83d\udc69\ud83c\udffd\u200d\ud83d\udcbb",
+      hi: "\u091c\u094b\u0921\u093c\u0947\u0902",
+      he: "\u05e9\u05b8\u05bc\u05c1",
+      fa: "100 \ufdfc",
+      ar: "\ufd3ex\ufd3f \ufdf2",
+      fr: "\u00ab\u202fOui\u202f\u00bb",
+      de: "10\u2007s",
+      vi: "a\u0301\u0301\u0301\u0301",
+    };
+    const { net, errors } = await hosting(t, { real: { type: "toggle", label: labels } });
+    const sent = net.frames("hello")[0]?.options as Array<{ label: unknown }> | undefined;
+    assert.deepEqual(sent?.[0]?.label, labels);
+    assert.deepEqual(errors, []);
+  });
+
   it("leaves options out of hello when the mode declares none", async (t) => {
     const { net } = await hosting(t, {});
     assert.deepEqual(net.frames("hello"), [{ client: HASH, resume: true }]);
@@ -1707,15 +1725,16 @@ describe("mode options", () => {
       [{ level: { type: "toggle", label: " Hard" } }, /^options\.level\.label can't start or end with a space$/],
       [{ level: { type: "toggle", label: "\ufeffHard" } }, /^options\.level\.label can't start or end with a space$/],
       [{ level: { type: "toggle", label: { fr: "Vitesse\u00a0:" } } }, /^options\.level\.label\.fr has a non-breaking space \(U\+00A0\), use a regular space$/],
-      [{ level: { type: "toggle", label: "10\u2007s" } }, /^options\.level\.label has a non-breaking space \(U\+2007\)/],
-      [{ level: { type: "toggle", label: "\u00ab\u202fOui\u202f\u00bb" } }, /^options\.level\.label has a non-breaking space \(U\+202F\)/],
-      ...["\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u115f", "\u1160", "\u3164", "\uffa0"].map((c): [unknown, RegExp] => [
+      ...["\u200b", "\u200c", "\u2060", "\u2061", "\u2064", "\ufeff", "\u115f", "\u1160", "\u3164", "\uffa0"].map((c): [unknown, RegExp] => [
         { level: { type: "toggle", label: `Le${c}vel` } },
         new RegExp(`^options\\.level\\.label has an invisible character \\(U\\+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}\\), take it out or use a regular space$`),
       ]),
       [{ level: { type: "toggle", label: "\u0645\u061c\u0631" } }, /^options\.level\.label can't hold control, bidi/],
-      [{ level: { type: "choice", label: "Mode", choices: ["a", { value: "b", label: { ar: "\ufdf2" } }] } }, /^options\.level\.choices\.1\.label\.ar has an Arabic presentation form \(U\+FDF2\), which the room settings page doesn't show, so write the plain letters$/],
-      [{ level: { type: "toggle", label: "\ufb50" } }, /^options\.level\.label has an Arabic presentation form \(U\+FB50\)/],
+      [{ level: { type: "choice", label: "Mode", choices: ["a", { value: "b", label: { ar: "\ufdfd" } }] } }, /^options\.level\.choices\.1\.label\.ar has a wide Arabic ligature \(U\+FDFD\), which the room settings page doesn't show, so write the words out$/],
+      ...["\ufdfa", "\ufdfb", "\ufdfe", "\ufdff"].map((c): [unknown, RegExp] => [{ level: { type: "toggle", label: `x${c}` } }, /^options\.level\.label has a wide Arabic ligature/]),
+      [{ level: { type: "toggle", label: "\u0301Level" } }, /^options\.level\.label can't start with a combining mark$/],
+      [{ level: { type: "toggle", label: "\u20ddLevel" } }, /^options\.level\.label can't start with a combining mark$/],
+      [{ level: { type: "toggle", label: "a\u0301\u0301\u0301\u0301\u0301" } }, /^options\.level\.label has more than 4 combining marks in a row, which the room settings page cuts$/],
       [{ level: { type: "toggle", label: "Lev\u202eel" } }, /^options\.level\.label can't hold control, bidi/],
       [{ level: { type: "toggle", label: "Lev\nel" } }, /^options\.level\.label can't hold control/],
       [{ level: { type: "toggle", label: "Lev\ud800" } }, /^options\.level\.label can't hold/],

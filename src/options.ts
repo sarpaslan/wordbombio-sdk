@@ -24,9 +24,11 @@ const KEY = /^[a-z][a-zA-Z0-9]{0,23}$/;
 const VALUE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 const LANGUAGE = /^[a-z]{2,3}(-[A-Z]{2})?$/;
 const UNSHOWABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|\p{Cs}/u;
-const NO_BREAK = /[\u00a0\u2007\u202f]/u;
-const INVISIBLE = /[\u200b-\u200d\u2060\ufeff\u115f\u1160\u3164\uffa0]/u;
-const PRESENTATION = /[\ufb50-\ufdff]/u;
+const NO_BREAK = /[\u00a0]/u;
+const INVISIBLE = /[\u200b\u200c\u2060-\u2064\ufeff\u115f\u1160\u3164\uffa0]/u;
+const LIGATURE = /[\ufdfa\ufdfb\ufdfd-\ufdff]/u;
+const FIRST_MARK = /^[\p{Mn}\p{Me}]/u;
+const MARK_RUN = /[\p{Mn}\p{Me}]{5}/u;
 const OPTIONS_MAX = 8;
 const LABEL_MAX = 32;
 const LANGUAGES_MAX = 24;
@@ -59,8 +61,10 @@ function text(value: unknown, path: string): string {
   const hidden = INVISIBLE.exec(value)?.[0];
   if (hidden) throw invalid(path, `has an invisible character (${codePoint(hidden)}), take it out or use a regular space`);
   if (UNSHOWABLE.test(value)) throw invalid(path, "can't hold control, bidi or unpaired surrogate characters");
-  const form = PRESENTATION.exec(value)?.[0];
-  if (form) throw invalid(path, `has an Arabic presentation form (${codePoint(form)}), which the room settings page doesn't show, so write the plain letters`);
+  const wide = LIGATURE.exec(value)?.[0];
+  if (wide) throw invalid(path, `has a wide Arabic ligature (${codePoint(wide)}), which the room settings page doesn't show, so write the words out`);
+  if (FIRST_MARK.test(value)) throw invalid(path, "can't start with a combining mark");
+  if (MARK_RUN.test(value)) throw invalid(path, "has more than 4 combining marks in a row, which the room settings page cuts");
   return value;
 }
 
