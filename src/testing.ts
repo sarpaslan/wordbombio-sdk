@@ -20,6 +20,7 @@ import {
   type PickQuery,
   type PoolClock,
   type PoolQuery,
+  type RollPool,
   type SyllablePool,
   type SyllableQuery,
   type SyllableRoll,
@@ -397,6 +398,7 @@ class FakeWords implements TestWords {
   readonly calls: TestWordsCall[] = [];
   readonly errors: Error[] = [];
   private readonly language: string;
+  private readonly pools: RollPool[] = [];
   private clock: PoolClock = REAL_CLOCK;
 
   constructor(private readonly opts: TestWordsOptions) {
@@ -439,11 +441,15 @@ class FakeWords implements TestWords {
 
   pool(query: PoolQuery): SyllablePool {
     const clock: PoolClock = { now: () => this.clock.now(), after: (ms, fn) => this.clock.after(ms, fn) };
-    return syllablePool(this, query, (e) => this.errors.push(e instanceof Error ? e : new Error(String(e))), clock, seeded(POOL_SEED));
+    const pool = syllablePool(this, query, (e) => this.errors.push(e instanceof Error ? e : new Error(String(e))), clock, seeded(POOL_SEED));
+    this.pools.push(pool);
+    return pool;
   }
 
   follow(clock: PoolClock): void {
+    if (clock === this.clock) return;
     this.clock = clock;
+    for (const pool of this.pools) pool.rearm();
   }
 }
 

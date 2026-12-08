@@ -467,7 +467,7 @@ interface PoolLane {
   waiters: Array<{ resolve(): void; reject(e: unknown): void }>;
 }
 
-class RollPool implements SyllablePool {
+export class RollPool implements SyllablePool {
   private readonly lanes = new Map<string, PoolLane>();
   private readonly firstTime = oncePerText();
   private stopUntil = 0;
@@ -525,6 +525,18 @@ class RollPool implements SyllablePool {
       lane.retryAt = 0;
       lane.cancel?.();
       lane.cancel = null;
+      if (lane.waiters.length) this.fill(lane);
+    }
+  }
+
+  rearm(): void {
+    this.stopUntil = 0;
+    this.stopError = null;
+    for (const lane of this.lanes.values()) {
+      lane.cancel?.();
+      lane.cancel = null;
+      lane.backoff = 0;
+      lane.retryAt = 0;
       if (lane.waiters.length) this.fill(lane);
     }
   }
@@ -659,7 +671,7 @@ function shuffle<T>(items: T[], random: () => number): T[] {
   return items;
 }
 
-export function syllablePool(words: Pick<Words, "syllables">, query: PoolQuery, failed: (e: unknown) => void, clock: PoolClock = REAL_CLOCK, random: () => number = Math.random): SyllablePool {
+export function syllablePool(words: Pick<Words, "syllables">, query: PoolQuery, failed: (e: unknown) => void, clock: PoolClock = REAL_CLOCK, random: () => number = Math.random): RollPool {
   if (!isPlainQuery(query)) throw invalid("pool", "takes { kind, difficulty, count, length, real, common, size }");
   const size = wholeNumber(query.size, "size", POOL_MIN, POOL_MAX) ?? POOL_SIZE;
   const rolls = { kind: query.kind ?? "contains", count: query.count, difficulty: query.difficulty, length: query.length, real: query.real, common: query.common };
