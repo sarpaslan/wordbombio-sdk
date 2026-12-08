@@ -617,7 +617,7 @@ With `typeof options` in the game's type, `game.options` is `{ rounds: number; s
 
 - `game.options` is a frozen object with a value for every option. A room the host never changed, a room on an older game server, and every room after a game server restart have the defaults.
 - Hosts change options only between matches. `options` fires with `{ game, options, previous }` when a game's values change: the host changed them, or the game came back from a reconnect with values the host changed while the process was away.
-- A game handed back after a reconnect whose match ended meanwhile gets `stop` first, then `options` with the room's values, then `start` when a new match is running, so values move only between matches. A process restarted with a different options list gets each room's values fitted to it (every value that still fits is kept, the rest go to their defaults), and its resumed games open with them.
+- A game handed back after a reconnect whose match ended meanwhile gets `stop` first, then the `join`, `leave`, `change` and `languages` events for who's in the room now, then `options` with the room's values, then `start` when a new match is running, so values move only between matches. A process restarted with a different options list gets each room's values fitted to it (every value that still fits is kept, the rest go to their defaults), and its resumed games open with them.
 - Clients read the values too, as `wb.options` (see Your client).
 
 ### Words for games

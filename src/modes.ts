@@ -749,6 +749,9 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
 
   private reopen(frame: Record<string, unknown>): void {
     if (!this.open) return;
+    const started = flag(frame.started);
+    const match = counter(frame.match);
+    if (!started || (match !== null && match !== this.matchNo)) this.setStarted(false);
     this.lang = str(frame.locale) || this.lang;
     const next = new Map<string, HostedPlayer>();
     for (const raw of list(frame.players)) {
@@ -764,9 +767,6 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       slot.hold = 0;
       slot.drops = 0;
     }
-    const started = flag(frame.started);
-    const match = counter(frame.match);
-    if (!started || (match !== null && match !== this.matchNo)) this.setStarted(false);
     this.setOptions(frame.o);
     this.track(started, match);
   }

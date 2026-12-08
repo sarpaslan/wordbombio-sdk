@@ -1585,6 +1585,16 @@ describe("the room's match counter", () => {
     assert.equal(signal.aborted, true);
   });
 
+  it("ends the old match before the roster and languages it came back with", async (t) => {
+    const { game, seen, reopen } = await hostedGame(t, { started: true, match: 3 });
+    game.on("join", ({ player }) => seen.push(`join ${player.sid} ${game.started}`));
+    game.on("leave", ({ player }) => seen.push(`leave ${player.sid} ${game.started}`));
+    game.on("change", ({ player }) => seen.push(`change ${player.sid} ${game.started}`));
+    game.on("languages", ({ languages }) => seen.push(`languages ${languages.join(",")} ${game.started}`));
+    await reopen({ started: true, match: 4, players: [{ ...BOB, sp: 0 }, CEM] });
+    assert.deepEqual(seen, ["stop", "leave s1 false", "change s2 false", "languages tr-TR false", "join s3 false", "languages en-US,tr-TR false", "start"]);
+  });
+
   it("fires only start when the game wasn't in a match, and nothing when the match is the same", async (t) => {
     const { net, game, seen, reopen } = await hostedGame(t, { started: false, match: 2 });
     await reopen({ started: true, match: 3 });
