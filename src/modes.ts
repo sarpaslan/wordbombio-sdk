@@ -772,14 +772,17 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     for (const sid of [...this.roster.keys()]) if (!next.has(sid)) this.leave(sid);
     for (const player of next.values()) this.join(player);
     this.relanguage();
-    this.setOptions(frame.o);
     this.live = true;
     for (const slot of [this.stateDoc, ...this.views.values()]) {
       slot.full = true;
       slot.hold = 0;
       slot.drops = 0;
     }
-    this.track(flag(frame.started), counter(frame.match));
+    const started = flag(frame.started);
+    const match = counter(frame.match);
+    if (!started || (match !== null && match !== this.matchNo)) this.setStarted(false);
+    this.setOptions(frame.o);
+    this.track(started, match);
   }
 
   private track(started: boolean, match: number | null): void {

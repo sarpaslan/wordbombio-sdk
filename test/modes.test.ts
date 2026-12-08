@@ -1826,6 +1826,27 @@ describe("mode options", () => {
     assert.deepEqual(seen.map((e) => e.options.rounds), [3, 7], "a room handed back with other values fires options too");
   });
 
+  it("ends the old match before new values arrive on a reconnect, and starts the new one after", async (t) => {
+    const { net, opened } = await hosting(t);
+    net.push("open", { k: "K1", locale: "en-US", started: true, match: 2, players: [ANN], o: { difficulty: "easy", rounds: 3, hints: false } });
+    const game = opened[0]!;
+    const seen: string[] = [];
+    game.on("stop", () => seen.push(`stop ${game.options.rounds} ${game.started}`));
+    game.on("options", ({ options }) => seen.push(`options ${options.rounds} ${game.started}`));
+    game.on("start", () => seen.push(`start ${game.options.rounds} ${game.match}`));
+    await reconnect(t, net);
+    net.push("open", { k: "K1", locale: "en-US", started: true, match: 3, players: [ANN], resume: 1, o: { difficulty: "easy", rounds: 7, hints: false } });
+    assert.deepEqual(seen, ["stop 3 false", "options 7 false", "start 7 3"]);
+    seen.length = 0;
+    await reconnect(t, net);
+    net.push("open", { k: "K1", locale: "en-US", started: false, match: 3, players: [ANN], resume: 1, o: { difficulty: "easy", rounds: 5, hints: false } });
+    assert.deepEqual(seen, ["stop 7 false", "options 5 false"], "a match that ended while away stops before the values move");
+    seen.length = 0;
+    await reconnect(t, net);
+    net.push("open", { k: "K1", locale: "en-US", started: true, match: 4, players: [ANN], resume: 1, o: { difficulty: "hard", rounds: 5, hints: false } });
+    assert.deepEqual(seen, ["options 5 false", "start 5 4"]);
+  });
+
   it("turns a label the chat filter refused into INVALID naming it, and stops saying hello", async (t) => {
     const { net, games, errors } = host(t);
     net.reply = (type) => (type === "hello" ? { ok: false, reason: "options", at: "difficulty.choices.1.label.fr" } : { ok: true });
