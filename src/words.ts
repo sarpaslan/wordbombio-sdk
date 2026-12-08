@@ -452,6 +452,13 @@ export function rollsOf(value: unknown): SyllableRoll[] {
   return out;
 }
 
+export interface SyllableBatch {
+  rolls: SyllableRoll[];
+  all: boolean;
+}
+
+export type PoolWords = Pick<Words, "syllables"> & { syllableBatch?(query: SyllableQuery): Promise<SyllableBatch> };
+
 interface PoolLane {
   language: string;
   queue: SyllableRoll[];
@@ -459,7 +466,9 @@ interface PoolLane {
   known: Map<string, SyllableRoll>;
   order: string[];
   local: boolean;
+  short: boolean;
   since: number;
+  epoch: number;
   busy: boolean;
   backoff: number;
   retryAt: number;
@@ -474,7 +483,7 @@ export class RollPool implements SyllablePool {
   private stopError: WordBombError | null = null;
 
   constructor(
-    private readonly words: Pick<Words, "syllables">,
+    private readonly words: PoolWords,
     private readonly query: Omit<SyllableQuery, "language" | "n" | "exclude">,
     private readonly capacity: number,
     private readonly failed: (e: unknown) => void,
@@ -520,7 +529,9 @@ export class RollPool implements SyllablePool {
       lane.known.clear();
       lane.order.length = 0;
       lane.local = false;
+      lane.short = false;
       lane.since = 0;
+      lane.epoch++;
       lane.backoff = 0;
       lane.retryAt = 0;
       lane.cancel?.();
@@ -546,7 +557,7 @@ export class RollPool implements SyllablePool {
     const key = language.trim();
     let lane = this.lanes.get(key);
     if (!lane) {
-      lane = { language: key, queue: [], taken: [], known: new Map(), order: [], local: false, since: 0, busy: false, backoff: 0, retryAt: 0, cancel: null, waiters: [] };
+      lane = { language: key, queue: [], taken: [], known: new Map(), order: [], local: false, short: false, since: 0, epoch: 0, busy: false, backoff: 0, retryAt: 0, cancel: null, waiters: [] };
       this.lanes.set(key, lane);
     }
     return lane;
@@ -558,8 +569,10 @@ export class RollPool implements SyllablePool {
       this.deal(lane);
       if (lane.queue.length) for (const waiter of lane.waiters.splice(0)) waiter.resolve();
       if (lane.since < Math.max(POOL_RECHECK, lane.known.size)) return;
-    } else if (lane.queue.length > this.capacity / 2) {
-      return;
+    } else {
+      if (!lane.queue.length && lane.short) this.deal(lane, 1);
+      if (lane.queue.length) for (const waiter of lane.waiters.splice(0)) waiter.resolve();
+      if (lane.queue.length > this.capacity / 2) return;
     }
     const now = this.clock.now();
     if (now < this.stopUntil) {
@@ -588,15 +601,22 @@ export class RollPool implements SyllablePool {
       recent.push(syllable);
     }
     const exclude = [...recent.reverse(), ...queued];
+    const epoch = lane.epoch;
     Promise.resolve()
-      .then(() => this.words.syllables({ ...this.query, language: lane.language, n, exclude }))
-      .then((rolls) => this.filled(lane, rolls, n))
+      .then(() => this.roll({ ...this.query, language: lane.language, n, exclude }))
+      .then((batch) => this.filled(lane, batch, n, epoch))
       .catch((e: unknown) => this.missed(lane, e));
   }
 
-  private filled(lane: PoolLane, rolls: readonly SyllableRoll[], n: number): void {
+  private async roll(query: SyllableQuery): Promise<SyllableBatch> {
+    if (this.words.syllableBatch) return this.words.syllableBatch(query);
+    return { rolls: await this.words.syllables(query), all: false };
+  }
+
+  private filled(lane: PoolLane, { rolls, all }: SyllableBatch, n: number, epoch: number): void {
     lane.busy = false;
     lane.since = 0;
+    const stale = epoch !== lane.epoch;
     const queued = new Set(lane.queue.map((roll) => roll.syllable));
     for (const roll of rolls) {
       lane.known.delete(roll.syllable);
@@ -606,23 +626,26 @@ export class RollPool implements SyllablePool {
       queued.add(roll.syllable);
       lane.queue.push(roll);
     }
-    const local = rolls.length < n;
+    const short = rolls.length < n;
+    const local = all && short && !stale && lane.known.size > 0;
+    lane.short = short && !stale;
     if (local !== lane.local) lane.order.length = 0;
     lane.local = local;
     if (local) this.deal(lane);
     if (!lane.queue.length) {
-      this.missed(lane, new WordBombError("NOT_FOUND", `bot.words.pool: no syllable in ${lane.language} fits the pool's query`));
+      if (stale) this.fill(lane);
+      else this.missed(lane, new WordBombError("NOT_FOUND", `bot.words.pool: no syllable in ${lane.language} fits the pool's query right now`));
       return;
     }
     lane.backoff = 0;
     lane.retryAt = 0;
     for (const waiter of lane.waiters.splice(0)) waiter.resolve();
-    if (!local) this.fill(lane);
+    if (!local && !short) this.fill(lane);
   }
 
-  private deal(lane: PoolLane): void {
+  private deal(lane: PoolLane, most = this.capacity): void {
     const known = lane.known.size;
-    const target = Math.max(1, Math.min(this.capacity, known - Math.ceil(known / 4)));
+    const target = Math.max(1, Math.min(most, known - Math.ceil(known / 4)));
     const queued = new Set(lane.queue.map((roll) => roll.syllable));
     let shuffled = false;
     while (lane.queue.length < target) {
@@ -675,7 +698,7 @@ function shuffle<T>(items: T[], random: () => number): T[] {
   return items;
 }
 
-export function syllablePool(words: Pick<Words, "syllables">, query: PoolQuery, failed: (e: unknown) => void, clock: PoolClock = REAL_CLOCK, random: () => number = Math.random): RollPool {
+export function syllablePool(words: PoolWords, query: PoolQuery, failed: (e: unknown) => void, clock: PoolClock = REAL_CLOCK, random: () => number = Math.random): RollPool {
   if (!isPlainQuery(query)) throw invalid("pool", "takes { kind, difficulty, count, length, real, common, size }");
   const size = wholeNumber(query.size, "size", POOL_MIN, POOL_MAX) ?? POOL_SIZE;
   const rolls = { kind: query.kind ?? "contains", count: query.count, difficulty: query.difficulty, length: query.length, real: query.real, common: query.common };
@@ -723,9 +746,13 @@ export class WordsClient implements Words {
   ) {}
 
   async syllables(query: SyllableQuery): Promise<SyllableRoll[]> {
+    return (await this.syllableBatch(query)).rolls;
+  }
+
+  async syllableBatch(query: SyllableQuery): Promise<SyllableBatch> {
     const r = await this.ask("syllables", syllableArgs(query, this.language));
     if (!Array.isArray(r.r)) throw refusal("am:words", reasonOf(r));
-    return rollsOf(r.r);
+    return { rolls: rollsOf(r.r), all: r.all === true };
   }
 
   pool(query: PoolQuery): SyllablePool {

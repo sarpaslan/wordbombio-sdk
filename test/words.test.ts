@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { WordBombError } from "../src/errors.js";
-import { syllablePool, WordsClient, type SyllablePool, type SyllableQuery, type SyllableRoll } from "../src/words.js";
+import { syllablePool, WordsClient, type SyllableBatch, type SyllablePool, type SyllableQuery, type SyllableRoll } from "../src/words.js";
 import { FakeRealtime, fakeSession } from "./fakes.js";
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -301,16 +301,26 @@ describe("bot.words", () => {
 
 const isCode = (code: string, pattern: RegExp) => (e: unknown) => e instanceof WordBombError && e.code === code && pattern.test(e.message);
 
-function rolling(answer: (query: SyllableQuery, call: number) => SyllableRoll[] | Promise<SyllableRoll[]> = (query, call) => Array.from({ length: query.n }, (_, i) => ({ syllable: `${query.language?.slice(0, 2).toUpperCase()}${call}-${i}`, count: 100 }))) {
+type Rolled = SyllableRoll[] | SyllableBatch;
+
+function rolling(answer: (query: SyllableQuery, call: number) => Rolled | Promise<Rolled> = (query, call) => Array.from({ length: query.n }, (_, i) => ({ syllable: `${query.language?.slice(0, 2).toUpperCase()}${call}-${i}`, count: 100 }))) {
   const calls: Array<SyllableQuery & { at: number }> = [];
   const errors: unknown[] = [];
-  const words = {
-    syllables: async (query: SyllableQuery) => {
-      calls.push({ ...query, exclude: [...(query.exclude ?? [])], at: Date.now() });
-      return answer(query, calls.length);
-    },
+  const syllableBatch = async (query: SyllableQuery): Promise<SyllableBatch> => {
+    calls.push({ ...query, exclude: [...(query.exclude ?? [])], at: Date.now() });
+    const rolled = await answer(query, calls.length);
+    return Array.isArray(rolled) ? { rolls: rolled, all: false } : rolled;
   };
+  const words = { syllables: async (query: SyllableQuery) => (await syllableBatch(query)).rolls, syllableBatch };
   return { calls, errors, words, failed: (e: unknown) => errors.push(e) };
+}
+
+function windowOf(syllables: () => readonly string[]) {
+  return (query: SyllableQuery): SyllableBatch => {
+    const skip = new Set(query.exclude);
+    const free = syllables().filter((syllable) => !skip.has(syllable));
+    return { rolls: free.slice(0, query.n).map((syllable) => ({ syllable, count: 1 })), all: syllables().length <= 600 && free.length < query.n };
+  };
 }
 
 describe("bot.words.pool", () => {
@@ -547,16 +557,13 @@ describe("bot.words.pool", () => {
     assert.equal(calls.length, 2);
   });
 
-  it("takes a short roll as normal, deals what it rolled again instead of calling until 250 takes later, and fails NOT_FOUND when nothing fits at all", async () => {
+  it("deals what it rolled again instead of calling until 250 takes later once a short roll checked the whole window, and fails NOT_FOUND when nothing fits at all", async () => {
     const all = ["AB", "CD", "EF"];
-    const { calls, errors, words, failed } = rolling((query) => {
-      const skip = new Set(query.exclude);
-      return all.filter((syllable) => !skip.has(syllable)).map((syllable) => ({ syllable, count: 1 }));
-    });
+    const { calls, errors, words, failed } = rolling(windowOf(() => all));
     const pool = syllablePool(words, { difficulty: [0.99, 1], size: 8 }, failed);
     await pool.ready("ja-JP");
     for (let i = 0; i < 3; i++) await settle();
-    assert.equal(calls.length, 1, "a short roll shows the window is used up");
+    assert.equal(calls.length, 1, "Words checked every syllable of the window");
     const taken: string[] = [];
     while (calls.length === 1 && taken.length < 1_000) {
       taken.push(pool.take("ja-JP")?.syllable ?? "");
@@ -568,19 +575,101 @@ describe("bot.words.pool", () => {
     assert.ok(taken.every((syllable, i) => syllable && syllable !== taken[i - 1]), "never the same syllable twice in a row");
     assert.deepEqual(new Set(taken), new Set(all));
     assert.deepEqual(errors, []);
-    const none = rolling(() => []);
+    const none = rolling(() => ({ rolls: [], all: true }));
     const empty = syllablePool(none.words, { difficulty: [0, 0.000001] }, none.failed);
-    await assert.rejects(empty.ready("en-US"), isCode("NOT_FOUND", /no syllable in en-US fits/));
+    await assert.rejects(empty.ready("en-US"), isCode("NOT_FOUND", /no syllable in en-US fits the pool's query right now/));
     assert.equal(none.errors.length, 1);
+  });
+
+  it("keeps rolling from Words after a short roll that didn't check the whole window, or from an older Words that doesn't say", async () => {
+    const window = Array.from({ length: 5 }, (_, i) => `W${i}`);
+    const cut = rolling((query) => ({ ...windowOf(() => window)(query), all: false }));
+    const older = { calls: 0, syllables: async (query: SyllableQuery) => (older.calls++, windowOf(() => window)(query).rolls) };
+    for (const [words, count] of [[cut.words, () => cut.calls.length], [older, () => older.calls]] as const) {
+      const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, () => {});
+      await pool.ready("en-US");
+      for (let i = 0; i < 3; i++) await settle();
+      assert.equal(count(), 1, "a short roll doesn't call again by itself");
+      for (let i = 0; i < 20; i++) {
+        assert.ok(pool.take("en-US"));
+        await settle();
+      }
+      assert.equal(count(), 21, "every refill asks Words");
+    }
+  });
+
+  it("asks again for a language whose first roll came back empty, after the usual backoff", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+    for (const all of [false, true]) {
+      let window: string[] = [];
+      const { calls, words, failed } = rolling((query) => ({ ...windowOf(() => window)(query), all: all && !window.length }));
+      const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
+      await assert.rejects(pool.ready("en-US"), { code: "NOT_FOUND" });
+      window = ["AB", "CD"];
+      let state = "waiting";
+      pool.ready("en-US").then(() => (state = "ready"));
+      await settle();
+      assert.equal(calls.length, 1);
+      t.mock.timers.tick(1_000);
+      await settle();
+      await settle();
+      assert.equal(state, "ready", `all ${all}`);
+      assert.equal(calls.length, 2);
+      assert.equal(pool.take("en-US")?.syllable, "AB");
+    }
+  });
+
+  it("doesn't trust a roll that was out when its language was cleared", async () => {
+    const window = ["AB", "CD", "EF"];
+    let hold: Promise<void> | null = null;
+    let release = () => {};
+    const { calls, words, failed } = rolling(async (query) => {
+      if (hold) await hold;
+      return windowOf(() => window)(query);
+    });
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed);
+    await pool.ready("en-US");
+    hold = new Promise<void>((resolve) => (release = resolve));
+    while (calls.length === 1) {
+      pool.take("en-US");
+      await settle();
+    }
+    pool.clear("en-US");
+    let state = "waiting";
+    pool.ready("en-US").then(
+      () => (state = "ready"),
+      (e: unknown) => (state = String(e)),
+    );
+    hold = null;
+    release();
+    for (let i = 0; i < 4; i++) await settle();
+    assert.equal(state, "ready");
+    assert.equal(calls.length, 3, "it asks again with the cleared language's exclude");
+    assert.deepEqual(calls[2]?.exclude, []);
+    assert.ok(pool.take("en-US"));
+  });
+
+  it("learns from ws2 whether a roll checked the whole window", async () => {
+    for (const all of [true, undefined]) {
+      const { rt, words } = setup();
+      rt.reply = (_, d) => {
+        const skip = new Set(Array.isArray(d.x) ? d.x : []);
+        return { r: ["AB", "CD", "EF"].filter((s) => !skip.has(s)).map((s) => ({ s, c: 5 })), ...(all === undefined ? {} : { all }) };
+      };
+      const pool = words.pool({ difficulty: [0, 1], size: 8 });
+      await pool.ready("en-US");
+      for (let i = 0; i < 10; i++) {
+        assert.ok(pool.take("en-US"), `all ${all}`);
+        await settle();
+      }
+      assert.equal(rt.frames("am:words").length, all ? 1 : 11, `all ${all}`);
+    }
   });
 
   it("spends well under a call per 10 takes on any narrow window, and goes back to rolling once a check comes back full", async () => {
     for (const [width, size] of [[17, 32], [65, 128], [201, 128], [201, 32], [9, 8]] as const) {
       let window = Array.from({ length: width }, (_, i) => `W${i}`);
-      const { calls, words, failed } = rolling((query) => {
-        const skip = new Set(query.exclude);
-        return window.filter((syllable) => !skip.has(syllable)).slice(0, query.n).map((syllable) => ({ syllable, count: 1 }));
-      });
+      const { calls, words, failed } = rolling(windowOf(() => window));
       const pool = syllablePool(words, { difficulty: [0, 1], size }, failed);
       await pool.ready("en-US");
       await settle();
