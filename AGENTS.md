@@ -279,7 +279,7 @@ await bot.words.count("AN!E", { edge: "starts" });        // words starting with
 - A pattern is one part of 1 to 4 letters, then optionally `!` and 1 to 3 banned letters, then optionally `=N` with N from 1 to 99 (no leading zero) and at least the part's length plus 2, so a count never answers "is this a word". Letters means letters and their marks: no digits, spaces or punctuation. Anything else throws `INVALID` before it's sent. The rule is the same for every application. Two-part counts (`AB+CD`) come from `bot.words.anchors` with `kind: "pair"` (Game mode).
 - With Game mode, counts go through the Words API (20 calls per 2 seconds and 10,000 counts a day, see Words for games); without it, through word counts (30 per 10 seconds, needs Bot or Events). Either way the package paces calls under the limit, runs at most 2 at a time and queues the rest, and tries a call the server refuses as busy again 3 times before it throws `RATE_LIMITED`.
 - Every game language works. Counts are asked for, never sent with the turn, and a masked prompt has no syllable to count.
-- Counts need the live connection and throw `RATE_LIMITED`, `WORDS_DOWN` or `NOT_IN_ROOM` (a seated room before its key arrived).
+- Counts need the live connection and throw `RATE_LIMITED`, `WORDS_DOWN`, `QUOTA_SPENT` (with Game mode) or `NOT_IN_ROOM` (a seated room before its key arrived).
 
 Counts are for your application's own play. Never show them to players during a game.
 
@@ -676,11 +676,11 @@ bot.mode<{ prompt: string }>({ client: new URL("./client", import.meta.url) }, (
 - `take(language, avoid?)` returns the next roll for that language, skipping the syllables in `avoid` (any iterable, like the prompts a match already played), or null when none is queued. It never waits.
 - `ready(language)` resolves once that language has rolls, and rejects with the Words API's error. Await it before the first `take` of a language.
 - `size(language)` is how many rolls are queued, and `clear(language?)` empties one language or all of them.
-- Each language refills in the background when its queue drops to half, one call at a time, each rolling up to 32 and excluding what's queued and the last 200 taken, so prompts rarely repeat. A roll that comes back short is normal: the pool keeps what came, and when a narrow window has nothing new left, the syllables taken come around again once the queue runs out. A query no syllable fits rejects `ready` with `NOT_FOUND`. A failed call waits 1 second, then twice as long each time up to 30 seconds, and fires `error` once per message. Past the daily quota (`RATE_LIMITED`) the pool stops calling until the next UTC day. Its calls count as `syllables` calls.
+- Each language refills in the background when its queue drops to half, one call at a time, each rolling up to 32 and excluding what's queued and the last 200 taken, so prompts rarely repeat. A roll that comes back short is normal: the pool keeps what came, and when a narrow window has nothing new left, the syllables taken come around again once the queue runs out. A query no syllable fits rejects `ready` with `NOT_FOUND`. A failed call waits 1 second, then twice as long each time up to 30 seconds, and fires `error` once per message; `RATE_LIMITED` only means busy, so it's no different. Once the daily quota is spent (`QUOTA_SPENT`), the pool stops calling until 00:00 UTC. Its calls count as `syllables` calls.
 
 **Matching.** `solves(word, prompt, match = "contains")`, exported from the package root, is Word Bomb's own rule: true when `word` contains `prompt`, starts with it for `"starts"` or ends with it for `"ends"`. Pass the submit's `word`, which is already normalized, and the prompt as it was rolled. An unknown `match` throws `INVALID`. Clients have the same function as `wb.solves`.
 
-Arguments out of range throw `INVALID` before anything is sent, and `exclude` lists keep their last entries. The package paces calls under the server's rate, 20 calls per 2 seconds with 2 at a time, and queues the rest, so a burst waits instead of failing. A call the server still refuses as busy is tried again 3 times over a few seconds before it throws `RATE_LIMITED`. Each application also has a daily quota (UTC days): 5,000 `syllables`, 5,000 `anchors`, 10,000 `pick` and 10,000 `count` calls. Past it those throw `RATE_LIMITED` until the next day; the server doesn't say how much is left, so count your own calls if you get close. `WORDS_DOWN` means the server can't look words up right now.
+Arguments out of range throw `INVALID` before anything is sent, and `exclude` lists keep their last entries. The package paces calls under the server's rate, 20 calls per 2 seconds with 2 at a time, and queues the rest, so a burst waits instead of failing. A call the server still refuses as busy is tried again 3 times over a few seconds before it throws `RATE_LIMITED`. Each application also has a daily quota (UTC days): 5,000 `syllables`, 5,000 `anchors`, 10,000 `pick` and 10,000 `count` calls. Past it those throw `QUOTA_SPENT` at once, without retrying, until 00:00 UTC (`retryAfterMs` is the time left); the server doesn't say how much is left before that, so count your own calls if you get close. `WORDS_DOWN` means the server can't look words up right now.
 
 ### Your client
 
@@ -1030,6 +1030,7 @@ Everything throws `WordBombError` with a `code` (and `status` and `retryAfterMs`
 | `NOT_YOUR_TURN` | `turn.answer` tried for 2.5 seconds and the server still hadn't seen your turn. |
 | `TURN_LIVE` | A private message couldn't be delivered because its player held the live turn until the window closed. |
 | `WORDS_DOWN` | The server couldn't look words up (answers, counts, the Words API). Try again shortly. |
+| `QUOTA_SPENT` | The application used today's Words API quota for that call (`bot.words`). It resets at 00:00 UTC, and `retryAfterMs` is the time until then. |
 | `GAME_SERVER_DOWN` | `game.end` or `game.abort` couldn't reach the game server because the application's game connection is down for a moment. Try again shortly. |
 | `RATE_LIMITED` | Too many calls. |
 | `JOIN_TOO_FAST` | Too many room joins. |

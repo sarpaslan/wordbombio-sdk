@@ -203,8 +203,23 @@ describe("bot.words", () => {
     rt.reply = () => {
       throw new WordBombError("RATE_LIMITED", "am:words was rejected");
     };
-    await assert.rejects(finish(t, words.count("ing")), /kept refusing it: it's busy, or the application used today's quota for count/);
+    await assert.rejects(finish(t, words.count("ing")), /kept refusing it: it's busy$/);
     assert.equal(rt.frames("am:words").length, 4);
+  });
+
+  it("throws QUOTA_SPENT for a spent daily quota at once, until 00:00 UTC", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 8, 22, 30) });
+    const { rt, words } = setup();
+    rt.reply = () => ({ ok: false, reason: "quota" });
+    await assert.rejects(words.pick(), (e: unknown) => {
+      assert.ok(e instanceof WordBombError);
+      assert.equal(e.code, "QUOTA_SPENT");
+      assert.equal(e.message, "bot.words.pick: the application used today's pick quota, it resets at 00:00 UTC");
+      assert.equal(e.retryAfterMs, 90 * 60_000);
+      return true;
+    });
+    await assert.rejects(words.syllables({ kind: "contains", difficulty: [0, 1], n: 1 }), { code: "QUOTA_SPENT", message: /today's syllables quota/ });
+    assert.equal(rt.frames("am:words").length, 2, "a spent quota isn't tried again");
   });
 
   it("reads dictionary info", async () => {
@@ -419,15 +434,35 @@ describe("bot.words.pool", () => {
     assert.equal(calls.length, 2, "ready resolves at once while rolls are queued");
   });
 
-  it("stops refilling until the next UTC day once the daily quota is spent", async (t) => {
-    const lateEvening = Date.UTC(2026, 11, 8, 23, 0);
-    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: lateEvening });
+  it("keeps trying through RATE_LIMITED, which only means busy", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 8, 23, 0) });
+    let busy = 2;
     const { calls, errors, words, failed } = rolling((query) => {
-      if (Date.now() < Date.UTC(2026, 11, 9)) throw new WordBombError("RATE_LIMITED", "bot.words.syllables: the server kept refusing it");
+      if (busy-- > 0) throw new WordBombError("RATE_LIMITED", "bot.words.syllables: the server kept refusing it: it's busy");
       return Array.from({ length: query.n }, (_, i) => ({ syllable: `S${i}`, count: 1 }));
     });
     const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
     await assert.rejects(pool.ready("en-US"), { code: "RATE_LIMITED" });
+    t.mock.timers.tick(1000);
+    assert.equal(pool.take("en-US"), null);
+    await settle();
+    assert.equal(calls.length, 2, "it tries again after a second, not the next day");
+    t.mock.timers.tick(2000);
+    await pool.ready("en-US");
+    assert.equal(calls.length, 3);
+    assert.equal(pool.size("en-US"), 32);
+    assert.equal(errors.length, 1);
+  });
+
+  it("stops refilling until the next UTC day once the daily quota is spent", async (t) => {
+    const lateEvening = Date.UTC(2026, 11, 8, 23, 0);
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: lateEvening });
+    const { calls, errors, words, failed } = rolling((query) => {
+      if (Date.now() < Date.UTC(2026, 11, 9)) throw new WordBombError("QUOTA_SPENT", "bot.words.syllables: the application used today's syllables quota, it resets at 00:00 UTC");
+      return Array.from({ length: query.n }, (_, i) => ({ syllable: `S${i}`, count: 1 }));
+    });
+    const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
+    await assert.rejects(pool.ready("en-US"), { code: "QUOTA_SPENT" });
     for (let i = 0; i < 59; i++) {
       t.mock.timers.tick(60_000);
       pool.take("en-US");
@@ -435,7 +470,7 @@ describe("bot.words.pool", () => {
       await settle();
     }
     assert.equal(calls.length, 1);
-    await assert.rejects(pool.ready("fr-FR"), { code: "RATE_LIMITED" });
+    await assert.rejects(pool.ready("fr-FR"), { code: "QUOTA_SPENT" });
     assert.equal(errors.length, 1);
     t.mock.timers.tick(60_000);
     await pool.ready("en-US");

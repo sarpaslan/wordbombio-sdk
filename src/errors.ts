@@ -25,6 +25,7 @@ export type ErrorCode =
   | "NOT_YOUR_TURN"
   | "TURN_LIVE"
   | "WORDS_DOWN"
+  | "QUOTA_SPENT"
   | "GAME_SERVER_DOWN";
 
 export class WordBombError extends Error {

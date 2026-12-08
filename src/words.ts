@@ -308,6 +308,8 @@ const POOL_TAKEN = 200;
 const POOL_BACKOFF_MS = 1000;
 const POOL_BACKOFF_MAX = 30_000;
 const DAY_MS = 86_400_000;
+
+const nextDay = (now: number) => (Math.floor(now / DAY_MS) + 1) * DAY_MS;
 const INFLIGHT_MAX = 2;
 const CALLS_SLACK_MS = 100;
 const RETRIES = 3;
@@ -576,8 +578,8 @@ class RollPool implements SyllablePool {
 
   private missed(lane: PoolLane, e: unknown): void {
     lane.busy = false;
-    if (e instanceof WordBombError && e.code === "RATE_LIMITED") {
-      this.stopUntil = (Math.floor(Date.now() / DAY_MS) + 1) * DAY_MS;
+    if (e instanceof WordBombError && e.code === "QUOTA_SPENT") {
+      this.stopUntil = nextDay(Date.now());
       this.stopError = e;
     } else {
       lane.backoff = Math.min(lane.backoff ? lane.backoff * 2 : POOL_BACKOFF_MS, POOL_BACKOFF_MAX);
@@ -695,10 +697,14 @@ export class WordsClient implements Words {
     const r = await this.paced(
       this.api,
       op,
-      `it's busy, or the application used today's quota for ${op} (UTC)`,
+      "it's busy",
       async () => record(await realtime.request("am:words", body)),
       (reply) => reply.ok === false && reasonOf(reply) === "limited",
     );
+    if (r.ok === false && reasonOf(r) === "quota") {
+      const now = Date.now();
+      throw new WordBombError("QUOTA_SPENT", `bot.words.${op}: the application used today's ${op} quota, it resets at 00:00 UTC`, undefined, nextDay(now) - now);
+    }
     if (r.ok === false) throw refusal("am:words", reasonOf(r));
     return r;
   }
