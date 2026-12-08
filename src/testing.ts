@@ -421,15 +421,17 @@ function rolled(query: SyllableQuery & { language: string; exclude: string[] }):
   const [fewest, most] = query.count ?? [1, 0];
   const [shortest, longest] = query.length ?? [1, Number.POSITIVE_INFINITY];
   const out: SyllableRoll[] = [];
+  let empty = true;
   for (let rank = 0; out.length < query.n && rank < RANKS; rank++) {
     const difficulty = rank / (RANKS - 1);
     const count = RANK_WORDS * (RANKS - rank);
     const syllable = `${letters(rank)}${tag.slice(0, rank % 3)}`;
-    if (difficulty < easiest || difficulty > hardest || count < fewest || (most && count > most) || skip.has(syllable)) continue;
+    if (difficulty < easiest || difficulty > hardest || count < fewest || (most && count > most)) continue;
     if (syllable.length < shortest || syllable.length > longest) continue;
-    out.push({ syllable, count });
+    empty = false;
+    if (!skip.has(syllable)) out.push({ syllable, count });
   }
-  return { rolls: out, all: query.disjoint !== true && out.length < query.n };
+  return { rolls: out, all: empty || (query.disjoint !== true && out.length < query.n) };
 }
 
 class FakeWords implements TestWords {

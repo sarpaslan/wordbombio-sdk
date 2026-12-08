@@ -438,6 +438,10 @@ describe("@wordbombio/sdk/testing", () => {
     const unsaid = createTestWords({ syllables: ({ exclude }) => window.filter((s) => !exclude.includes(s)).map((syllable) => ({ syllable, count: 1 })) });
     await play(unsaid, { difficulty: [0, 1] });
     assert.equal(asked(unsaid), 1 + Math.floor(300 / 16), "a plain list says nothing, like an older Words");
+    const batched = createTestWords() as unknown as { syllableBatch(query: SyllableQuery): Promise<{ rolls: unknown[]; all: boolean }> };
+    assert.deepEqual(await batched.syllableBatch({ kind: "contains", count: [1, 1], n: 4, disjoint: true }), { rolls: [], all: true }, "an empty window says so even with disjoint, as Words does");
+    assert.deepEqual(await batched.syllableBatch({ kind: "contains", difficulty: [0.97, 1], n: 4, exclude: ["DTE", "DUEN", "DV"], disjoint: true }), { rolls: [], all: false });
+    assert.deepEqual(await batched.syllableBatch({ kind: "contains", difficulty: [0.97, 1], n: 4, exclude: ["DTE", "DUEN", "DV"] }), { rolls: [], all: true });
   });
 
   it("waits out a pool's backoff on the clock of the test game it was given to", async () => {
