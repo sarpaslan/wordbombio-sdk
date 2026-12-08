@@ -60,9 +60,12 @@ The application's Game mode page sets the fewest and most players a room starts 
 ```ts
 import { WordBomb } from "@wordbombio/sdk";
 
+interface State { scores: Record<string, number>; endsAt: number }
+const options = { seconds: { type: "number", label: "Match length (seconds)", min: 30, max: 180, step: 30, default: 60 } } as const;
+
 const bot = await WordBomb.connect();
 
-bot.mode<{ scores: Record<string, number>; endsAt: number }>({ client: new URL("./client", import.meta.url), watch: true }, (game) => {
+bot.mode<State, {}, typeof options>({ client: new URL("./client", import.meta.url), watch: true, options }, (game) => {
   if (!game.resumed || !game.started) game.state = { scores: {}, endsAt: 0 };
   const ranking = () =>
     [...game.players.values()]
@@ -74,12 +77,12 @@ bot.mode<{ scores: Record<string, number>; endsAt: number }>({ client: new URL("
   });
   game.on("start", () => {
     if (!game.state.endsAt) {
-      game.state.endsAt = game.now() + 60_000;
+      game.state.endsAt = game.now() + game.options.seconds * 1000;
       game.state.scores = Object.fromEntries([...game.players.keys()].map((sid) => [sid, 0]));
     }
     const signal = game.signal;
     const finish = () => {
-      game.end(ranking()).catch(() => {
+      game.end({ ranking: ranking(), scores: game.state.scores }).catch(() => {
         if (!signal.aborted) game.after(3_000, finish);
       });
     };
@@ -89,7 +92,8 @@ bot.mode<{ scores: Record<string, number>; endsAt: number }>({ client: new URL("
     game.state.endsAt = 0;
   });
   game.on("submit", ({ player, word, valid }) => {
-    if (!valid) return game.emit("nope", { word }, { to: player.sid });
+    if (!valid || game.used.has(word)) return game.emit("nope", { word }, { to: player.sid });
+    game.used.add(word);
     game.state.scores[player.sid] = (game.state.scores[player.sid] ?? 0) + word.length;
   });
 });
@@ -126,6 +130,8 @@ box.addEventListener("keydown", (e) => {
   box.value = "";
 });
 ```
+
+Hosts pick your `options` in room settings before a match, and `game.options` has the room's values, typed from your definitions. `game.end` takes the ranking, `scores` that Word Bomb's results screen shows and, for co-op games, an `outcome` of `"win"` or `"loss"`, and `game.abort()` ends a match with no results. `game.used` holds the words accepted this match, `game.languages` the languages the seated players play in, and `solves(word, prompt)` is Word Bomb's own prompt rule. `bot.words.pool({ difficulty: [0.5, 0.75] })` keeps prompts ready at a difficulty that means the same in every language, and `@wordbombio/sdk/testing` plays your handler through whole matches in a test, on a clock you move by hand.
 
 `join` and `start` also fire for a game that opens with players seated or mid-match, `game.every` and `game.after` stop with the match, `game.now()` and `wb.now()` share one clock, and `@wordbombio/sdk/wordbomb` types the client's `wb`. The player's client gets its own word's verdict the moment the server checks it (`wb.on("verdict")`), so it can show the hit before your state arrives and set it right when it does. `wb.keys` holds the player's key bindings, which the runtime applies in text fields. Words come from `bot.words` (prompt rolls, random picks, counts of short patterns) or your own list with `bot.language`. Complete modes, one repo each: [Meteor Shower](https://github.com/sarpaslan/wordbombio-meteor-shower) (real time, with prediction), [Imposter](https://github.com/sarpaslan/wordbombio-imposter) and [Letter Planet](https://github.com/sarpaslan/wordbombio-letter-planet).
 

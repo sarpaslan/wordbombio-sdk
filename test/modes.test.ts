@@ -6,6 +6,7 @@ import { AppLink } from "../src/link.js";
 import { HostedGames, type HostedGame, type HostedGameEvents, type MatchResult } from "../src/modes.js";
 import type { OptionDefs } from "../src/options.js";
 import { solves } from "../src/words.js";
+import { createTestGame } from "@wordbombio/sdk/testing";
 import { applyPatch, type Patch } from "../src/patch.js";
 import type { Capabilities } from "../src/session.js";
 import { FakeNet, fakeSession, LIMITS, type Frame } from "./fakes.js";
@@ -1186,7 +1187,19 @@ describe("the AGENTS.md game example", () => {
   interface View {
     typed: string;
   }
-  type Game = HostedGame<State, View>;
+  const options = {
+    seconds: { type: "number", label: "Match length (seconds)", min: 30, max: 300, step: 30, default: 60 },
+    bonus: {
+      type: "choice",
+      label: { en: "Bonus letter", fr: "Lettre bonus" },
+      choices: [
+        { value: "on", label: { en: "Every 10 seconds", fr: "Toutes les 10 secondes" } },
+        { value: "off", label: { en: "Off", fr: "Non" } },
+      ],
+    },
+  } as const;
+  type Game = HostedGame<State, View, typeof options>;
+
   const LETTERS = "ABCDEFGHIJKLMNOPRSTUW";
   const randomLetter = () => LETTERS[Math.floor(Math.random() * LETTERS.length)] ?? "A";
   const ranking = (game: Game) =>
@@ -1194,7 +1207,8 @@ describe("the AGENTS.md game example", () => {
       .filter((player) => !player.spectating)
       .map((player) => player.sid)
       .sort((a, b) => (game.state.scores[b] ?? 0) - (game.state.scores[a] ?? 0));
-  const handler = (game: Game) => {
+
+  function handler(game: Game): void {
     if (!game.resumed || !game.started) game.state = { scores: {}, bonus: "", endsAt: 0 };
     game.on("join", ({ player }) => {
       game.state.scores[player.sid] ??= 0;
@@ -1205,19 +1219,21 @@ describe("the AGENTS.md game example", () => {
     });
     game.on("start", () => {
       if (!game.state.endsAt) {
-        game.state.endsAt = game.now() + 60_000;
-        game.state.bonus = randomLetter();
+        game.state.endsAt = game.now() + game.options.seconds * 1000;
+        game.state.bonus = game.options.bonus === "on" ? randomLetter() : "";
         game.state.scores = Object.fromEntries([...game.players.keys()].map((sid) => [sid, 0]));
       }
       const signal = game.signal;
       const finish = () => {
-        game.end({ ranking: ranking(game) }).catch(() => {
+        game.end({ ranking: ranking(game), scores: game.state.scores }).catch(() => {
           if (!signal.aborted) game.after(3_000, finish);
         });
       };
-      game.every(10_000, () => {
-        game.state.bonus = randomLetter();
-      });
+      if (game.options.bonus === "on") {
+        game.every(10_000, () => {
+          game.state.bonus = randomLetter();
+        });
+      }
       game.after(Math.max(0, game.state.endsAt - game.now()), finish);
     });
     game.on("stop", () => {
@@ -1225,19 +1241,52 @@ describe("the AGENTS.md game example", () => {
       game.state.bonus = "";
     });
     game.on("submit", ({ player, word, valid }) => {
-      if (!valid) return game.emit("nope", { word }, { to: player.sid });
+      if (!valid || game.used.has(word)) return game.emit("nope", { word }, { to: player.sid });
+      game.used.add(word);
       const bonus = game.state.bonus !== "" && word.includes(game.state.bonus);
       game.state.scores[player.sid] = (game.state.scores[player.sid] ?? 0) + word.length * (bonus ? 2 : 1);
     });
     game.on("input", ({ player, name, data }) => {
       if (name === "typing" && typeof data === "string") game.view(player.sid).typed = data.slice(0, 64);
     });
-  };
+  }
+
+  it("the best scorer wins when time runs out, and a word counts once", () => {
+    const t = createTestGame(handler, { options: { defs: options, values: { seconds: 30, bonus: "off" } }, players: [{ name: "Ann" }, { name: "Bob" }] });
+    t.start();
+    t.submit("s1", "apple");
+    t.submit("s2", "apple");
+    t.advance(30_000);
+    assert.deepEqual(t.events, [{ name: "nope", data: { word: "APPLE" }, to: ["s2"] }]);
+    assert.deepEqual(t.result, { ranking: ["s1", "s2"], scores: { s1: 5, s2: 0 } });
+  });
+
+  it("runs main.ts's bot.mode call with the handler's types", () => {
+    const run = (bot: WordBomb) => bot.mode({ client: new URL("./client", import.meta.url), watch: true, options }, handler);
+    assert.equal(typeof run, "function");
+  });
+
+  it("plays the bonus letter only when it's on, and takes the match length from the options", () => {
+    const t = createTestGame(handler, { options: { defs: options }, players: [{ name: "Ann" }] });
+    t.start();
+    assert.notEqual(t.game.state.bonus, "");
+    assert.equal(t.game.state.endsAt, t.now() + 60_000);
+    t.stop();
+    t.setOptions({ bonus: "off", seconds: 120 });
+    t.start();
+    assert.equal(t.game.state.bonus, "");
+    assert.equal(t.game.state.endsAt, t.now() + 120_000);
+    t.advance(119_999);
+    assert.equal(t.result, null);
+    t.advance(1);
+    assert.deepEqual(t.result, { ranking: ["s1"], scores: { s1: 0 } });
+    assert.deepEqual(t.errors, []);
+  });
 
   it("runs a fresh match, and picks up a resumed one mid-match without losing anything", async (t) => {
     const { net, games, errors } = host(t);
     const opened: Game[] = [];
-    games.define<State, View>({ client: "client" }, (game) => {
+    games.define<State, View, typeof options>({ client: "client", options }, (game) => {
       opened.push(game);
       handler(game);
     });
@@ -1257,7 +1306,7 @@ describe("the AGENTS.md game example", () => {
     assert.equal(game.view("s2").typed, "HEL");
     for (let i = 0; i < 600; i++) t.mock.timers.tick(TICK);
     await settle();
-    assert.deepEqual(net.frames("end"), [{ k: "K1", r: ["s1"] }], "spectators aren't ranked");
+    assert.deepEqual(net.frames("end"), [{ k: "K1", r: ["s1"], sc: { s1: 2 } }], "spectators aren't ranked, and nor are their scores sent");
     assert.ok(net.frames("event").some((e) => e.n === "nope" && e.to === "s2"));
     net.push("stop", { k: "K1" });
     assert.equal(game.state.endsAt, 0);
@@ -1270,7 +1319,7 @@ describe("the AGENTS.md game example", () => {
     assert.equal(resumed.view("s1").typed, "AB");
     for (let i = 0; i < 300; i++) t.mock.timers.tick(TICK);
     await settle();
-    assert.deepEqual(net.frames("end")[1], { k: "K2", r: ["s1"] });
+    assert.deepEqual(net.frames("end")[1], { k: "K2", r: ["s1"], sc: { s1: 7 } });
     net.push("open", { k: "K3", locale: "en-US", started: false, resume: 1, players: [ANN], state: { f: { scores: { s1: 3 }, bonus: "B", endsAt: Date.now() - 1_000 }, ps: [] }, views: {} });
     assert.deepEqual(opened[2]?.state, { scores: { s1: 0 }, bonus: "", endsAt: 0 }, "a game resumed between matches starts clean");
     assert.deepEqual(errors, []);
@@ -1334,8 +1383,12 @@ describe("listener errors", () => {
 });
 
 describe("the README game example", () => {
-  type State = { scores: Record<string, number>; endsAt: number };
-  const handler = (game: HostedGame<State>) => {
+  interface State {
+    scores: Record<string, number>;
+    endsAt: number;
+  }
+  const options = { seconds: { type: "number", label: "Match length (seconds)", min: 30, max: 180, step: 30, default: 60 } } as const;
+  const handler = (game: HostedGame<State, {}, typeof options>) => {
     if (!game.resumed || !game.started) game.state = { scores: {}, endsAt: 0 };
     const ranking = () =>
       [...game.players.values()]
@@ -1347,12 +1400,12 @@ describe("the README game example", () => {
     });
     game.on("start", () => {
       if (!game.state.endsAt) {
-        game.state.endsAt = game.now() + 60_000;
+        game.state.endsAt = game.now() + game.options.seconds * 1000;
         game.state.scores = Object.fromEntries([...game.players.keys()].map((sid) => [sid, 0]));
       }
       const signal = game.signal;
       const finish = () => {
-        game.end({ ranking: ranking() }).catch(() => {
+        game.end({ ranking: ranking(), scores: game.state.scores }).catch(() => {
           if (!signal.aborted) game.after(3_000, finish);
         });
       };
@@ -1362,15 +1415,21 @@ describe("the README game example", () => {
       game.state.endsAt = 0;
     });
     game.on("submit", ({ player, word, valid }) => {
-      if (!valid) return game.emit("nope", { word }, { to: player.sid });
+      if (!valid || game.used.has(word)) return game.emit("nope", { word }, { to: player.sid });
+      game.used.add(word);
       game.state.scores[player.sid] = (game.state.scores[player.sid] ?? 0) + word.length;
     });
   };
 
+  it("types bot.mode from its three type arguments", () => {
+    const run = (bot: WordBomb) => bot.mode<State, {}, typeof options>({ client: new URL("./client", import.meta.url), watch: true, options }, handler);
+    assert.equal(typeof run, "function");
+  });
+
   it("resets scores each match, ranks only players, and keeps a resumed match's deadline", async (t) => {
     const { net, games, errors } = host(t);
-    const opened: Array<HostedGame<State>> = [];
-    games.define<State>({ client: "client" }, (game) => {
+    const opened: Array<HostedGame<State, {}, typeof options>> = [];
+    games.define<State, {}, typeof options>({ client: "client", options }, (game) => {
       opened.push(game);
       handler(game);
     });
@@ -1382,9 +1441,14 @@ describe("the README game example", () => {
     net.push("start", { k: "K1" });
     net.push("submit", { k: "K1", s: "s3", u: "u3", w: "wordy", rw: "WORDY", ok: true, fo: false, cat: [] });
     net.push("submit", { k: "K1", s: "s1", u: "u1", w: "ab", rw: "AB", ok: true, fo: false, cat: [] });
+    net.push("submit", { k: "K1", s: "s1", u: "u1", w: "wordy", rw: "WORDY", ok: true, fo: false, cat: [] });
     for (let i = 0; i < 600; i++) t.mock.timers.tick(TICK);
     await settle();
-    assert.deepEqual(net.frames("end"), [{ k: "K1", r: ["s3", "s1"] }], "the spectator isn't ranked");
+    assert.deepEqual(net.frames("end"), [{ k: "K1", r: ["s3", "s1"], sc: { s3: 5, s1: 2 } }], "the spectator isn't ranked, and a word counts once");
+    assert.deepEqual(
+      net.frames("event").filter((e) => e.n === "nope"),
+      [{ k: "K1", n: "nope", d: { word: "WORDY" }, to: "s1" }],
+    );
     net.push("stop", { k: "K1" });
     net.push("start", { k: "K1" });
     assert.deepEqual(game.state.scores, { s1: 0, s2: 0, s3: 0 });
@@ -1393,16 +1457,16 @@ describe("the README game example", () => {
     assert.deepEqual(opened[1]?.state, { scores: { s1: 9 }, endsAt });
     for (let i = 0; i < 200; i++) t.mock.timers.tick(TICK);
     await settle();
-    assert.deepEqual(net.frames("end")[1], { k: "K2", r: ["s1"] }, "the resumed match ends on its own deadline");
-    net.push("open", { k: "K3", locale: "en-US", started: false, resume: 1, players: [ANN], state: { f: { scores: { s1: 4 }, endsAt: Date.now() - 5_000 }, ps: [] }, views: {} });
+    assert.deepEqual(net.frames("end")[1], { k: "K2", r: ["s1"], sc: { s1: 9 } }, "the resumed match ends on its own deadline");
+    net.push("open", { k: "K3", locale: "en-US", started: false, resume: 1, players: [ANN], state: { f: { scores: { s1: 4 }, endsAt: Date.now() - 5_000 }, ps: [] }, views: {}, o: { seconds: 90 } });
     const between = opened[2]!;
     assert.deepEqual(between.state, { scores: { s1: 0 }, endsAt: 0 }, "a game resumed between matches starts clean");
     let refusals = 2;
     const plain = net.reply;
     net.reply = (type, d) => (type === "end" && d.k === "K3" && refusals-- > 0 ? { ok: false, reason: "limited" } : plain(type, d));
     net.push("start", { k: "K3" });
-    assert.equal(between.state.endsAt, Date.now() + 60_000, "the next match gets a whole minute");
-    for (let i = 0; i < 600; i++) t.mock.timers.tick(TICK);
+    assert.equal(between.state.endsAt, Date.now() + 90_000, "the next match lasts as long as the host picked");
+    for (let i = 0; i < 900; i++) t.mock.timers.tick(TICK);
     await settle();
     assert.equal(net.frames("end").filter((f) => f.k === "K3").length, 1);
     for (let i = 0; i < 70; i++) {
@@ -1522,6 +1586,26 @@ export function typedOptions(bot: WordBomb): void {
   bot.mode({ client: "client" }, (game) => {
     const none: Equal<typeof game.options, {}> = true;
     return none;
+  });
+  const typedHandler = (game: HostedGame<{ round: number }, { secret: string }, typeof OPTIONS>) => game.options.rounds;
+  bot.mode({ client: "client", options: OPTIONS }, typedHandler);
+}
+
+export function poolExample(bot: WordBomb): void {
+  const pool = bot.words.pool({ difficulty: [0.5, 0.75] });
+
+  bot.mode<{ prompt: string }>({ client: new URL("./client", import.meta.url) }, (game) => {
+    game.state = { prompt: "" };
+    const next = () => {
+      game.state.prompt = pool.take(game.language, [game.state.prompt])?.syllable ?? game.state.prompt;
+    };
+    game.on("start", async () => {
+      await pool.ready(game.language);
+      next();
+    });
+    game.on("submit", ({ word, valid }) => {
+      if (valid && solves(word, game.state.prompt)) next();
+    });
   });
 }
 
