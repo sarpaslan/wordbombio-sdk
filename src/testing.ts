@@ -168,8 +168,6 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
   private readonly language: string;
   private readonly stopTicking: () => void;
   private ended: TestResult | "aborted" | null = null;
-  private ending = 0;
-  private closed = false;
   private players = 0;
   private match: number;
 
@@ -253,7 +251,6 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
   }
 
   start(): void {
-    this.mustNotBeEnding();
     if (this.game.started) throw new WordBombError("INVALID", "a match is already running");
     this.match++;
     this.handle.receive("start", { k: KEY, match: this.match });
@@ -261,12 +258,10 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
 
   stop(): void {
     if (!this.game.started) throw new WordBombError("INVALID", "no match is running");
-    this.ending = 0;
     this.handle.receive("stop", { k: KEY, match: this.match });
   }
 
   setOptions(values: Partial<OptionValues<O>>): void {
-    this.mustNotBeEnding();
     if (this.game.started) throw new WordBombError("INVALID", "hosts change options only between matches");
     this.handle.receive("options", { k: KEY, o: this.options.merge(this.game.options, values) });
   }
@@ -291,19 +286,8 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
   }
 
   close(): void {
-    this.closed = true;
     this.stopTicking();
     this.handle.close("closed");
-  }
-
-  private mustNotBeEnding(): void {
-    if (this.ending) throw new WordBombError("INVALID", "the match ended and its stop hasn't arrived yet: await t.settle() first");
-  }
-
-  private stopEnded(match: number): void {
-    if (this.closed || this.ending !== match || this.match !== match) return;
-    this.ending = 0;
-    this.handle.receive("stop", { k: KEY, match });
   }
 
   private seat(player: TestPlayer): { s: string; u: string; n: string; l: string; sp: number } {
@@ -319,14 +303,12 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
   }
 
   private end(body: Record<string, unknown>): Record<string, unknown> {
-    if (!this.game.started || this.ending) return { ok: false, reason: "stopped" };
+    if (!this.game.started) return { ok: false, reason: "stopped" };
     const ranking = list(body.r).map((sid) => str(sid));
     const outcome = body.out === "win" || body.out === "loss" ? body.out : undefined;
     const scores = body.sc === undefined ? undefined : (record(body.sc) as Record<string, number>);
     this.ended = !ranking.length && !outcome ? "aborted" : { ranking, ...(outcome ? { outcome } : {}), ...(scores ? { scores } : {}) };
-    const match = this.match;
-    this.ending = match;
-    nextTurn(() => this.stopEnded(match));
+    this.handle.receive("stop", { k: KEY, match: this.match });
     return { ok: true };
   }
 
