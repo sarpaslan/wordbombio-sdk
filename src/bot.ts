@@ -28,7 +28,7 @@ import type { Friend, FriendRoom, Notification, Room, UserRef } from "./types.js
 import { DEFAULT_TYPING, resolveTyping, type Typing } from "./typing.js";
 import { num, plain, record, remember, str } from "./util.js";
 import { WatchedRooms } from "./watched.js";
-import { Words } from "./words.js";
+import { WordsClient, type Words } from "./words.js";
 
 const NOTIFY_MAX = 200;
 const REQUESTS_MAX = 200;
@@ -195,7 +195,7 @@ export class WordBomb extends Emitter<BotEvents> {
     });
     this.rooms = this.registry;
     this.cosmetics = new Cosmetics(this.session, (type, payload) => this.registry.broadcast(type, payload), lobby);
-    this.words = new Words(this.realtime, this.session, this.defaultLanguage);
+    this.words = new WordsClient(this.realtime, this.session, this.defaultLanguage, (e) => this.fail(e));
     this.link = new AppLink({ session: this.session, failed: (e) => this.fail(e) });
     this.modes = new HostedGames({ link: this.link, failed: (e) => this.fail(e), publish: bundlePublisher(this.session), watch: watchBundle });
     this.appLanguage = new AppLanguage({ link: this.link, failed: (e) => this.fail(e) });

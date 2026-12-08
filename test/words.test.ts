@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { WordBombError } from "../src/errors.js";
-import { Words } from "../src/words.js";
+import { syllablePool, WordsClient, type SyllableQuery, type SyllableRoll } from "../src/words.js";
 import { FakeRealtime, fakeSession } from "./fakes.js";
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -22,7 +22,7 @@ async function finish<T>(t: TestContext, promise: Promise<T>): Promise<T> {
 function setup(mode = true) {
   const session = fakeSession({ mode });
   const rt = new FakeRealtime(session);
-  return { session, rt, words: new Words(rt, session, "en-US") };
+  return { session, rt, words: new WordsClient(rt, session, "en-US", () => {}) };
 }
 
 describe("bot.words", () => {
@@ -240,10 +240,255 @@ describe("bot.words", () => {
     }
   });
 
+  it("rolls syllables by difficulty, by count, or by both", async () => {
+    const { rt, words } = setup();
+    rt.reply = () => ({ r: [{ s: "ING", c: 1200 }] });
+    await words.syllables({ kind: "contains", difficulty: [0.5, 0.75], n: 4 });
+    await words.syllables({ kind: "ends", difficulty: [0, 1], count: [10, 0], n: 1, common: true });
+    assert.deepEqual(rt.frames("am:words"), [
+      { op: "syllables", l: "en-US", kind: "contains", diff: [0.5, 0.75], n: 4 },
+      { op: "syllables", l: "en-US", kind: "ends", count: [10, 0], diff: [0, 1], n: 1, common: true },
+    ]);
+    rt.clear();
+    await assert.rejects(words.syllables({ kind: "contains", n: 4 }), isCode("INVALID", /^count or difficulty is required, or both$/));
+    for (const bad of [[0.8, 0.2], [-0.1, 0.5], [0, 1.5], [Number.NaN, 1], [0.5], "hard"]) {
+      await assert.rejects(words.syllables({ kind: "contains", difficulty: bad as [number, number], n: 4 }), isCode("INVALID", /^difficulty is \[min, max\], numbers from 0/), JSON.stringify(bad));
+    }
+    assert.deepEqual(rt.sent, []);
+  });
+
   it("needs Game mode", async () => {
     const { rt, words } = setup(false);
     await assert.rejects(words.syllables({ kind: "contains", count: [1, 2], n: 1 }), { code: "MODE_OFF" });
     await assert.rejects(words.info(), { code: "MODE_OFF" });
     assert.deepEqual(rt.sent, []);
+  });
+});
+
+const isCode = (code: string, pattern: RegExp) => (e: unknown) => e instanceof WordBombError && e.code === code && pattern.test(e.message);
+
+function rolling(answer: (query: SyllableQuery, call: number) => SyllableRoll[] | Promise<SyllableRoll[]> = (query, call) => Array.from({ length: query.n }, (_, i) => ({ syllable: `${query.language?.slice(0, 2).toUpperCase()}${call}-${i}`, count: 100 }))) {
+  const calls: Array<SyllableQuery & { at: number }> = [];
+  const errors: unknown[] = [];
+  const words = {
+    syllables: async (query: SyllableQuery) => {
+      calls.push({ ...query, exclude: [...(query.exclude ?? [])], at: Date.now() });
+      return answer(query, calls.length);
+    },
+  };
+  return { calls, errors, words, failed: (e: unknown) => errors.push(e) };
+}
+
+describe("bot.words.pool", () => {
+  it("rolls through the public words surface with the pool's query", async () => {
+    const { rt, words } = setup();
+    rt.reply = () => ({ r: [{ s: "AB", c: 300 }, { s: "CD", c: 200 }] });
+    const pool = words.pool({ difficulty: [0.5, 0.75], length: [2, 3], common: true });
+    await pool.ready("fr-FR");
+    assert.deepEqual(rt.frames("am:words")[0], { op: "syllables", l: "fr-FR", kind: "contains", diff: [0.5, 0.75], n: 32, len: [2, 3], common: true });
+    assert.deepEqual(pool.take("fr-FR"), { syllable: "AB", count: 300 });
+    await settle();
+    assert.deepEqual(rt.frames("am:words")[1]?.x, ["AB", "CD"], "the next roll excludes what is queued");
+  });
+
+  it("keeps a queue per language and refills it at half the size, one call at a time", async () => {
+    let hold: (() => void) | null = null;
+    const { calls, words, failed } = rolling(async (query, call) => {
+      if (call === 3) await new Promise<void>((resolve) => (hold = resolve));
+      return Array.from({ length: query.n }, (_, i) => ({ syllable: `S${call}-${i}`, count: 1 }));
+    });
+    const pool = syllablePool(words, { count: [100, 0], size: 16 }, failed);
+    assert.equal(pool.take("en-US"), null, "the first take starts the queue");
+    await settle();
+    assert.equal(pool.size("en-US"), 16);
+    assert.deepEqual(calls.map((c) => [c.language, c.kind, c.n]), [["en-US", "contains", 16]]);
+    for (let i = 0; i < 7; i++) assert.equal(pool.take("en-US")?.syllable, `S1-${i}`);
+    await settle();
+    assert.equal(calls.length, 1, "9 left is more than half");
+    pool.take("en-US");
+    await settle();
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]?.n, 8);
+    assert.deepEqual(calls[1]?.exclude, [...Array.from({ length: 8 }, (_, i) => `S1-${i}`), ...Array.from({ length: 8 }, (_, i) => `S1-${i + 8}`)]);
+    assert.equal(pool.size("en-US"), 16);
+    for (let i = 0; i < 9; i++) pool.take("en-US");
+    await settle();
+    assert.equal(calls.length, 3);
+    for (let i = 0; i < 5; i++) pool.take("en-US");
+    await settle();
+    assert.equal(calls.length, 3, "one call in flight per language");
+    pool.take("tr-TR");
+    await settle();
+    assert.deepEqual(calls.map((c) => c.language), ["en-US", "en-US", "en-US", "tr-TR"], "each language rolls on its own");
+    assert.equal(calls[2]?.n, 8, "how many it asks for is set when it asks");
+    hold!();
+    await settle();
+    assert.equal(pool.size("en-US"), 10);
+  });
+
+  it("asks for at most 32 at once and stops at the size", async () => {
+    const { calls, words, failed } = rolling();
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 128 }, failed);
+    await pool.ready("en-US");
+    for (let i = 0; i < 5; i++) await settle();
+    assert.deepEqual(calls.map((c) => c.n), [32, 32, 32]);
+    assert.equal(pool.size("en-US"), 96);
+  });
+
+  it("skips avoided syllables and keeps them for later", async () => {
+    const { words, failed } = rolling((query) => ["AN", "BE", "CI", "DO"].slice(0, query.n).map((syllable) => ({ syllable, count: 5 })));
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed);
+    await pool.ready("en-US");
+    assert.deepEqual(pool.take("en-US", new Set(["AN", "BE"])), { syllable: "CI", count: 5 });
+    assert.equal(pool.take("en-US", ["AN", "BE", "DO"]), null, "nothing left that isn't avoided");
+    assert.equal(pool.take("en-US")?.syllable, "AN");
+  });
+
+  it("excludes what is queued and the last 200 it handed out", async () => {
+    const { calls, words, failed } = rolling();
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed);
+    await pool.ready("en-US");
+    const taken: string[] = [];
+    for (let i = 0; i < 300; i++) {
+      const roll = pool.take("en-US");
+      if (roll) taken.push(roll.syllable);
+      await settle();
+    }
+    const last = calls.at(-1)!;
+    const queued = new Set(last.exclude ? [...last.exclude].slice(200) : []);
+    assert.equal([...(last.exclude ?? [])].length, 200 + queued.size);
+    assert.deepEqual([...(last.exclude ?? [])].slice(0, 200), taken.slice(-200));
+  });
+
+  it("backs off from 1 to 30 seconds after errors and reports each message once", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+    let failing = true;
+    const { calls, errors, words, failed } = rolling((query) => {
+      if (failing) throw new WordBombError("WORDS_DOWN", "the server can't look words up right now");
+      return Array.from({ length: query.n }, (_, i) => ({ syllable: `S${i}`, count: 1 }));
+    });
+    const pool = syllablePool(words, { difficulty: [0.2, 0.4] }, failed);
+    for (let ms = 0; ms <= 70_000; ms += 500) {
+      assert.equal(pool.take("en-US"), null);
+      await settle();
+      t.mock.timers.tick(500);
+    }
+    assert.deepEqual(
+      calls.map((c) => c.at - 1_000_000),
+      [0, 1000, 3000, 7000, 15000, 31000, 61000],
+    );
+    assert.equal(errors.length, 1);
+    assert.ok(isCode("WORDS_DOWN", /look words up/)(errors[0]));
+    failing = false;
+    t.mock.timers.tick(30_000);
+    assert.equal(pool.take("en-US"), null);
+    await settle();
+    assert.equal(pool.size("en-US"), 32);
+    failing = true;
+    for (let i = 0; i < 17; i++) pool.take("en-US");
+    await settle();
+    t.mock.timers.tick(999);
+    pool.take("en-US");
+    await settle();
+    const after = calls.length;
+    t.mock.timers.tick(1);
+    pool.take("en-US");
+    await settle();
+    assert.equal(calls.length, after + 1, "a success starts the backoff over at a second");
+  });
+
+  it("lets ready reject with the Words API error, then wait out the backoff for the next try", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+    let fails = 1;
+    const { calls, words, failed } = rolling((query) => {
+      if (fails-- > 0) throw new WordBombError("REALTIME_DOWN", "the live connection is reconnecting");
+      return Array.from({ length: query.n }, (_, i) => ({ syllable: `S${i}`, count: 1 }));
+    });
+    const pool = syllablePool(words, { count: [50, 500] }, failed);
+    await assert.rejects(pool.ready("en-US"), { code: "REALTIME_DOWN" });
+    let ready = false;
+    pool.ready("en-US").then(() => (ready = true));
+    await settle();
+    assert.equal(calls.length, 1);
+    t.mock.timers.tick(1000);
+    await settle();
+    await settle();
+    assert.equal(calls.length, 2);
+    assert.equal(ready, true);
+    await pool.ready("en-US");
+    assert.equal(calls.length, 2, "ready resolves at once while rolls are queued");
+  });
+
+  it("stops refilling until the next UTC day once the daily quota is spent", async (t) => {
+    const lateEvening = Date.UTC(2026, 11, 8, 23, 0);
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: lateEvening });
+    const { calls, errors, words, failed } = rolling((query) => {
+      if (Date.now() < Date.UTC(2026, 11, 9)) throw new WordBombError("RATE_LIMITED", "bot.words.syllables: the server kept refusing it");
+      return Array.from({ length: query.n }, (_, i) => ({ syllable: `S${i}`, count: 1 }));
+    });
+    const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
+    await assert.rejects(pool.ready("en-US"), { code: "RATE_LIMITED" });
+    for (let i = 0; i < 59; i++) {
+      t.mock.timers.tick(60_000);
+      pool.take("en-US");
+      pool.take("de-DE");
+      await settle();
+    }
+    assert.equal(calls.length, 1);
+    await assert.rejects(pool.ready("fr-FR"), { code: "RATE_LIMITED" });
+    assert.equal(errors.length, 1);
+    t.mock.timers.tick(60_000);
+    await pool.ready("en-US");
+    assert.equal(pool.size("en-US"), 32);
+  });
+
+  it("lets taken syllables come back when nothing else fits, and fails NOT_FOUND when nothing fits at all", async () => {
+    const all = ["AB", "CD", "EF"];
+    const { calls, errors, words, failed } = rolling((query) => {
+      const skip = new Set(query.exclude);
+      return all.filter((syllable) => !skip.has(syllable)).map((syllable) => ({ syllable, count: 1 }));
+    });
+    const pool = syllablePool(words, { difficulty: [0.99, 1], size: 8 }, failed);
+    await pool.ready("ja-JP");
+    for (let i = 0; i < 3; i++) await settle();
+    assert.equal(calls.length, 2);
+    assert.deepEqual([pool.take("ja-JP")?.syllable, pool.take("ja-JP")?.syllable], all.slice(0, 2));
+    await settle();
+    assert.equal(calls.length, 2, "it doesn't ask again while the queue holds everything that fits");
+    assert.equal(pool.take("ja-JP")?.syllable, "EF");
+    for (let i = 0; i < 4; i++) await settle();
+    assert.equal(pool.size("ja-JP"), 3, "with every syllable handed out, they come back");
+    assert.deepEqual(errors, []);
+    const none = rolling(() => []);
+    const empty = syllablePool(none.words, { difficulty: [0, 0.000001] }, none.failed);
+    await assert.rejects(empty.ready("en-US"), isCode("NOT_FOUND", /no syllable in en-US fits/));
+    assert.equal(none.errors.length, 1);
+    assert.ok(calls.length >= 2);
+  });
+
+  it("clears one language or all of them", async () => {
+    const { calls, words, failed } = rolling();
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed);
+    await pool.ready("en-US");
+    await pool.ready("tr-TR");
+    pool.take("en-US");
+    pool.clear("en-US");
+    assert.deepEqual([pool.size("en-US"), pool.size("tr-TR")], [0, 8]);
+    await pool.ready("en-US");
+    assert.deepEqual(calls.at(-1)?.exclude, [], "a cleared language forgets what it handed out");
+    pool.clear();
+    assert.deepEqual([pool.size("en-US"), pool.size("tr-TR")], [0, 0]);
+  });
+
+  it("checks the query and languages", () => {
+    const { words, failed } = rolling();
+    assert.throws(() => syllablePool(words, {}, failed), isCode("INVALID", /^count or difficulty is required/));
+    assert.throws(() => syllablePool(words, { difficulty: [0.5, 0.1] }, failed), isCode("INVALID", /^difficulty is/));
+    assert.throws(() => syllablePool(words, { count: [0, 9] }, failed), isCode("INVALID", /^count is/));
+    assert.throws(() => syllablePool(words, { count: [1, 9], kind: "middle" as "contains" }, failed), isCode("INVALID", /^kind is one of/));
+    for (const size of [7, 129, 8.5]) assert.throws(() => syllablePool(words, { count: [1, 9], size }, failed), isCode("INVALID", /^size must be a whole number from 8 to 128/));
+    const pool = syllablePool(words, { count: [1, 9], size: 8 }, failed);
+    assert.throws(() => pool.take(" "), isCode("INVALID", /^language must be a language/));
+    assert.throws(() => pool.size(""), { code: "INVALID" });
   });
 });

@@ -4,7 +4,7 @@ import { upperFor } from "./feed.js";
 import type { FeedMatch } from "./prompts.js";
 import { reasonOf, requireRealtime, type Realtime } from "./realtime.js";
 import type { Session } from "./session.js";
-import { list, num, plain, record, sleep, str, wholeNumber } from "./util.js";
+import { list, num, oncePerText, plain, record, sleep, str, wholeNumber } from "./util.js";
 
 export type PromptMatch = "contains" | "startsWith" | "endsWith";
 
@@ -184,7 +184,8 @@ export type SyllableKind = "contains" | "starts" | "ends" | "hypo";
 export interface SyllableQuery {
   language?: string;
   kind: SyllableKind;
-  count: WordRange;
+  count?: WordRange;
+  difficulty?: WordRange;
   n: number;
   length?: WordRange;
   real?: number;
@@ -254,6 +255,32 @@ export interface WordsInfo {
   categories: Array<{ id: string; size: number }>;
 }
 
+export interface PoolQuery {
+  kind?: SyllableKind;
+  difficulty?: WordRange;
+  count?: WordRange;
+  length?: WordRange;
+  real?: number;
+  common?: boolean;
+  size?: number;
+}
+
+export interface SyllablePool {
+  take(language: string, avoid?: Iterable<string>): SyllableRoll | null;
+  ready(language: string): Promise<void>;
+  size(language: string): number;
+  clear(language?: string): void;
+}
+
+export interface Words {
+  syllables(query: SyllableQuery): Promise<SyllableRoll[]>;
+  anchors<K extends AnchorKind>(query: AnchorQuery<K>): Promise<Array<Extract<AnchorRoll, { kind: K }>>>;
+  pick(query?: PickQuery): Promise<string | null>;
+  count(pattern: string, query?: CountQuery): Promise<number>;
+  info(language?: string): Promise<WordsInfo>;
+  pool(query: PoolQuery): SyllablePool;
+}
+
 const SYLLABLE_KINDS: readonly SyllableKind[] = ["contains", "starts", "ends", "hypo"];
 const ANCHOR_KINDS: readonly AnchorKind[] = ["ban", "pair", "exact"];
 const EDGES = ["starts", "ends"] as const;
@@ -273,6 +300,14 @@ const COUNT_MAX = 10_000_000;
 const REAL_MAX = 1000;
 const NEED_MAX = 100_000;
 const CATEGORY_MAX = 40;
+const POOL_SIZE = 32;
+const POOL_MIN = 8;
+const POOL_MAX = 128;
+const POOL_CALL = 32;
+const POOL_TAKEN = 200;
+const POOL_BACKOFF_MS = 1000;
+const POOL_BACKOFF_MAX = 30_000;
+const DAY_MS = 86_400_000;
 const INFLIGHT_MAX = 2;
 const CALLS_SLACK_MS = 100;
 const RETRIES = 3;
@@ -299,6 +334,13 @@ function lengths(value: WordRange | undefined, what: string, top: number): WordR
   if (value === undefined) return undefined;
   const [min, max] = pair(value);
   if (!isWhole(min, 1, top) || !isWhole(max, 1, top) || min > max) throw invalid(what, `is [min, max], whole numbers from 1 to ${top} with min <= max`);
+  return [min, max];
+}
+
+function difficulty(value: WordRange | undefined): WordRange | undefined {
+  if (value === undefined) return undefined;
+  const [min, max] = pair(value);
+  if (typeof min !== "number" || typeof max !== "number" || !(min >= 0 && min <= max && max <= 1)) throw invalid("difficulty", "is [min, max], numbers from 0 (the most common syllables) to 1 (the rarest) with min <= max");
   return [min, max];
 }
 
@@ -334,6 +376,197 @@ function skip(values: Iterable<string> | undefined, max: number, longest: number
 
 const yes = (value: boolean | undefined) => (value === true ? true : undefined);
 
+function pickLanguage(language: string | undefined, fallback: string): string {
+  if (language === undefined) return fallback;
+  if (typeof language !== "string" || !language.trim()) throw invalid("language", "must be a language like en-US");
+  return language.trim();
+}
+
+export function syllableArgs(query: SyllableQuery, fallback: string): Record<string, unknown> {
+  if (!SYLLABLE_KINDS.includes(query.kind)) throw invalid("kind", `is one of ${SYLLABLE_KINDS.join(", ")}`);
+  const l = pickLanguage(query.language, fallback);
+  const count = query.count === undefined ? undefined : counts(query.count, "count");
+  const diff = difficulty(query.difficulty);
+  if (!count && !diff) throw invalid("count", "or difficulty is required, or both");
+  return {
+    l,
+    kind: query.kind,
+    count,
+    diff,
+    n: wholeNumber(needed(query.n, "n"), "n", 1, 32),
+    len: lengths(query.length, "length", SYLLABLE_LENGTH),
+    real: wholeNumber(query.real, "real", 1, REAL_MAX),
+    disjoint: yes(query.disjoint),
+    common: yes(query.common),
+    x: skip(query.exclude, SYLLABLES_EXCLUDE, SYLLABLE_TEXT, l),
+  };
+}
+
+export function rollsOf(value: unknown): SyllableRoll[] {
+  const out: SyllableRoll[] = [];
+  for (const entry of list(value)) {
+    const e = record(entry);
+    const syllable = str(e.s);
+    if (syllable) out.push({ syllable, count: num(e.c) });
+  }
+  return out;
+}
+
+interface PoolLane {
+  language: string;
+  queue: SyllableRoll[];
+  taken: string[];
+  busy: boolean;
+  drained: boolean;
+  backoff: number;
+  retryAt: number;
+  timer: ReturnType<typeof setTimeout> | null;
+  waiters: Array<{ resolve(): void; reject(e: unknown): void }>;
+}
+
+class RollPool implements SyllablePool {
+  private readonly lanes = new Map<string, PoolLane>();
+  private readonly firstTime = oncePerText();
+  private stopUntil = 0;
+  private stopError: unknown = null;
+
+  constructor(
+    private readonly words: Pick<Words, "syllables">,
+    private readonly query: Omit<SyllableQuery, "language" | "n" | "exclude">,
+    private readonly capacity: number,
+    private readonly failed: (e: unknown) => void,
+  ) {}
+
+  take(language: string, avoid?: Iterable<string>): SyllableRoll | null {
+    const lane = this.lane(language);
+    const skipped: ReadonlySet<string> | null = avoid === undefined ? null : avoid instanceof Set ? avoid : new Set(avoid);
+    const at = lane.queue.findIndex((roll) => !skipped?.has(roll.syllable));
+    const roll = at < 0 ? null : (lane.queue.splice(at, 1)[0] ?? null);
+    if (roll) {
+      lane.taken.push(roll.syllable);
+      if (lane.taken.length > POOL_TAKEN) lane.taken.shift();
+    }
+    this.fill(lane);
+    return roll;
+  }
+
+  async ready(language: string): Promise<void> {
+    const lane = this.lane(language);
+    if (lane.queue.length) return;
+    await new Promise<void>((resolve, reject) => {
+      lane.waiters.push({ resolve, reject });
+      this.fill(lane);
+    });
+  }
+
+  size(language: string): number {
+    return this.lane(language).queue.length;
+  }
+
+  clear(language?: string): void {
+    const only = language === undefined ? null : this.lane(language);
+    for (const lane of this.lanes.values()) {
+      if (only && lane !== only) continue;
+      lane.queue.length = 0;
+      lane.taken.length = 0;
+      lane.drained = false;
+      lane.backoff = 0;
+      lane.retryAt = 0;
+      if (lane.timer) clearTimeout(lane.timer);
+      lane.timer = null;
+      if (lane.waiters.length) this.fill(lane);
+    }
+  }
+
+  private lane(language: string): PoolLane {
+    if (typeof language !== "string" || !language.trim()) throw invalid("language", "must be a language like en-US");
+    const key = language.trim();
+    let lane = this.lanes.get(key);
+    if (!lane) {
+      lane = { language: key, queue: [], taken: [], busy: false, drained: false, backoff: 0, retryAt: 0, timer: null, waiters: [] };
+      this.lanes.set(key, lane);
+    }
+    return lane;
+  }
+
+  private fill(lane: PoolLane): void {
+    if (lane.busy || lane.queue.length > this.capacity / 2 || (lane.drained && lane.queue.length)) return;
+    const now = Date.now();
+    if (now < this.stopUntil) {
+      for (const waiter of lane.waiters.splice(0)) waiter.reject(this.stopError);
+      return;
+    }
+    if (now < lane.retryAt) {
+      if (lane.waiters.length && !lane.timer) {
+        lane.timer = setTimeout(() => {
+          lane.timer = null;
+          this.fill(lane);
+        }, lane.retryAt - now);
+      }
+      return;
+    }
+    lane.busy = true;
+    lane.drained = false;
+    const n = Math.min(POOL_CALL, this.capacity - lane.queue.length);
+    const exclude = [...lane.taken, ...lane.queue.map((roll) => roll.syllable)];
+    Promise.resolve()
+      .then(() => this.words.syllables({ ...this.query, language: lane.language, n, exclude }))
+      .then((rolls) => this.filled(lane, rolls))
+      .catch((e: unknown) => this.missed(lane, e));
+  }
+
+  private filled(lane: PoolLane, rolls: readonly SyllableRoll[]): void {
+    lane.busy = false;
+    const queued = new Set(lane.queue.map((roll) => roll.syllable));
+    let fresh = 0;
+    for (const roll of rolls) {
+      if (queued.has(roll.syllable)) continue;
+      queued.add(roll.syllable);
+      lane.queue.push(roll);
+      fresh++;
+    }
+    if (!fresh && lane.taken.length) {
+      lane.taken.length = 0;
+      this.fill(lane);
+      return;
+    }
+    if (!lane.queue.length) {
+      this.missed(lane, new WordBombError("NOT_FOUND", `bot.words.pool: no syllable in ${lane.language} fits the pool's query`));
+      return;
+    }
+    lane.drained = !fresh;
+    lane.backoff = 0;
+    lane.retryAt = 0;
+    for (const waiter of lane.waiters.splice(0)) waiter.resolve();
+    this.fill(lane);
+  }
+
+  private missed(lane: PoolLane, e: unknown): void {
+    lane.busy = false;
+    if (e instanceof WordBombError && e.code === "RATE_LIMITED") {
+      this.stopUntil = (Math.floor(Date.now() / DAY_MS) + 1) * DAY_MS;
+      this.stopError = e;
+    } else {
+      lane.backoff = Math.min(lane.backoff ? lane.backoff * 2 : POOL_BACKOFF_MS, POOL_BACKOFF_MAX);
+      lane.retryAt = Date.now() + lane.backoff;
+    }
+    if (this.firstTime(e instanceof Error ? e.message : String(e))) this.failed(e);
+    for (const waiter of lane.waiters.splice(0)) waiter.reject(e);
+  }
+}
+
+export function syllablePool(words: Pick<Words, "syllables">, query: PoolQuery, failed: (e: unknown) => void): SyllablePool {
+  if (!isPlainQuery(query)) throw invalid("pool", "takes { kind, difficulty, count, length, real, common, size }");
+  const size = wholeNumber(query.size, "size", POOL_MIN, POOL_MAX) ?? POOL_SIZE;
+  const rolls = { kind: query.kind ?? "contains", count: query.count, difficulty: query.difficulty, length: query.length, real: query.real, common: query.common };
+  syllableArgs({ ...rolls, n: 1 }, "en-US");
+  return new RollPool(words, rolls, size, failed);
+}
+
+function isPlainQuery(value: unknown): value is PoolQuery {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function anchorOf(kind: AnchorKind, value: unknown): AnchorRoll | null {
   const a = record(value);
   const anchor = str(a.a);
@@ -355,7 +588,7 @@ interface Lane {
   started: number[];
 }
 
-export class Words {
+export class WordsClient implements Words {
   private inflight = 0;
   private readonly waiting: Array<{ lane: Lane; go: () => void }> = [];
   private readonly api: Lane = { max: 20, windowMs: 2000, started: [] };
@@ -366,30 +599,17 @@ export class Words {
     private readonly realtime: Realtime | null,
     private readonly session: Session,
     private readonly language: string,
+    private readonly failed: (e: unknown) => void,
   ) {}
 
   async syllables(query: SyllableQuery): Promise<SyllableRoll[]> {
-    if (!SYLLABLE_KINDS.includes(query.kind)) throw invalid("kind", `is one of ${SYLLABLE_KINDS.join(", ")}`);
-    const l = this.pickLanguage(query.language);
-    const r = await this.ask("syllables", {
-      l,
-      kind: query.kind,
-      count: counts(query.count, "count"),
-      n: wholeNumber(needed(query.n, "n"), "n", 1, 32),
-      len: lengths(query.length, "length", SYLLABLE_LENGTH),
-      real: wholeNumber(query.real, "real", 1, REAL_MAX),
-      disjoint: yes(query.disjoint),
-      common: yes(query.common),
-      x: skip(query.exclude, SYLLABLES_EXCLUDE, SYLLABLE_TEXT, l),
-    });
+    const r = await this.ask("syllables", syllableArgs(query, this.language));
     if (!Array.isArray(r.r)) throw refusal("am:words", reasonOf(r));
-    const out: SyllableRoll[] = [];
-    for (const entry of r.r) {
-      const e = record(entry);
-      const syllable = str(e.s);
-      if (syllable) out.push({ syllable, count: num(e.c) });
-    }
-    return out;
+    return rollsOf(r.r);
+  }
+
+  pool(query: PoolQuery): SyllablePool {
+    return syllablePool(this, query, this.failed);
   }
 
   async anchors<K extends AnchorKind>(query: AnchorQuery<K>): Promise<Array<Extract<AnchorRoll, { kind: K }>>> {
@@ -455,9 +675,7 @@ export class Words {
   }
 
   private pickLanguage(language: string | undefined): string {
-    if (language === undefined) return this.language;
-    if (typeof language !== "string" || !language.trim()) throw invalid("language", "must be a language like en-US");
-    return language.trim();
+    return pickLanguage(language, this.language);
   }
 
   private async ask(op: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
