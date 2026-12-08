@@ -581,6 +581,52 @@ describe("bot.words.pool", () => {
     assert.equal(none.errors.length, 1);
   });
 
+  it("keeps dealing while a check is out", async () => {
+    for (const width of [1, 2, 4, 17]) {
+      const window = Array.from({ length: width }, (_, i) => `W${i}`);
+      let hold: Promise<void> | null = null;
+      let release = () => {};
+      const { calls, words, failed } = rolling(async (query) => {
+        if (hold) await hold;
+        return windowOf(() => window)(query);
+      });
+      const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
+      await pool.ready("en-US");
+      hold = new Promise<void>((resolve) => (release = resolve));
+      while (calls.length === 1) {
+        assert.ok(pool.take("en-US"));
+        await settle();
+      }
+      const burst: Array<string | null> = [];
+      for (let i = 0; i < 40; i++) burst.push(pool.take("en-US")?.syllable ?? null);
+      assert.ok(burst.every(Boolean), `width ${width}: ${burst.join(" ")}`);
+      assert.equal(calls.length, 2, `width ${width}: one check at a time`);
+      release();
+      for (let i = 0; i < 3; i++) await settle();
+      assert.ok(pool.take("en-US"));
+    }
+  });
+
+  it("deals what it rolled while a refill is out after a short roll that didn't check the whole window", async () => {
+    const window = ["AB", "CD", "EF"];
+    let hold: Promise<void> | null = null;
+    let release = () => {};
+    const { calls, words, failed } = rolling(async (query) => {
+      if (hold) await hold;
+      return windowOf(() => window)(query).rolls;
+    });
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed);
+    await pool.ready("en-US");
+    hold = new Promise<void>((resolve) => (release = resolve));
+    const taken: Array<string | null> = [];
+    for (let i = 0; i < 12; i++) taken.push(pool.take("en-US")?.syllable ?? null);
+    assert.ok(taken.every(Boolean), taken.join(" "));
+    await settle();
+    assert.equal(calls.length, 2, "one call at a time");
+    release();
+    for (let i = 0; i < 3; i++) await settle();
+  });
+
   it("keeps rolling from Words after a short roll that didn't check the whole window, or from an older Words that doesn't say", async () => {
     const window = Array.from({ length: 5 }, (_, i) => `W${i}`);
     const cut = rolling((query) => ({ ...windowOf(() => window)(query), all: false }));

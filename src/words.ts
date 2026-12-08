@@ -564,15 +564,14 @@ export class RollPool implements SyllablePool {
   }
 
   private fill(lane: PoolLane): void {
-    if (lane.busy) return;
     if (lane.local) {
       this.deal(lane);
       if (lane.queue.length) for (const waiter of lane.waiters.splice(0)) waiter.resolve();
-      if (lane.since < Math.max(POOL_RECHECK, lane.known.size)) return;
+      if (lane.busy || lane.since < Math.max(POOL_RECHECK, lane.known.size)) return;
     } else {
       if (!lane.queue.length && lane.short) this.deal(lane, 1);
       if (lane.queue.length) for (const waiter of lane.waiters.splice(0)) waiter.resolve();
-      if (lane.queue.length > this.capacity / 2) return;
+      if (lane.busy || lane.queue.length > this.capacity / 2) return;
     }
     const now = this.clock.now();
     if (now < this.stopUntil) {
