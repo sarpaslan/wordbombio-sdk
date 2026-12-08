@@ -577,7 +577,7 @@ await game.end({ ranking: everyone, outcome: "loss", scores });
 await game.abort();
 ```
 
-- `ranking` is up to 64 distinct session ids, best first, as an array or any iterable: the `sid` of players in `game.players`, and anything else throws `INVALID` before sending. Leave out players who shouldn't place, like spectators.
+- `ranking` is up to 64 distinct session ids, best first, as an array or any iterable. Take them from `sid` in `game.players`: the package checks only their form (1 to 32 of `A-Z a-z 0-9 _ -`) and throws `INVALID` before sending for anything else, and the server silently leaves out a well-formed id of someone who isn't in the room. Leave out players who shouldn't place, like spectators.
 - `outcome` is for co-op games. Left out, the first in `ranking` wins, as in any Word Bomb game. `"win"`: everyone in `ranking` won together, and they all show as winners. `"loss"`: the team lost, the results still show and nobody wins. `ranking` can be empty only with `"loss"`.
 - `scores` maps session ids to whole numbers from -1,000,000,000 to 1,000,000,000, as an object or a `Map`, and Word Bomb's results screen shows each ranked player's score. Only the scores of players in `ranking` are checked and sent. When at least one ranked player has a score, a ranked player missing from `scores` shows 0; when none has one, like with `scores: {}`, the results show no scores at all.
 - `abort()` ends the match with no winner and no results, like a match the room stopped.
@@ -616,7 +616,7 @@ With `typeof options` in the game's type, `game.options` is `{ rounds: number; s
 `bot.mode` checks all of it before anything is sent and throws `INVALID` naming the field and the rule. The game server also runs every label through Word Bomb's chat filter: when the filter would change one, `error` fires with `INVALID` naming that label, like `options.speed.label.fr ("...")`, and no game opens until you change it and restart the process.
 
 - `game.options` is a frozen object with a value for every option. A room the host never changed, a room on an older game server, and every room after a game server restart have the defaults.
-- Hosts change options only between matches. `options` fires with `{ game, options, previous }` when a game's values change: the host changed them, or the game came back from a reconnect with other values (the host changed them while the process was away, or a game server restart put them back to the defaults).
+- Hosts change options only between matches. `options` fires with `{ game, options, previous }` when a game's values change: the host changed them, or the game came back from a reconnect with values the host changed while the process was away.
 - A game handed back after a reconnect whose match ended meanwhile gets `stop` first, then `options` with the room's values, then `start` when a new match is running, so values move only between matches. A process restarted with a different options list gets each room's values fitted to it (every value that still fits is kept, the rest go to their defaults), and its resumed games open with them.
 - Clients read the values too, as `wb.options` (see Your client).
 
