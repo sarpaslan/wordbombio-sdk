@@ -883,7 +883,7 @@ bot.prompts(async ({ count, languages }) => {
 - Turns never wait for you. A player gets the next queued prompt that fits their language at once, or a normal Word Bomb syllable when none fits, and the room asks for more. An application that's offline or slow just means normal syllables.
 - Answers count against the frame and byte budget hosted games use. One that doesn't fit waits up to 2 seconds, then is dropped with `RATE_LIMITED`. The server's drops come back as `error`: `RATE_LIMITED` while Word Bomb is busy (the room asks again), and `INVALID` for refused prompts, prompts past the asked count, an answer the room wasn't waiting for (both strikes) or a room that no longer takes your prompts.
 
-[5 Letter Prompts](https://github.com/sarpaslan/wordbombio-five-letter-prompts) is the starting point for a feed: 5 letter starts and ends prompts built from `bot.words.pick` words, in every language the room plays.
+[5 Letter Prompts](https://github.com/sarpaslan/wordbombio-five-letter-prompts) is the starting point for a feed: 5 letter prompts built from `bot.words.pick` words, in every language the room plays, mostly contains prompts from inside a word with some starts and ends prompts (a word's first or last 5 letters) mixed in.
 
 ### Your own language
 
