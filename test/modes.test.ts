@@ -1657,6 +1657,19 @@ describe("mode options", () => {
       [{ level: { type: "toggle", label: "   " } }, /^options\.level\.label is a label/],
       [{ level: { type: "toggle", label: "x".repeat(33) } }, /^options\.level\.label is a label/],
       [{ level: { type: "toggle", label: "\u{1F4A3}".repeat(33) } }, /^options\.level\.label is a label of 1 to 32 characters/],
+      [{ level: { type: "toggle", label: "Hard " } }, /^options\.level\.label can't start or end with a space$/],
+      [{ level: { type: "toggle", label: " Hard" } }, /^options\.level\.label can't start or end with a space$/],
+      [{ level: { type: "toggle", label: "\ufeffHard" } }, /^options\.level\.label can't start or end with a space$/],
+      [{ level: { type: "toggle", label: { fr: "Vitesse\u00a0:" } } }, /^options\.level\.label\.fr has a non-breaking space \(U\+00A0\), use a regular space$/],
+      [{ level: { type: "toggle", label: "10\u2007s" } }, /^options\.level\.label has a non-breaking space \(U\+2007\)/],
+      [{ level: { type: "toggle", label: "\u00ab\u202fOui\u202f\u00bb" } }, /^options\.level\.label has a non-breaking space \(U\+202F\)/],
+      ...["\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u115f", "\u1160", "\u3164", "\uffa0"].map((c): [unknown, RegExp] => [
+        { level: { type: "toggle", label: `Le${c}vel` } },
+        new RegExp(`^options\\.level\\.label has an invisible character \\(U\\+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}\\), take it out or use a regular space$`),
+      ]),
+      [{ level: { type: "toggle", label: "\u0645\u061c\u0631" } }, /^options\.level\.label can't hold control, bidi/],
+      [{ level: { type: "choice", label: "Mode", choices: ["a", { value: "b", label: { ar: "\ufdf2" } }] } }, /^options\.level\.choices\.1\.label\.ar has an Arabic presentation form \(U\+FDF2\), which the room settings page doesn't show, so write the plain letters$/],
+      [{ level: { type: "toggle", label: "\ufb50" } }, /^options\.level\.label has an Arabic presentation form \(U\+FB50\)/],
       [{ level: { type: "toggle", label: "Lev‮el" } }, /^options\.level\.label can't hold control, bidi/],
       [{ level: { type: "toggle", label: "Lev\nel" } }, /^options\.level\.label can't hold control/],
       [{ level: { type: "toggle", label: "Lev\ud800" } }, /^options\.level\.label can't hold/],
@@ -1702,7 +1715,7 @@ describe("mode options", () => {
     const wide = (letter: string) => ({ en: letter.repeat(32), fr: letter.repeat(32), de: letter.repeat(32), es: letter.repeat(32) });
     const big = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`o${i}`, { type: "choice", label: wide("x"), choices: Array.from({ length: 12 }, (_, c) => ({ value: `c${c}`, label: wide("z") })) }]));
     assert.throws(() => games.define({ client: "client", options: big as OptionDefs }, () => {}), isCode("INVALID", /^options are 19,153 bytes as JSON, the limit is 16,384: shorten labels or translate fewer of them$/));
-    games.define({ client: "client", options: { level: { type: "number", label: { en: "Level", "pt-BR": "Nível", fil: "Antas" }, min: -1_000_000, max: 1_000_000, step: 2000, default: 2000 }, emoji: { type: "toggle", label: "\u{1F4A3}".repeat(32) } } }, () => {});
+    games.define({ client: "client", options: { level: { type: "number", label: { en: "Level", "pt-BR": "Nível", fil: "Antas" }, min: -1_000_000, max: 1_000_000, step: 2000, default: 2000 }, emoji: { type: "toggle", label: "\u{1F4A3}".repeat(32) }, spaced: { type: "toggle", label: { en: "Bonus letter", ar: "\u062d\u0631\u0641 \u0625\u0636\u0627\u0641\u064a", ko: "\ubcf4\ub108\uc2a4" } } } }, () => {});
   });
 
   it("gives every game the defaults when the server sends no values, as an old server does", async (t) => {

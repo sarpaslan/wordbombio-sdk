@@ -24,6 +24,9 @@ const KEY = /^[a-z][a-zA-Z0-9]{0,23}$/;
 const VALUE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 const LANGUAGE = /^[a-z]{2,3}(-[A-Z]{2})?$/;
 const UNSHOWABLE = /[\u0000-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]|\p{Cs}/u;
+const NO_BREAK = /[\u00a0\u2007\u202f]/u;
+const INVISIBLE = /[\u200b-\u200d\u2060\ufeff\u115f\u1160\u3164\uffa0]/u;
+const PRESENTATION = /[\ufb50-\ufdff]/u;
 const OPTIONS_MAX = 8;
 const LABEL_MAX = 32;
 const LANGUAGES_MAX = 24;
@@ -46,9 +49,18 @@ const isWhole = (value: unknown, min: number, max: number): value is number => t
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
+const codePoint = (c: string) => `U+${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`;
+
 function text(value: unknown, path: string): string {
   if (typeof value !== "string" || !value.trim() || [...value].length > LABEL_MAX) throw invalid(path, `is a label of 1 to ${LABEL_MAX} characters`);
+  if (value !== value.trim()) throw invalid(path, "can't start or end with a space");
+  const blank = NO_BREAK.exec(value)?.[0];
+  if (blank) throw invalid(path, `has a non-breaking space (${codePoint(blank)}), use a regular space`);
+  const hidden = INVISIBLE.exec(value)?.[0];
+  if (hidden) throw invalid(path, `has an invisible character (${codePoint(hidden)}), take it out or use a regular space`);
   if (UNSHOWABLE.test(value)) throw invalid(path, "can't hold control, bidi or unpaired surrogate characters");
+  const form = PRESENTATION.exec(value)?.[0];
+  if (form) throw invalid(path, `has an Arabic presentation form (${codePoint(form)}), which the room settings page doesn't show, so write the plain letters`);
   return value;
 }
 
