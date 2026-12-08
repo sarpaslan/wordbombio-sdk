@@ -376,7 +376,7 @@ function skip(values: Iterable<string> | undefined, max: number, longest: number
 
 const yes = (value: boolean | undefined) => (value === true ? true : undefined);
 
-function pickLanguage(language: string | undefined, fallback: string): string {
+export function pickLanguage(language: string | undefined, fallback: string): string {
   if (language === undefined) return fallback;
   if (typeof language !== "string" || !language.trim()) throw invalid("language", "must be a language like en-US");
   return language.trim();
@@ -400,6 +400,39 @@ export function syllableArgs(query: SyllableQuery, fallback: string): Record<str
     common: yes(query.common),
     x: skip(query.exclude, SYLLABLES_EXCLUDE, SYLLABLE_TEXT, l),
   };
+}
+
+export function anchorArgs(query: AnchorQuery, fallback: string): Record<string, unknown> {
+  if (!ANCHOR_KINDS.includes(query.kind)) throw invalid("kind", `is one of ${ANCHOR_KINDS.join(", ")}`);
+  return {
+    l: pickLanguage(query.language, fallback),
+    kind: query.kind,
+    count: counts(query.count, "count"),
+    n: wholeNumber(needed(query.n, "n"), "n", 1, 16),
+    need: wholeNumber(query.need, "need", 1, NEED_MAX),
+  };
+}
+
+export function pickArgs(query: PickQuery, fallback: string): Record<string, unknown> {
+  const l = pickLanguage(query.language, fallback);
+  return {
+    l,
+    len: lengths(query.length, "length", LETTERS),
+    common: yes(query.common),
+    plain: yes(query.plain),
+    uniq: wholeNumber(query.uniqueLetters, "uniqueLetters", 1, LETTERS),
+    cat: query.category === undefined ? undefined : plain(query.category, "category", CATEGORY_MAX),
+    wordle: yes(query.wordle),
+    x: skip(query.exclude, WORDS_EXCLUDE, WORD_MAX, l),
+  };
+}
+
+export function countArgs(pattern: string, query: CountQuery, fallback: string): { l: string; p: string; edge: CountQuery["edge"] } {
+  const l = pickLanguage(query.language, fallback);
+  const p = text(pattern ?? "", "pattern", l) ?? "";
+  if (query.edge !== undefined && !EDGES.includes(query.edge)) throw invalid("edge", `is one of ${EDGES.join(", ")}`);
+  checkPattern(p);
+  return { l, p, edge: query.edge };
 }
 
 export function rollsOf(value: unknown): SyllableRoll[] {
@@ -614,14 +647,7 @@ export class WordsClient implements Words {
 
   async anchors<K extends AnchorKind>(query: AnchorQuery<K>): Promise<Array<Extract<AnchorRoll, { kind: K }>>> {
     const kind = query.kind;
-    if (!ANCHOR_KINDS.includes(kind)) throw invalid("kind", `is one of ${ANCHOR_KINDS.join(", ")}`);
-    const r = await this.ask("anchors", {
-      l: this.pickLanguage(query.language),
-      kind,
-      count: counts(query.count, "count"),
-      n: wholeNumber(needed(query.n, "n"), "n", 1, 16),
-      need: wholeNumber(query.need, "need", 1, NEED_MAX),
-    });
+    const r = await this.ask("anchors", anchorArgs(query, this.language));
     if (!Array.isArray(r.r)) throw refusal("am:words", reasonOf(r));
     const out: Array<Extract<AnchorRoll, { kind: K }>> = [];
     for (const entry of r.r) {
@@ -632,37 +658,24 @@ export class WordsClient implements Words {
   }
 
   async pick(query: PickQuery = {}): Promise<string | null> {
-    const l = this.pickLanguage(query.language);
-    const r = await this.ask("pick", {
-      l,
-      len: lengths(query.length, "length", LETTERS),
-      common: yes(query.common),
-      plain: yes(query.plain),
-      uniq: wholeNumber(query.uniqueLetters, "uniqueLetters", 1, LETTERS),
-      cat: query.category === undefined ? undefined : plain(query.category, "category", CATEGORY_MAX),
-      wordle: yes(query.wordle),
-      x: skip(query.exclude, WORDS_EXCLUDE, WORD_MAX, l),
-    });
+    const r = await this.ask("pick", pickArgs(query, this.language));
     if (!("w" in r)) throw refusal("am:words", reasonOf(r));
     return typeof r.w === "string" && r.w ? r.w : null;
   }
 
   async count(pattern: string, query: CountQuery = {}): Promise<number> {
-    const l = this.pickLanguage(query.language);
-    const p = text(pattern ?? "", "pattern", l) ?? "";
-    if (query.edge !== undefined && !EDGES.includes(query.edge)) throw invalid("edge", `is one of ${EDGES.join(", ")}`);
-    checkPattern(p);
+    const { l, p, edge } = countArgs(pattern, query, this.language);
     if (!this.session.capabilities.mode) {
       const realtime = requireRealtime(this.realtime);
-      return this.paced(this.counts, "count", "it's busy", () => realtime.count({ p, l, e: query.edge }), () => false);
+      return this.paced(this.counts, "count", "it's busy", () => realtime.count({ p, l, e: edge }), () => false);
     }
-    const r = await this.ask("count", { l, p, edge: query.edge });
+    const r = await this.ask("count", { l, p, edge });
     if (typeof r.c === "number" && Number.isFinite(r.c)) return r.c;
     throw refusal("am:words", reasonOf(r));
   }
 
   async info(language?: string): Promise<WordsInfo> {
-    const r = await this.ask("info", { l: this.pickLanguage(language) });
+    const r = await this.ask("info", { l: pickLanguage(language, this.language) });
     if (typeof r.words !== "number") throw refusal("am:words", reasonOf(r));
     const letters = Array.isArray(r.letters) ? r.letters.map((letter) => str(letter)).filter(Boolean) : [...str(r.letters)];
     const categories: WordsInfo["categories"] = [];
@@ -672,10 +685,6 @@ export class WordsClient implements Words {
       if (id) categories.push({ id, size: num(c.n) });
     }
     return { words: r.words, letters, hypo: r.hypo === true || r.hypo === 1, categories };
-  }
-
-  private pickLanguage(language: string | undefined): string {
-    return pickLanguage(language, this.language);
   }
 
   private async ask(op: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {

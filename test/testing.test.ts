@@ -1,0 +1,280 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { solves, WordBombError, type HostedGame, type SyllablePool } from "@wordbombio/sdk";
+import { createTestGame, createTestWords } from "@wordbombio/sdk/testing";
+
+const options = {
+  rounds: { type: "number", label: "Rounds", min: 1, max: 5, default: 2 },
+  speed: { type: "choice", label: { en: "Speed", fr: "Vitesse" }, choices: ["slow", "fast"] },
+} as const;
+
+interface State {
+  prompt: string;
+  round: number;
+  scores: Record<string, number>;
+  endsAt: number;
+}
+
+interface View {
+  solved: number;
+}
+
+type Game = HostedGame<State, View, typeof options>;
+
+function fragments(pool: SyllablePool) {
+  return (game: Game) => {
+    game.state = { prompt: "", round: 0, scores: {}, endsAt: 0 };
+    const roundMs = () => (game.options.speed === "fast" ? 5_000 : 10_000);
+    const ranking = () =>
+      [...game.players.values()]
+        .filter((player) => !player.spectating)
+        .map((player) => player.sid)
+        .sort((a, b) => (game.state.scores[b] ?? 0) - (game.state.scores[a] ?? 0));
+    const round = () => {
+      if (game.state.round >= game.options.rounds) {
+        game.end({ ranking: ranking(), scores: game.state.scores }).catch(() => {});
+        return;
+      }
+      game.state.round++;
+      game.state.prompt = pool.take(game.languages[0] ?? game.language)?.syllable ?? "AN";
+      game.state.endsAt = game.now() + roundMs();
+      game.after(roundMs(), round);
+    };
+    game.on("join", ({ player }) => {
+      game.view(player.sid).solved ??= 0;
+    });
+    game.on("start", () => {
+      game.state.scores = {};
+      game.state.round = 0;
+      round();
+    });
+    game.on("submit", ({ player, word, valid }) => {
+      if (!valid || !solves(word, game.state.prompt) || game.used.has(word)) {
+        game.emit("nope", { word }, { to: player.sid });
+        return;
+      }
+      game.used.add(word);
+      game.state.scores[player.sid] = (game.state.scores[player.sid] ?? 0) + word.length;
+      game.view(player.sid).solved++;
+      game.emit("solved", { sid: player.sid, word });
+    });
+    game.on("input", ({ player, name }) => {
+      if (name === "give-up" && game.started) game.abort().catch(() => {});
+      else if (name === "wave") game.emit("wave", { sid: player.sid });
+    });
+  };
+}
+
+describe("@wordbombio/sdk/testing", () => {
+  it("plays a whole match of a mode on a manual clock", async () => {
+    const pool = createTestWords().pool({ difficulty: [0.5, 0.75], size: 8 });
+    await pool.ready("en-US");
+    const t = createTestGame(fragments(pool), { options: { defs: options, values: { speed: "fast" } }, players: [{ name: "Ann" }, { name: "Bob" }, { name: "Cem", spectating: true }] });
+    const stops: number[] = [];
+    t.game.on("stop", () => stops.push(t.now()));
+    assert.deepEqual(t.game.options, { rounds: 2, speed: "fast" });
+    t.start();
+    const first = t.game.state.prompt;
+    assert.equal(first.length, 2);
+    assert.equal(t.game.state.endsAt, t.now() + 5_000);
+    t.submit("s1", ` ${first.toLowerCase()}ing `);
+    t.submit("s2", `${first}ING`);
+    t.submit("s2", "xq", { valid: false });
+    assert.deepEqual(t.game.state.scores, { s1: first.length + 3 });
+    assert.deepEqual([...t.game.used], [`${first}ING`]);
+    assert.deepEqual(t.events, [
+      { name: "solved", data: { sid: "s1", word: `${first}ING` }, to: null },
+      { name: "nope", data: { word: `${first}ING` }, to: ["s2"] },
+      { name: "nope", data: { word: "XQ" }, to: ["s2"] },
+    ]);
+    assert.deepEqual(t.view("s1"), { solved: 1 });
+    t.advance(4_999);
+    assert.equal(t.game.state.round, 1);
+    t.advance(1);
+    assert.equal(t.game.state.round, 2);
+    assert.notEqual(t.game.state.prompt, first);
+    t.submit("s2", `${t.game.state.prompt}STER`);
+    t.advance(5_000);
+    assert.deepEqual(t.result, { ranking: ["s2", "s1"], scores: { s2: 6, s1: 5 } });
+    assert.equal(t.game.started, false);
+    assert.deepEqual(stops, [t.now()], "stop follows the end right away");
+    assert.deepEqual(t.errors, []);
+  });
+
+  it("starts with the server's defaults, takes option changes between matches and refuses them during one", () => {
+    const t = createTestGame(fragments(createTestWords().pool({ count: [1, 0] })), { options: { defs: options } });
+    const changes: string[] = [];
+    t.game.on("options", ({ options: next, previous }) => changes.push(`${previous.speed}>${next.speed} ${next.rounds}`));
+    assert.deepEqual(t.game.options, { rounds: 2, speed: "slow" });
+    t.setOptions({ speed: "fast", rounds: 4 });
+    t.setOptions({ rounds: 4 });
+    assert.deepEqual(changes, ["slow>fast 4"]);
+    assert.throws(() => t.setOptions({ rounds: 6 }), { code: "INVALID", message: "options.rounds is a whole number from 1 to 5" });
+    assert.throws(() => t.setOptions({ speed: "warp" as "fast" }), { code: "INVALID", message: "options.speed is one of slow, fast" });
+    assert.throws(() => t.setOptions({ colour: "red" } as never), { code: "INVALID", message: "options.colour isn't an option of this mode" });
+    t.join({ name: "Ann" });
+    t.start();
+    assert.throws(() => t.setOptions({ speed: "slow" }), { code: "INVALID" });
+    assert.throws(() => createTestGame(() => {}, { options: { defs: options, values: { rounds: 0 } } }), { code: "INVALID" });
+  });
+
+  it("records an abort and refuses an end when no match runs, like the server", async () => {
+    const t = createTestGame(fragments(createTestWords().pool({ count: [1, 0] })), { players: [{ name: "Ann" }], options: { defs: options } });
+    await assert.rejects(t.game.end({ ranking: ["s1"] }), { code: "INVALID", message: "end: no match is running" });
+    t.start();
+    t.input("s1", "give-up");
+    await Promise.resolve();
+    assert.equal(t.result, "aborted");
+    assert.equal(t.game.started, false);
+    t.start();
+    await t.game.end({ ranking: ["s1"], outcome: "win" });
+    assert.deepEqual(t.result, { ranking: ["s1"], outcome: "win" });
+    t.start();
+    await t.game.end({ ranking: [], outcome: "loss" });
+    assert.deepEqual(t.result, { ranking: [], outcome: "loss" });
+  });
+
+  it("fires timers in time order, intervals included, and only up to the time advanced", () => {
+    const seen: string[] = [];
+    const t = createTestGame((game) => {
+      game.on("start", () => {
+        game.every(300, () => seen.push(`every ${game.now()}`));
+        game.after(600, () => seen.push(`after600 ${game.now()}`));
+        game.after(300, () => {
+          seen.push(`after300 ${game.now()}`);
+          game.after(0, () => seen.push(`now ${game.now()}`));
+        });
+        game.after(1_000, () => seen.push("never"))();
+      });
+    });
+    const start = t.now();
+    t.start();
+    t.advance(299);
+    assert.equal(seen.length, 0);
+    t.advance(1);
+    t.advance(600);
+    assert.deepEqual(
+      seen.map((line) => line.replace(/\d+$/, (at) => String(Number(at) - start))),
+      ["every 300", "after300 300", "now 300", "after600 600", "every 600", "every 900"],
+      "timers due together run in the order they were set, and an interval is set again each time it runs",
+    );
+    assert.equal(t.now(), start + 900);
+    t.stop();
+    t.advance(10_000);
+    assert.equal(seen.length, 6, "timers end with the match");
+    assert.throws(() => t.advance(-1), { code: "INVALID" });
+  });
+
+  it("tracks players, languages and changes, and checks sessions", () => {
+    const t = createTestGame(() => {}, { language: "fr-FR" });
+    const seen: string[] = [];
+    t.game.on("languages", ({ languages }) => seen.push(languages.join(",")));
+    assert.deepEqual(t.game.languages, ["fr-FR"]);
+    const ann = t.join({ name: "Ann", language: "tr-TR" });
+    assert.deepEqual(ann, { sid: "s1", userId: "u1", name: "Ann", language: "tr-TR", spectating: false });
+    const bob = t.join({ name: "Bob", spectating: true });
+    assert.equal(bob.language, "fr-FR");
+    t.change("s2", { spectating: false });
+    t.change("s1", { language: "en-US" });
+    t.leave("s2");
+    assert.deepEqual(seen, ["tr-TR", "fr-FR,tr-TR", "en-US,fr-FR", "en-US"]);
+    assert.throws(() => t.leave("s2"), { code: "NOT_FOUND" });
+    assert.throws(() => t.submit("s9", "word"), { code: "NOT_FOUND" });
+    assert.throws(() => t.input("s1", "Bad Name"), { code: "INVALID" });
+    assert.throws(() => t.submit("s1", "  "), { code: "INVALID" });
+  });
+
+  it("checks submits in the player's language and passes inputs as JSON", () => {
+    const submits: unknown[] = [];
+    const inputs: unknown[] = [];
+    const t = createTestGame((game) => {
+      game.on("submit", ({ player, game: _game, ...rest }) => submits.push([player.sid, rest]));
+      game.on("input", ({ name, data }) => inputs.push([name, data]));
+    }, { players: [{ name: "Ayşe", language: "tr-TR" }] });
+    t.submit("s1", " istanbul ");
+    t.submit("s1", "kedi", { word: "KEDİ", valid: false, folded: true, categories: ["animals"], data: { aim: 2 } });
+    t.input("s1", "aim", { at: new Date(0), skip: undefined });
+    t.input("s1", "ping");
+    assert.deepEqual(submits, [
+      ["s1", { word: "İSTANBUL", typed: "istanbul", valid: true, folded: false, categories: [], data: undefined }],
+      ["s1", { word: "KEDİ", typed: "kedi", valid: false, folded: true, categories: ["animals"], data: { aim: 2 } }],
+    ]);
+    assert.deepEqual(inputs, [["aim", { at: "1970-01-01T00:00:00.000Z" }], ["ping", undefined]]);
+  });
+
+  it("shows each player the view they received, and collects listener errors", () => {
+    const t = createTestGame<{ n: number }, { secret: string; list: number[] }>((game) => {
+      game.on("join", ({ player }) => {
+        game.view(player.sid, { secret: player.name.toUpperCase(), list: [] });
+      });
+      game.on("input", ({ player }) => {
+        game.view(player.sid).list.push(game.view(player.sid).list.length);
+        if (game.view(player.sid).list.length > 2) throw new Error("too many");
+      });
+    }, { players: [{ name: "Ann" }, { name: "Bob" }] });
+    assert.deepEqual(t.view("s1"), { secret: "ANN", list: [] });
+    for (let i = 0; i < 3; i++) {
+      t.input("s1", "add");
+      t.advance(100);
+    }
+    assert.deepEqual(t.view("s1"), { secret: "ANN", list: [0, 1, 2] });
+    assert.deepEqual(t.view("s2"), { secret: "BOB", list: [] });
+    assert.equal(t.view("s9"), null);
+    assert.deepEqual(t.errors.map((e) => e.message), ["too many"]);
+    const closes: string[] = [];
+    t.game.on("close", ({ reason }) => closes.push(reason));
+    t.close();
+    assert.deepEqual(closes, ["closed"]);
+    assert.equal(t.game.isOpen, false);
+  });
+
+  it("gives deterministic words that check arguments like bot.words, pool included", async () => {
+    const words = createTestWords();
+    const rolls = await words.syllables({ kind: "contains", difficulty: [0, 1], n: 3, exclude: ["ab"] });
+    assert.deepEqual(rolls, [
+      { syllable: "AA", count: 100 },
+      { syllable: "AC", count: 100 },
+      { syllable: "AD", count: 100 },
+    ]);
+    assert.deepEqual(await words.syllables({ kind: "contains", difficulty: [0, 1], n: 3, exclude: ["ab"] }), rolls);
+    await assert.rejects(words.syllables({ kind: "contains", n: 3 }), { code: "INVALID" });
+    await assert.rejects(words.pick({ length: [0, 4] }), { code: "INVALID" });
+    await assert.rejects(words.count("abcde"), { code: "INVALID" });
+    assert.equal(await words.pick(), null);
+    assert.equal(await words.count("ing"), 0);
+    assert.deepEqual(await words.anchors({ kind: "ban", count: [1, 9], n: 2 }), []);
+    assert.equal((await words.info()).letters.length, 26);
+    const pool = words.pool({ difficulty: [0, 1], size: 8 });
+    await pool.ready("de-DE");
+    assert.equal(pool.size("de-DE"), 8);
+    assert.equal(pool.take("de-DE")?.syllable, "AA");
+    assert.deepEqual(
+      words.calls.map((c) => c.op),
+      ["syllables", "syllables", "pick", "count", "anchors", "info", "syllables"],
+    );
+    assert.deepEqual(words.errors, []);
+  });
+
+  it("answers with the functions it was given", async () => {
+    const words = createTestWords({
+      language: "fr-FR",
+      syllables: ({ language, exclude }) => [{ syllable: `${language}-${exclude.length}`, count: 7 }],
+      pick: ({ length }) => (length?.[0] === 5 ? "POMME" : null),
+      count: (pattern, { edge }) => (edge === "ends" ? pattern.length : 1),
+      info: (language) => ({ words: 9, letters: ["É"], hypo: language === "fr-FR", categories: [] }),
+      anchors: () => [{ kind: "pair", anchor: "ON", count: 3, table: [["AN", 1]] }, { kind: "ban", anchor: "AN", count: 4, table: {} }],
+    });
+    assert.deepEqual(await words.syllables({ kind: "ends", count: [1, 0], n: 1, exclude: ["x", "y"] }), [{ syllable: "fr-FR-2", count: 7 }]);
+    assert.equal(await words.pick({ length: [5, 5] }), "POMME");
+    assert.equal(await words.count("ent", { edge: "ends" }), 3);
+    assert.equal((await words.info()).hypo, true);
+    assert.deepEqual(await words.anchors({ kind: "pair", count: [1, 0], n: 4 }), [{ kind: "pair", anchor: "ON", count: 3, table: [["AN", 1]] }]);
+    const failing = createTestWords({
+      syllables: () => {
+        throw new WordBombError("WORDS_DOWN", "the server can't look words up right now");
+      },
+    });
+    await assert.rejects(failing.pool({ count: [1, 0] }).ready("en-US"), { code: "WORDS_DOWN" });
+    assert.equal(failing.errors.length, 1);
+  });
+});

@@ -1,0 +1,411 @@
+import { invalid, WordBombError } from "./errors.js";
+import { upperFor } from "./feed.js";
+import type { AppLimits } from "./link.js";
+import { attempt, HostedGame, type GameClock, type GameLink, type HostedHandle, type HostedPlayer, type ModeHandler } from "./modes.js";
+import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
+import { AppBudget } from "./pace.js";
+import { applyPatch, Differ, type Patch } from "./patch.js";
+import { list, record, str } from "./util.js";
+import {
+  anchorArgs,
+  countArgs,
+  pickArgs,
+  pickLanguage,
+  syllableArgs,
+  syllablePool,
+  type AnchorKind,
+  type AnchorQuery,
+  type AnchorRoll,
+  type CountQuery,
+  type PickQuery,
+  type PoolQuery,
+  type SyllablePool,
+  type SyllableQuery,
+  type SyllableRoll,
+  type Words,
+  type WordsInfo,
+} from "./words.js";
+
+type Shape = Record<string, unknown>;
+
+const KEY = "TEST";
+const SYNC_MS = 100;
+const EVENT_WAIT_MS = 1000;
+const START = 1_000_000;
+const NAME = /^[a-z][a-z0-9-]{0,23}$/;
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const LIMITS: AppLimits = { frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64 };
+
+export interface TestPlayer {
+  name: string;
+  language?: string;
+  spectating?: boolean;
+}
+
+export interface TestGameOptions<O extends OptionDefs = {}> {
+  language?: string;
+  players?: readonly TestPlayer[];
+  options?: { defs?: O; values?: Partial<OptionValues<O>> };
+  started?: boolean;
+}
+
+export interface TestEvent {
+  name: string;
+  data: unknown;
+  to: string[] | null;
+}
+
+export interface TestResult {
+  ranking: string[];
+  outcome?: "win" | "loss";
+  scores?: Record<string, number>;
+}
+
+export interface TestSubmit {
+  word?: string;
+  valid?: boolean;
+  folded?: boolean;
+  categories?: string[];
+  data?: unknown;
+}
+
+export interface TestGame<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
+  readonly game: HostedGame<S, V, O>;
+  readonly events: readonly TestEvent[];
+  readonly result: TestResult | "aborted" | null;
+  readonly errors: readonly Error[];
+  now(): number;
+  advance(ms: number): void;
+  join(player: TestPlayer): HostedPlayer;
+  leave(sid: string): void;
+  change(sid: string, next: { spectating?: boolean; language?: string }): HostedPlayer;
+  start(): void;
+  stop(): void;
+  setOptions(values: Partial<OptionValues<O>>): void;
+  input(sid: string, name: string, data?: unknown): void;
+  submit(sid: string, typed: string, verdict?: TestSubmit): void;
+  view(sid: string): V | null;
+  close(): void;
+}
+
+interface Timer {
+  due: number;
+  order: number;
+  every: number;
+  fn(): void;
+}
+
+class ManualClock implements GameClock {
+  private at = START;
+  private order = 0;
+  private readonly timers = new Set<Timer>();
+
+  now(): number {
+    return this.at;
+  }
+
+  after(ms: number, fn: () => void): () => void {
+    return this.add(ms, 0, fn);
+  }
+
+  every(ms: number, fn: () => void): () => void {
+    return this.add(ms, ms, fn);
+  }
+
+  advance(ms: number): void {
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) throw invalid("ms", "is a number of milliseconds, at least 0");
+    const until = this.at + ms;
+    for (let next = this.due(until); next; next = this.due(until)) {
+      this.at = next.due;
+      if (next.every) {
+        next.due += next.every;
+        next.order = ++this.order;
+      } else {
+        this.timers.delete(next);
+      }
+      next.fn();
+    }
+    this.at = until;
+  }
+
+  private add(ms: number, every: number, fn: () => void): () => void {
+    const timer: Timer = { due: this.at + ms, order: ++this.order, every, fn };
+    this.timers.add(timer);
+    return () => {
+      this.timers.delete(timer);
+    };
+  }
+
+  private due(until: number): Timer | null {
+    let first: Timer | null = null;
+    for (const timer of this.timers) {
+      if (timer.due <= until && (!first || timer.due < first.due || (timer.due === first.due && timer.order < first.order))) first = timer;
+    }
+    return first;
+  }
+}
+
+function json(data: unknown): unknown {
+  const text = JSON.stringify(data);
+  return text === undefined ? undefined : JSON.parse(text);
+}
+
+class TestHost<S extends object, V extends object, O extends OptionDefs> implements TestGame<S, V, O> {
+  readonly game: HostedGame<S, V, O>;
+  private readonly clock = new ManualClock();
+  private readonly options: ModeOptions;
+  private readonly handle: HostedHandle;
+  private readonly sent: TestEvent[] = [];
+  private readonly seen = new Map<string, unknown>();
+  private readonly failures: Error[] = [];
+  private readonly language: string;
+  private readonly stopTicking: () => void;
+  private ended: TestResult | "aborted" | null = null;
+  private players = 0;
+  private match: number;
+
+  constructor(handler: ModeHandler<S, V, O>, opts: TestGameOptions<O>) {
+    if (typeof handler !== "function") throw invalid("handler", "must be a function");
+    this.language = opts.language?.trim() || "en-US";
+    this.options = ModeOptions.of(opts.options?.defs);
+    const values = this.options.merge(this.options.defaults, opts.options?.values ?? {});
+    this.match = opts.started === true ? 1 : 0;
+    const link: GameLink = {
+      limits: LIMITS,
+      budget: new AppBudget(),
+      now: () => this.clock.now(),
+      send: (frame) => this.capture(frame),
+      request: async (t, body) => (t === "end" ? this.end(body) : { ok: true }),
+    };
+    const players = (opts.players ?? []).map((player) => this.seat(player));
+    const opened = HostedGame.open<S, V, O>(KEY, { k: KEY, locale: this.language, started: this.match > 0, match: this.match, players, o: values }, {
+      link,
+      clock: this.clock,
+      differ: new Differ(),
+      options: this.options,
+      failed: (e) => this.failures.push(e instanceof Error ? e : new Error(String(e))),
+      lost: () => this.handle.close("lost"),
+      eventWait: () => EVENT_WAIT_MS,
+    });
+    this.game = opened.game;
+    this.handle = opened.handle;
+    attempt(() => handler(this.game), (e) => this.failures.push(e instanceof Error ? e : new Error(String(e))));
+    this.handle.begin();
+    this.stopTicking = this.clock.every(SYNC_MS, () => this.handle.sync(this.clock.now()));
+  }
+
+  get events(): readonly TestEvent[] {
+    this.game.flush();
+    return this.sent;
+  }
+
+  get result(): TestResult | "aborted" | null {
+    return this.ended;
+  }
+
+  get errors(): readonly Error[] {
+    return this.failures;
+  }
+
+  now(): number {
+    return this.clock.now();
+  }
+
+  advance(ms: number): void {
+    this.clock.advance(ms);
+  }
+
+  join(player: TestPlayer): HostedPlayer {
+    const raw = this.seat(player);
+    this.handle.receive("join", { k: KEY, p: raw });
+    return this.player(raw.s);
+  }
+
+  leave(sid: string): void {
+    this.player(sid);
+    this.handle.receive("leave", { k: KEY, s: sid });
+    this.seen.delete(sid);
+  }
+
+  change(sid: string, next: { spectating?: boolean; language?: string }): HostedPlayer {
+    const player = this.player(sid);
+    const language = next.language ?? player.language;
+    const spectating = next.spectating ?? player.spectating;
+    this.handle.receive("join", { k: KEY, p: { s: sid, u: player.userId, n: player.name, l: language, sp: spectating ? 1 : 0 } });
+    return this.player(sid);
+  }
+
+  start(): void {
+    if (this.game.started) throw new WordBombError("INVALID", "a match is already running");
+    this.match++;
+    this.handle.receive("start", { k: KEY, match: this.match });
+  }
+
+  stop(): void {
+    if (!this.game.started) throw new WordBombError("INVALID", "no match is running");
+    this.handle.receive("stop", { k: KEY, match: this.match });
+  }
+
+  setOptions(values: Partial<OptionValues<O>>): void {
+    if (this.game.started) throw new WordBombError("INVALID", "hosts change options only between matches");
+    this.handle.receive("options", { k: KEY, o: this.options.merge(this.game.options, values) });
+  }
+
+  input(sid: string, name: string, data?: unknown): void {
+    this.player(sid);
+    if (typeof name !== "string" || !NAME.test(name)) throw invalid("input name", "is 1 to 24 characters of a-z, 0-9 and -, starting with a letter");
+    this.handle.receive("in", { k: KEY, s: sid, n: name, d: json(data) });
+  }
+
+  submit(sid: string, typed: string, verdict: TestSubmit = {}): void {
+    const player = this.player(sid);
+    if (typeof typed !== "string" || !typed.trim()) throw invalid("typed", "is a word, and the runtime sends nothing for an empty one");
+    const word = verdict.word ?? upperFor(typed.trim(), player.language);
+    this.handle.receive("submit", { k: KEY, s: sid, w: typed.trim(), rw: word, ok: verdict.valid ?? true, fo: verdict.folded ?? false, cat: verdict.categories ?? [], d: json(verdict.data) });
+  }
+
+  view(sid: string): V | null {
+    this.game.flush();
+    const view = this.seen.get(sid);
+    return view === undefined ? null : (view as V);
+  }
+
+  close(): void {
+    this.stopTicking();
+    this.handle.close("closed");
+  }
+
+  private seat(player: TestPlayer): { s: string; u: string; n: string; l: string; sp: number } {
+    if (typeof player?.name !== "string" || !player.name.trim()) throw invalid("player name", "is a name");
+    this.players++;
+    return { s: `s${this.players}`, u: `u${this.players}`, n: player.name, l: player.language ?? this.language, sp: player.spectating === true ? 1 : 0 };
+  }
+
+  private player(sid: string): HostedPlayer {
+    const player = this.game.players.get(sid);
+    if (!player) throw new WordBombError("NOT_FOUND", `no player with session ${sid} in the test game`);
+    return player;
+  }
+
+  private end(body: Record<string, unknown>): Record<string, unknown> {
+    if (!this.game.started) return { ok: false, reason: "stopped" };
+    const ranking = list(body.r).map((sid) => str(sid));
+    const outcome = body.out === "win" || body.out === "loss" ? body.out : undefined;
+    const scores = body.sc === undefined ? undefined : (record(body.sc) as Record<string, number>);
+    this.ended = !ranking.length && !outcome ? "aborted" : { ranking, ...(outcome ? { outcome } : {}), ...(scores ? { scores } : {}) };
+    this.handle.receive("stop", { k: KEY, match: this.match });
+    return { ok: true };
+  }
+
+  private capture(frame: string): boolean {
+    const bytes = Buffer.from(frame);
+    const end = bytes.indexOf(10);
+    const [kind = "", , name = "", to = ""] = bytes.subarray(0, end).toString().split(" ");
+    const body = bytes.subarray(end + 1);
+    if (kind === "e") this.sent.push({ name, data: body.length ? JSON.parse(body.toString()) : undefined, to: to ? to.split(",") : null });
+    if (kind === "v") this.views(body);
+    return true;
+  }
+
+  private views(body: Buffer): void {
+    for (let at = 0; at < body.length; ) {
+      const end = body.indexOf(10, at);
+      const [sid = "", kind = "", size = "0"] = body.subarray(at, end).toString().split(" ");
+      const from = end + 1;
+      const value = JSON.parse(body.subarray(from, from + Number(size)).toString());
+      this.seen.set(sid, kind === "f" ? value : applyPatch(this.seen.get(sid), list(value) as Patch[]));
+      at = from + Number(size);
+    }
+  }
+}
+
+export function createTestGame<S extends object = Shape, V extends object = Shape, const O extends OptionDefs = {}>(handler: ModeHandler<S, V, O>, options: TestGameOptions<O> = {}): TestGame<S, V, O> {
+  return new TestHost<S, V, O>(handler, options);
+}
+
+type Answer<T> = T | Promise<T>;
+
+export interface TestWordsOptions {
+  language?: string;
+  syllables?: (query: SyllableQuery & { language: string; exclude: string[] }) => Answer<readonly SyllableRoll[]>;
+  anchors?: (query: AnchorQuery & { language: string }) => Answer<readonly AnchorRoll[]>;
+  pick?: (query: PickQuery & { language: string; exclude: string[] }) => Answer<string | null>;
+  count?: (pattern: string, query: CountQuery & { language: string }) => Answer<number>;
+  info?: (language: string) => Answer<WordsInfo>;
+}
+
+export interface TestWordsCall {
+  op: "syllables" | "anchors" | "pick" | "count" | "info";
+  query: unknown;
+}
+
+export interface TestWords extends Words {
+  readonly calls: readonly TestWordsCall[];
+  readonly errors: readonly Error[];
+}
+
+function letters(i: number): string {
+  return `${ALPHABET[Math.floor(i / ALPHABET.length) % ALPHABET.length]}${ALPHABET[i % ALPHABET.length]}`;
+}
+
+function rolled(query: { n: number; exclude: readonly string[] }): SyllableRoll[] {
+  const skip = new Set(query.exclude);
+  const out: SyllableRoll[] = [];
+  for (let i = 0; out.length < query.n && i < ALPHABET.length * ALPHABET.length; i++) {
+    const syllable = letters(i);
+    if (!skip.has(syllable)) out.push({ syllable, count: 100 });
+  }
+  return out;
+}
+
+class FakeWords implements TestWords {
+  readonly calls: TestWordsCall[] = [];
+  readonly errors: Error[] = [];
+  private readonly language: string;
+
+  constructor(private readonly opts: TestWordsOptions) {
+    this.language = opts.language?.trim() || "en-US";
+  }
+
+  async syllables(query: SyllableQuery): Promise<SyllableRoll[]> {
+    const args = syllableArgs(query, this.language);
+    const asked = { ...query, language: String(args.l), exclude: list(args.x).map((x) => str(x)) };
+    this.calls.push({ op: "syllables", query: asked });
+    return [...(await (this.opts.syllables ?? rolled)(asked))].slice(0, query.n);
+  }
+
+  async anchors<K extends AnchorKind>(query: AnchorQuery<K>): Promise<Array<Extract<AnchorRoll, { kind: K }>>> {
+    const asked = { ...query, language: String(anchorArgs(query, this.language).l) };
+    this.calls.push({ op: "anchors", query: asked });
+    const rolls = this.opts.anchors ? await this.opts.anchors(asked) : [];
+    return rolls.filter((roll): roll is Extract<AnchorRoll, { kind: K }> => roll.kind === query.kind).slice(0, query.n);
+  }
+
+  async pick(query: PickQuery = {}): Promise<string | null> {
+    const args = pickArgs(query, this.language);
+    const asked = { ...query, language: String(args.l), exclude: list(args.x).map((x) => str(x)) };
+    this.calls.push({ op: "pick", query: asked });
+    return this.opts.pick ? await this.opts.pick(asked) : null;
+  }
+
+  async count(pattern: string, query: CountQuery = {}): Promise<number> {
+    const { l, p } = countArgs(pattern, query, this.language);
+    const asked = { ...query, language: l };
+    this.calls.push({ op: "count", query: { pattern: p, ...asked } });
+    return this.opts.count ? await this.opts.count(p, asked) : 0;
+  }
+
+  async info(language?: string): Promise<WordsInfo> {
+    const l = pickLanguage(language, this.language);
+    this.calls.push({ op: "info", query: { language: l } });
+    return this.opts.info ? await this.opts.info(l) : { words: 0, letters: [...ALPHABET], hypo: false, categories: [] };
+  }
+
+  pool(query: PoolQuery): SyllablePool {
+    return syllablePool(this, query, (e) => this.errors.push(e instanceof Error ? e : new Error(String(e))));
+  }
+}
+
+export function createTestWords(options: TestWordsOptions = {}): TestWords {
+  return new FakeWords(options);
+}

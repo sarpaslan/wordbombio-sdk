@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { Emitter } from "./emitter.js";
 import { invalid, refusal, WordBombError } from "./errors.js";
 import type { AppLimits, AppLink } from "./link.js";
+import type { AppBudget } from "./pace.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
 import { Window } from "./pace.js";
 import { applyPatch, Differ, isObject, type Patch } from "./patch.js";
@@ -174,8 +175,35 @@ interface Queued {
   at: number;
 }
 
-interface HostedContext {
-  link: AppLink;
+export interface GameClock {
+  now(): number;
+  after(ms: number, fn: () => void): () => void;
+  every(ms: number, fn: () => void): () => void;
+}
+
+export interface GameLink {
+  readonly limits: AppLimits | null;
+  readonly budget: AppBudget;
+  now(): number;
+  send(frame: string, bytes?: number, out?: number, sends?: number): boolean;
+  request(t: string, body: Record<string, unknown>): Promise<Record<string, unknown>>;
+}
+
+const REAL_CLOCK: GameClock = {
+  now: () => Date.now(),
+  after: (ms, fn) => {
+    const timer = setTimeout(fn, ms);
+    return () => clearTimeout(timer);
+  },
+  every: (ms, fn) => {
+    const timer = setInterval(fn, ms);
+    return () => clearInterval(timer);
+  },
+};
+
+export interface HostedContext {
+  link: GameLink;
+  clock: GameClock;
   differ: Differ;
   options: ModeOptions;
   failed(e: unknown): void;
@@ -183,7 +211,7 @@ interface HostedContext {
   eventWait(): number;
 }
 
-interface HostedHandle {
+export interface HostedHandle {
   begin(): void;
   sync(now: number): Step;
   reopen(frame: Record<string, unknown>): void;
@@ -224,7 +252,7 @@ function rebuild(log: unknown): Shape | null {
   return isObject(value) ? value : null;
 }
 
-function attempt(fn: () => unknown, failed: (e: unknown) => void): void {
+export function attempt(fn: () => unknown, failed: (e: unknown) => void): void {
   try {
     const result = fn();
     if (result instanceof Promise) result.catch(failed);
@@ -288,8 +316,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private scope = new AbortController();
   private quotas = 0;
   private quotaAt = 0;
-  private readonly timeouts = new Set<Timer>();
-  private readonly intervals = new Set<ReturnType<typeof setInterval>>();
+  private readonly timers = new Set<() => void>();
 
   static open<S extends object, V extends object, O extends OptionDefs>(key: string, frame: Record<string, unknown>, ctx: HostedContext): { game: HostedGame<S, V, O>; handle: HostedHandle } {
     const game = new HostedGame<S, V, O>(key, frame, ctx);
@@ -398,29 +425,22 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     checkMs(ms, 0);
     if (typeof fn !== "function") throw invalid("fn", "must be a function");
     if (!this.open) return () => {};
-    const timer = setTimeout(() => {
-      this.timeouts.delete(timer);
+    const cancel = this.ctx.clock.after(ms, () => {
+      this.timers.delete(cancel);
       attempt(fn, (e) => this.ctx.failed(e));
-    }, ms);
-    this.timeouts.add(timer);
-    return () => {
-      if (this.timeouts.delete(timer)) clearTimeout(timer);
-    };
+    });
+    return this.keep(cancel);
   }
 
   every(ms: number, fn: () => unknown): () => void {
     checkMs(ms, 1);
     if (typeof fn !== "function") throw invalid("fn", "must be a function");
     if (!this.open) return () => {};
-    const timer = setInterval(() => attempt(fn, (e) => this.ctx.failed(e)), ms);
-    this.intervals.add(timer);
-    return () => {
-      if (this.intervals.delete(timer)) clearInterval(timer);
-    };
+    return this.keep(this.ctx.clock.every(ms, () => attempt(fn, (e) => this.ctx.failed(e))));
   }
 
   flush(): void {
-    this.sync(Date.now());
+    this.sync(this.ctx.clock.now());
   }
 
   now(): number {
@@ -450,7 +470,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (!this.open || !this.live || !limits) return false;
     const targets = to ? this.seated(to) : null;
     if (targets && !targets.length) return false;
-    const now = Date.now();
+    const now = this.ctx.clock.now();
     this.prune(now);
     if (this.queue.length >= limits.events) {
       this.report("RATE_LIMITED", `more than ${limits.events} events were waiting for the rate limits, so the newest were dropped`);
@@ -494,11 +514,16 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     return out;
   }
 
+  private keep(cancel: () => void): () => void {
+    this.timers.add(cancel);
+    return () => {
+      if (this.timers.delete(cancel)) cancel();
+    };
+  }
+
   private endScope(again: boolean): void {
-    for (const timer of this.timeouts) clearTimeout(timer);
-    for (const timer of this.intervals) clearInterval(timer);
-    this.timeouts.clear();
-    this.intervals.clear();
+    for (const cancel of this.timers) cancel();
+    this.timers.clear();
     this.scope.abort();
     if (again) this.scope = new AbortController();
   }
@@ -718,7 +743,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       this.report(code, `the server dropped event ${str(frame.n) || "with a bad name"} (${reason})`);
       return;
     }
-    const now = Date.now();
+    const now = this.ctx.clock.now();
     if (kind === "view") {
       const s = frame.s;
       const sids = typeof s === "string" ? [s] : [...this.views.keys()];
@@ -1064,6 +1089,7 @@ export class HostedGames {
     }
     const { handle, start } = opener(key, frame, {
       link: this.ctx.link,
+      clock: REAL_CLOCK,
       differ: this.differ,
       options: this.options,
       failed: (e) => this.ctx.failed(e),
