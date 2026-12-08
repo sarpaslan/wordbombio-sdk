@@ -2,7 +2,7 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
-## Unreleased
+## 4.0.1 - 2026-12-08
 
 ### Fixed
 
