@@ -1595,6 +1595,23 @@ describe("the room's match counter", () => {
     assert.deepEqual(seen, ["stop", "leave s1 false", "change s2 false", "languages tr-TR false", "join s3 false", "languages en-US,tr-TR false", "start"]);
   });
 
+  it("sends the events its listeners emit while it comes back", async (t) => {
+    const { net, game, reopen } = await hostedGame(t, { started: true, match: 3 });
+    const sent: boolean[] = [];
+    game.on("stop", () => sent.push(game.emit("match-over", { match: game.match })));
+    game.on("leave", ({ player }) => sent.push(game.emit("left", { sid: player.sid })));
+    game.on("join", ({ player }) => sent.push(game.emit("hi", { sid: player.sid }, { to: [player.sid] })));
+    game.on("start", () => sent.push(game.emit("go", { match: game.match })));
+    await reopen({ started: true, match: 4, players: [BOB, CEM] });
+    t.mock.timers.tick(500);
+    await settle();
+    assert.deepEqual(sent, [true, true, true, true]);
+    assert.deepEqual(
+      net.frames("event").map((frame) => `${frame.n} ${JSON.stringify(frame.d)}`),
+      ['match-over {"match":3}', 'left {"sid":"s1"}', 'hi {"sid":"s3"}', 'go {"match":4}'],
+    );
+  });
+
   it("fires only start when the game wasn't in a match, and nothing when the match is the same", async (t) => {
     const { net, game, seen, reopen } = await hostedGame(t, { started: false, match: 2 });
     await reopen({ started: true, match: 3 });
