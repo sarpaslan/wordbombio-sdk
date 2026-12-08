@@ -442,7 +442,7 @@ describe("bot.words.pool", () => {
     assert.equal(pool.size("en-US"), 32);
   });
 
-  it("lets taken syllables come back when nothing else fits, and fails NOT_FOUND when nothing fits at all", async () => {
+  it("takes a short roll as normal, lets taken syllables come back when nothing else fits, and fails NOT_FOUND when nothing fits at all", async () => {
     const all = ["AB", "CD", "EF"];
     const { calls, errors, words, failed } = rolling((query) => {
       const skip = new Set(query.exclude);

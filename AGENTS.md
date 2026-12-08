@@ -640,17 +640,17 @@ const about = await bot.words.info("tr-TR");                                    
 - `count(pattern, { language, edge })`: see Word counts.
 - `info(language?)`: `{ words, letters, hypo, categories: [{ id, size }] }`: the dictionary size, the language's regen bar letters, whether hyphen and apostrophe prompts exist, and the word categories.
 
-**Difficulty.** A syllable's difficulty is the share of all the words solving that language's syllables of that `kind` (after `length` and `common`) that belong to syllables at least as common as it: 0 is the most common syllable and 1 the rarest. It's a share, not a count, so the same window is the same rank in every language, where a `count` window is easy in one language and hard in another. Measured for `contains` syllables of 2 to 4 letters, the words solving each syllable:
+**Difficulty.** 0 is the language's most common syllable of that `kind` and 1 its rarest, the rarest a roll can return (for `starts`, prefixes of at least 3 words). In between, a syllable's difficulty is the share of the language's word occurrences found in syllables more common than it. So `[0, 0]` always rolls the most common syllables and `[1, 1]` the rarest, and since it's a share and not a count, the same window is the same rank in every language whatever the dictionary's size, where a `count` window is easy in one language and hard in another. `length` and `common` apply to the ranking too, and with `count` as well a syllable fits both windows. Measured for `contains` syllables of 2 to 4 letters, the words solving each syllable:
 
 | `difficulty` | en-US | fr-FR |
 |---|---|---|
-| `[0, 0.5]` | 2,584 and more | 6,109 and more |
-| `[0.5, 0.75]` | 420 to 2,543 | 940 to 5,793 |
-| `[0.75, 0.9]` | 90 to 408 | 226 to 852 |
-| `[0.9, 0.97]` | 19 to 89 | 61 to 217 |
-| `[0.97, 1]` | 1 to 16 | 1 to 48 |
+| `[0, 0.5]` | 2,641 and more | 6,107 and more |
+| `[0.5, 0.75]` | 462 to 2,262 | 972 to 5,929 |
+| `[0.75, 0.9]` | 92 to 393 | 219 to 888 |
+| `[0.9, 0.97]` | 19 to 86 | 61 to 217 |
+| `[0.97, 1]` | 1 to 18 | 2 to 55 |
 
-About `[0.5, 0.75]` plays like Word Bomb's usual prompts, `[0.75, 0.9]` is hard, and past 0.9 is for experts. Ranks are per language, so the word counts behind them differ: Japanese has fewer words per syllable, and `[0.75, 0.9]` there is 3 to 10 words. A window narrower than one very common syllable's own share can come back empty, like `[0, 0.000001]`.
+About `[0.5, 0.75]` plays like Word Bomb's usual prompts, `[0.75, 0.9]` is hard, and past 0.9 is for experts. Ranks are per language, so the word counts behind them differ: Japanese kana syllables are sparse, and its hard end is a handful of words. A narrow window in a small group can hold fewer syllables than `n` (two-letter English syllables between 0 and 0.05 are only 3), and then a roll returns fewer.
 
 **A pool of prompts.** `bot.words.pool(query)` keeps rolls ready, so a game takes its next prompt at once instead of waiting on a call:
 
@@ -676,7 +676,7 @@ bot.mode<{ prompt: string }>({ client: new URL("./client", import.meta.url) }, (
 - `take(language, avoid?)` returns the next roll for that language, skipping the syllables in `avoid` (any iterable, like the prompts a match already played), or null when none is queued. It never waits.
 - `ready(language)` resolves once that language has rolls, and rejects with the Words API's error. Await it before the first `take` of a language.
 - `size(language)` is how many rolls are queued, and `clear(language?)` empties one language or all of them.
-- Each language refills in the background when its queue drops to half, one call at a time, each rolling up to 32 and excluding what's queued and the last 200 taken, so prompts rarely repeat. When a narrow window has nothing new left, the syllables taken come around again. A query no syllable fits rejects `ready` with `NOT_FOUND`. A failed call waits 1 second, then twice as long each time up to 30 seconds, and fires `error` once per message. Past the daily quota (`RATE_LIMITED`) the pool stops calling until the next UTC day. Its calls count as `syllables` calls.
+- Each language refills in the background when its queue drops to half, one call at a time, each rolling up to 32 and excluding what's queued and the last 200 taken, so prompts rarely repeat. A roll that comes back short is normal: the pool keeps what came, and when a narrow window has nothing new left, the syllables taken come around again once the queue runs out. A query no syllable fits rejects `ready` with `NOT_FOUND`. A failed call waits 1 second, then twice as long each time up to 30 seconds, and fires `error` once per message. Past the daily quota (`RATE_LIMITED`) the pool stops calling until the next UTC day. Its calls count as `syllables` calls.
 
 **Matching.** `solves(word, prompt, match = "contains")`, exported from the package root, is Word Bomb's own rule: true when `word` contains `prompt`, starts with it for `"starts"` or ends with it for `"ends"`. Pass the submit's `word`, which is already normalized, and the prompt as it was rolled. An unknown `match` throws `INVALID`. Clients have the same function as `wb.solves`.
 
