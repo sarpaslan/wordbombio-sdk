@@ -97,6 +97,11 @@ export interface TestGame<S extends object = Shape, V extends object = Shape, O 
   close(): void;
 }
 
+interface Reply {
+  at: number;
+  send(): void;
+}
+
 interface Timer {
   due: number;
   order: number;
@@ -121,10 +126,11 @@ class ManualClock implements GameClock {
     return this.add(ms, ms, fn);
   }
 
-  advance(ms: number): void {
+  advance(ms: number, before: (due: number) => boolean = () => false): void {
     if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) throw invalid("ms", "is a number of milliseconds, at least 0");
     const until = this.at + ms;
     for (let next = this.due(until); next; next = this.due(until)) {
+      if (before(next.due)) continue;
       this.at = next.due;
       if (next.every) {
         next.due += next.every;
@@ -169,6 +175,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
   private readonly failures: Error[] = [];
   private readonly language: string;
   private readonly stopTicking: () => void;
+  private readonly replies: Reply[] = [];
   private ended: TestResult | "aborted" | null = null;
   private players = 0;
   private match: number;
@@ -185,7 +192,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
       budget: new AppBudget(),
       now: () => this.clock.now(),
       send: (frame) => this.capture(frame),
-      request: async (t, body) => (t === "end" ? this.end(body) : { ok: true }),
+      request: (t, body) => (t === "end" ? this.end(body) : Promise.resolve({ ok: true })),
     };
     const players = (opts.players ?? []).map((player) => this.seat(player));
     const opened = HostedGame.open<S, V, O>(KEY, { k: KEY, locale: this.language, started: this.match > 0, match: this.match, players, o: values }, {
@@ -223,7 +230,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
   }
 
   advance(ms: number): void {
-    this.clock.advance(ms);
+    this.clock.advance(ms, (due) => this.answer(due));
   }
 
   async settle(): Promise<void> {
@@ -231,18 +238,21 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
   }
 
   join(player: TestPlayer): HostedPlayer {
+    this.answer();
     const raw = this.seat(player);
     this.handle.receive("join", { k: KEY, p: raw });
     return this.player(raw.s);
   }
 
   leave(sid: string): void {
+    this.answer();
     this.player(sid);
     this.handle.receive("leave", { k: KEY, s: sid });
     this.seen.delete(sid);
   }
 
   change(sid: string, next: { spectating?: boolean; language?: string }): HostedPlayer {
+    this.answer();
     const player = this.player(sid);
     const language = next.language ?? player.language;
     const spectating = next.spectating ?? player.spectating;
@@ -251,28 +261,33 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
   }
 
   start(): void {
+    this.answer();
     if (this.game.started) throw new WordBombError("INVALID", "a match is already running");
     this.match++;
     this.handle.receive("start", { k: KEY, match: this.match });
   }
 
   stop(): void {
+    this.answer();
     if (!this.game.started) throw new WordBombError("INVALID", "no match is running");
     this.handle.receive("stop", { k: KEY, match: this.match });
   }
 
   setOptions(values: Partial<OptionValues<O>>): void {
+    this.answer();
     if (this.game.started) throw new WordBombError("INVALID", "hosts change options only between matches");
     this.handle.receive("options", { k: KEY, o: this.options.merge(this.game.options, values) });
   }
 
   input(sid: string, name: string, data?: unknown): void {
+    this.answer();
     this.player(sid);
     if (typeof name !== "string" || !NAME.test(name)) throw invalid("input name", "is 1 to 24 characters of a-z, 0-9 and -, starting with a letter");
     this.handle.receive("in", { k: KEY, s: sid, n: name, d: json(data) });
   }
 
   submit(sid: string, typed: string, verdict: TestSubmit = {}): void {
+    this.answer();
     const player = this.player(sid);
     if (typeof typed !== "string" || !typed.trim()) throw invalid("typed", "is a word, and the runtime sends nothing for an empty one");
     const word = verdict.word ?? upperFor(typed.trim(), player.language);
@@ -302,7 +317,29 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
     return player;
   }
 
-  private end(body: Record<string, unknown>): Record<string, unknown> {
+  private end(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return new Promise((resolve) => {
+      const reply: Reply = {
+        at: this.clock.now(),
+        send: () => {
+          const at = this.replies.indexOf(reply);
+          if (at < 0) return;
+          this.replies.splice(at, 1);
+          resolve(this.stopped(body));
+        },
+      };
+      this.replies.push(reply);
+      nextTurn(() => reply.send());
+    });
+  }
+
+  private answer(due = Number.POSITIVE_INFINITY): boolean {
+    const ready = this.replies.filter((reply) => reply.at < due);
+    for (const reply of ready) reply.send();
+    return ready.length > 0;
+  }
+
+  private stopped(body: Record<string, unknown>): Record<string, unknown> {
     if (!this.game.started) return { ok: false, reason: "stopped" };
     const ranking = list(body.r).map((sid) => str(sid));
     const outcome = body.out === "win" || body.out === "loss" ? body.out : undefined;

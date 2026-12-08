@@ -95,6 +95,8 @@ describe("@wordbombio/sdk/testing", () => {
     assert.notEqual(t.game.state.prompt, first);
     t.submit("s2", `${t.game.state.prompt}STER`);
     t.advance(5_000);
+    assert.equal(t.game.started, true, "the room answers an end on a later turn");
+    await t.settle();
     assert.deepEqual(t.result, { ranking: ["s1", "s2"], scores: { s1: 7, s2: 6 } });
     assert.equal(t.game.started, false);
     assert.deepEqual(stops, [t.now()], "the end stops the match before it resolves");
@@ -123,7 +125,8 @@ describe("@wordbombio/sdk/testing", () => {
     await assert.rejects(t.game.end({ ranking: ["s1"] }), { code: "INVALID", message: "end: no match is running" });
     t.start();
     t.input("s1", "give-up");
-    await Promise.resolve();
+    assert.equal(t.game.started, true);
+    await t.settle();
     assert.equal(t.result, "aborted");
     assert.equal(t.game.started, false);
     t.start();
@@ -162,6 +165,42 @@ describe("@wordbombio/sdk/testing", () => {
     assert.deepEqual(seen.slice(5), ["results 2500"]);
     t.start();
     assert.equal(t.game.match, 2);
+  });
+
+  it("answers an end on a later turn like the room, so the code right after end() still runs inside the match", async () => {
+    const seen: string[] = [];
+    const t = createTestGame(
+      (game) => {
+        game.on("start", () => {
+          game.after(1_000, () => {
+            const ending = game.end({ ranking: ["s1"] });
+            seen.push(`after end(), started ${game.started}`);
+            game.after(300, () => seen.push("a timer set right after end()"));
+            ending.then(() => seen.push(`resolved, started ${game.started}`));
+          });
+          game.after(1_000, () => seen.push(`a timer due at the same time, started ${game.started}`));
+        });
+        game.on("stop", () => seen.push("stop"));
+        game.on("input", ({ name }) => {
+          if (name !== "give-up") return;
+          game.abort().catch(() => {});
+          seen.push(`after abort(), started ${game.started}`);
+        });
+      },
+      { players: [{ name: "Ann" }] },
+    );
+    t.start();
+    t.advance(5_000);
+    assert.deepEqual(seen, ["after end(), started true", "a timer due at the same time, started true", "stop"], "the stop lands before any later timer");
+    await t.settle();
+    assert.deepEqual(seen.slice(3), ["resolved, started false"]);
+    t.start();
+    t.input("s1", "give-up");
+    assert.deepEqual(seen.slice(4), ["after abort(), started true"]);
+    t.start();
+    assert.deepEqual(seen.slice(5), ["stop"], "the room answers before the test's next move");
+    assert.equal(t.result, "aborted");
+    assert.equal(t.game.match, 3);
   });
 
   it("settles the handlers' pending async work without moving the clock", async () => {

@@ -531,7 +531,7 @@ A `HostedGame` has:
 - `state`: one plain object everyone in the room sees. Change it in place or assign a new object. Every `syncMs` the package compares it with what it last sent and sends only what changed, so a hundred changes between two ticks go out as one update. It goes out as JSON: `undefined` and functions are dropped, `toJSON` is used, and `NaN` and `Infinity` become `null`. It starts as `{}` (or the last state on a resume), so with a `State` type assign the whole initial state first.
 - `view(sid, next?)`: that player's private object, created empty the first time, or replaced by `next`. Synced like `state`, to that player only. Throws `NOT_FOUND` for a session that isn't in the room, and a player's view is dropped when they leave.
 - `emit(name, data?, { to })` queues a one-shot event for every player, or only for `to` (a session id or a list of up to 64 of them, else `INVALID`). It goes out on the next tick, after that tick's state and views, so players already have the state you set before it. `name` is 1 to 24 characters of `a-z 0-9 -` starting with a letter, and `data` is JSON up to 32 KB, else `INVALID`. Targets that aren't in the room are left out, and an event with none left isn't sent. It returns false when the event can't go out (game closed, connection down, no `to` player in the room, or more events waiting than a game may send in a second). Events can't be merged like state, so one that waits over a second (or two ticks, when `syncMs` is over 500) for the limits is dropped, and `error` fires once.
-- `end({ ranking, outcome, scores })` ends the match with results (see Ending a match). It sends pending state first and resolves once the server took it, after `stop` fired: the room stops the match before it answers, so code after `await game.end()` runs between matches, with `started` false, and timers it sets belong to the next match. It throws `NOT_IN_ROOM` on a closed game, `INVALID` for a result that breaks a rule (before sending) or when no match is running, `RATE_LIMITED` past 2 calls in 5 seconds, `GAME_SERVER_DOWN` when the game connection is down for a moment, and `TIMEOUT` when no answer came within 8 seconds (try again after either).
+- `end({ ranking, outcome, scores })` ends the match with results (see Ending a match). It sends pending state first and resolves once the server took it, after `stop` fired: the room stops the match before it answers, so code after `await game.end()` runs between matches, with `started` false, and timers it sets belong to the next match. Until the room answers the match still runs, so code right after a `game.end()` it doesn't wait for sees `started` true. It throws `NOT_IN_ROOM` on a closed game, `INVALID` for a result that breaks a rule (before sending) or when no match is running, `RATE_LIMITED` past 2 calls in 5 seconds, `GAME_SERVER_DOWN` when the game connection is down for a moment, and `TIMEOUT` when no answer came within 8 seconds (try again after either).
 - `abort()` ends the match with no winner and no results, with the same errors.
 - `now()` is the shared clock: milliseconds on the same clock players read with `wb.now()`, whatever your machine's clock says. Put deadlines and spawn times in state as `game.now() + ms` and clients count down to them.
 - `after(ms, fn)` runs `fn` once after `ms`, and `every(ms, fn)` every `ms` (at least 1). Each returns a function that cancels it. `signal` is an `AbortSignal` for your own waits and fetches. All of them end when the match stops or the game closes: timers are cleared and `signal` aborts, and after a stop `signal` is a fresh one. Timers set and `signal` read between matches (in the handler, in a `stop` listener, or while the room waits) belong to the next match: they keep going when it starts and end at its stop, so a loop the handler starts once ends with the first match. Start match loops on `start`. Errors in `fn` go to `error`.
@@ -809,18 +809,19 @@ import { test } from "node:test";
 import { createTestGame } from "@wordbombio/sdk/testing";
 import { handler, options } from "./mode.js";
 
-test("the best scorer wins when time runs out, and a word counts once", () => {
+test("the best scorer wins when time runs out, and a word counts once", async () => {
   const t = createTestGame(handler, { options: { defs: options, values: { seconds: 30, bonus: "off" } }, players: [{ name: "Ann" }, { name: "Bob" }] });
   t.start();
   t.submit("s1", "apple");
   t.submit("s2", "apple");
   t.advance(30_000);
+  await t.settle();
   assert.deepEqual(t.events, [{ name: "nope", data: { word: "APPLE" }, to: ["s2"] }]);
   assert.deepEqual(t.result, { ranking: ["s1", "s2"], scores: { s1: 5, s2: 0 } });
 });
 ```
 
-A handler that awaits, like `prompts` from Words for games waiting on its pool, needs `await t.settle()` before the test looks at what that work did:
+The room answers `end` on a later turn, as on the server, so the test settles before it reads `result`. A handler that awaits, like `prompts` from Words for games waiting on its pool, also needs `await t.settle()` before the test looks at what that work did:
 
 ```ts
 import { createTestGame, createTestWords } from "@wordbombio/sdk/testing";
@@ -845,7 +846,7 @@ test("plays the pool's prompts, a new one after each solve", async () => {
 - `start()` and `stop()` start and stop a match like the room does. `setOptions(values)` changes options like a host, only between matches (else `INVALID`).
 - `input(sid, name, data?)` and `submit(sid, typed, verdict?)` send what `wb.send` and `wb.submit` would. `verdict` is `{ word, valid, folded, categories, data }`: by default `word` is `typed` trimmed and uppercased for that player's language and `valid` is true, so pass `valid: false` for a word the dictionary doesn't have.
 - `events` lists every event the game sent, as `{ name, data, to }` with `to` null for everyone. `view(sid)` is that player's view as their client has it, null for none. `result` is the last `end` (`{ ranking, outcome?, scores? }`), `"aborted"` after `abort()`, or null. Reading them sends what's waiting first.
-- `end` and `abort` behave as on the server: they stop the match (`stop` fires, and the match's timers stop at once, even in the middle of an `advance`) before they resolve, and throw `INVALID` when no match is running.
+- `end` and `abort` behave as on the server: the room answers on a later turn, `stop` first (the match's timers stop with it) and then the promise, so the code right after `end()` still runs inside the match, and they throw `INVALID` when no match is running. The answer comes before the next timer due later than the `end` call, even in the middle of an `advance`, and before the test's next `start`, `stop`, `setOptions`, `join`, `leave`, `change`, `input` or `submit`; `await settle()` to read `result` and let the code after `await end()` run.
 - `errors` collects what would reach `bot`'s `error`, like a listener that threw. `close()` closes the game with `closed`.
 - The game paces under the game server's limits per game, so a test sees the drops a room would.
 

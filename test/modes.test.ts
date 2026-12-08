@@ -1262,20 +1262,22 @@ describe("the AGENTS.md game example", () => {
     });
   }
 
-  it("the best scorer wins when time runs out, and a word counts once", () => {
+  it("the best scorer wins when time runs out, and a word counts once", async () => {
     const t = createTestGame(handler, { options: { defs: options, values: { seconds: 30, bonus: "off" } }, players: [{ name: "Ann" }, { name: "Bob" }] });
     t.start();
     t.submit("s1", "apple");
     t.submit("s2", "apple");
     t.advance(30_000);
+    await t.settle();
     assert.deepEqual(t.events, [{ name: "nope", data: { word: "APPLE" }, to: ["s2"] }]);
     assert.deepEqual(t.result, { ranking: ["s1", "s2"], scores: { s1: 5, s2: 0 } });
   });
 
-  it("aborts a match with nobody to rank", () => {
+  it("aborts a match with nobody to rank", async () => {
     const t = createTestGame(handler, { options: { defs: options }, players: [{ name: "Ann", spectating: true }] });
     t.start();
     t.advance(60_000);
+    await t.settle();
     assert.equal(t.result, "aborted");
     assert.equal(t.game.started, false);
     assert.deepEqual(t.errors, []);
@@ -1286,7 +1288,7 @@ describe("the AGENTS.md game example", () => {
     assert.equal(typeof run, "function");
   });
 
-  it("plays the bonus letter only when it's on, and takes the match length from the options", () => {
+  it("plays the bonus letter only when it's on, and takes the match length from the options", async () => {
     const t = createTestGame(handler, { options: { defs: options }, players: [{ name: "Ann" }] });
     t.start();
     assert.notEqual(t.game.state.bonus, "");
@@ -1297,8 +1299,10 @@ describe("the AGENTS.md game example", () => {
     assert.equal(t.game.state.bonus, "");
     assert.equal(t.game.state.endsAt, t.now() + 120_000);
     t.advance(119_999);
+    await t.settle();
     assert.equal(t.result, null);
     t.advance(1);
+    await t.settle();
     assert.deepEqual(t.result, { ranking: ["s1"], scores: { s1: 0 } });
     assert.deepEqual(t.errors, []);
   });
