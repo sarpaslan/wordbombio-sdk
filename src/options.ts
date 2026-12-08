@@ -32,6 +32,7 @@ const CHOICES_MAX = 12;
 const SEATS_MAX = 32;
 const NUMBER_MAX = 1_000_000;
 const STEPS_MAX = 1000;
+const WIRE_MAX = 16_384;
 
 interface Option {
   key: string;
@@ -46,7 +47,7 @@ const isWhole = (value: unknown, min: number, max: number): value is number => t
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
 function text(value: unknown, path: string): string {
-  if (typeof value !== "string" || !value.trim() || value.length > LABEL_MAX) throw invalid(path, `is a label of 1 to ${LABEL_MAX} characters`);
+  if (typeof value !== "string" || !value.trim() || [...value].length > LABEL_MAX) throw invalid(path, `is a label of 1 to ${LABEL_MAX} characters`);
   if (UNSHOWABLE.test(value)) throw invalid(path, "can't hold control, bidi or unpaired surrogate characters");
   return value;
 }
@@ -166,7 +167,10 @@ export class ModeOptions {
     if (!isObject(defs)) throw invalid("options", "is an object of option definitions");
     const entries = Object.entries(defs);
     if (entries.length > OPTIONS_MAX) throw invalid("options", `has ${entries.length} options, the limit is ${OPTIONS_MAX}`);
-    return new ModeOptions(entries.map(([key, def]) => optionOf(key, def)));
+    const options = new ModeOptions(entries.map(([key, def]) => optionOf(key, def)));
+    const bytes = Buffer.byteLength(JSON.stringify(options.wire ?? []));
+    if (bytes > WIRE_MAX) throw invalid("options", `are ${bytes.toLocaleString("en-US")} bytes as JSON, the limit is ${WIRE_MAX.toLocaleString("en-US")}: shorten labels or translate fewer of them`);
+    return options;
   }
 
   read(raw: unknown): Values {
@@ -197,6 +201,6 @@ export class ModeOptions {
     const [key = "", ...rest] = at.split(".");
     const shown = walk(this.wire?.find((o) => o.k === key), rest);
     const what = typeof shown === "string" ? ` (${JSON.stringify(shown)})` : "";
-    return invalid(at ? `options.${at}${what}` : "options", "is a label Word Bomb's chat filter would change, so the game server won't host this mode until you change it and restart");
+    return invalid(at ? `options.${at}${what}` : "options", "was refused by Word Bomb's chat filter, so rooms can't open this mode until you change that label and restart");
   }
 }

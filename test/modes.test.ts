@@ -1572,6 +1572,7 @@ describe("mode options", () => {
       [{ level: { type: "toggle", label: "" } }, /^options\.level\.label is a label/],
       [{ level: { type: "toggle", label: "   " } }, /^options\.level\.label is a label/],
       [{ level: { type: "toggle", label: "x".repeat(33) } }, /^options\.level\.label is a label/],
+      [{ level: { type: "toggle", label: "\u{1F4A3}".repeat(33) } }, /^options\.level\.label is a label of 1 to 32 characters/],
       [{ level: { type: "toggle", label: "Lev‮el" } }, /^options\.level\.label can't hold control, bidi/],
       [{ level: { type: "toggle", label: "Lev\nel" } }, /^options\.level\.label can't hold control/],
       [{ level: { type: "toggle", label: "Lev\ud800" } }, /^options\.level\.label can't hold/],
@@ -1614,7 +1615,10 @@ describe("mode options", () => {
       );
     }
     assert.deepEqual(net.sockets, [], "nothing connects before the definition is valid");
-    games.define({ client: "client", options: { level: { type: "number", label: { en: "Level", "pt-BR": "Nível", fil: "Antas" }, min: -1_000_000, max: 1_000_000, step: 2000, default: 2000 } } }, () => {});
+    const wide = (letter: string) => ({ en: letter.repeat(32), fr: letter.repeat(32), de: letter.repeat(32), es: letter.repeat(32) });
+    const big = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`o${i}`, { type: "choice", label: wide("x"), choices: Array.from({ length: 12 }, (_, c) => ({ value: `c${c}`, label: wide("z") })) }]));
+    assert.throws(() => games.define({ client: "client", options: big as OptionDefs }, () => {}), isCode("INVALID", /^options are 19,153 bytes as JSON, the limit is 16,384: shorten labels or translate fewer of them$/));
+    games.define({ client: "client", options: { level: { type: "number", label: { en: "Level", "pt-BR": "Nível", fil: "Antas" }, min: -1_000_000, max: 1_000_000, step: 2000, default: 2000 }, emoji: { type: "toggle", label: "\u{1F4A3}".repeat(32) } } }, () => {});
   });
 
   it("gives every game the defaults when the server sends no values, as an old server does", async (t) => {
@@ -1670,7 +1674,7 @@ describe("mode options", () => {
     assert.equal(net.frames("hello").length, 1);
     assert.equal(errors.length, 1);
     assert.ok(errors[0] instanceof WordBombError && errors[0].code === "INVALID");
-    assert.match(String(errors[0]), /options\.difficulty\.choices\.1\.label\.fr \("Difficile"\) is a label Word Bomb's chat filter would change/);
+    assert.match(String(errors[0]), /options\.difficulty\.choices\.1\.label\.fr \("Difficile"\) was refused by Word Bomb's chat filter, so rooms can't open this mode/);
     await reconnect(t, net);
     assert.equal(net.frames("hello").length, 1, "the definition can't change while the process runs, so it doesn't ask again");
     assert.equal(net.frames("lang").length, 0);
@@ -1685,7 +1689,7 @@ describe("mode options", () => {
     await settle();
     await settle();
     assert.equal(errors.length, 1);
-    assert.ok(errors[0] instanceof WordBombError && errors[0].code === "INVALID" && errors[0].message.startsWith("options is a label"));
+    assert.ok(errors[0] instanceof WordBombError && errors[0].code === "INVALID" && errors[0].message.startsWith("options was refused by Word Bomb's chat filter"));
   });
 });
 
