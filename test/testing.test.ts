@@ -207,6 +207,27 @@ describe("@wordbombio/sdk/testing", () => {
     assert.deepEqual(seen, [`PLUM ${at}`, `late ${at + 1_000}`]);
   });
 
+  it("keeps timers and the signal from between matches through the next match and ends them at its stop", () => {
+    const ticks: string[] = [];
+    const signals: AbortSignal[] = [];
+    const t = createTestGame(
+      (game) => {
+        signals.push(game.signal);
+        game.every(1_000, () => ticks.push(game.started ? "match" : "lobby"));
+        game.on("stop", () => game.after(1_500, () => ticks.push(`after stop, started ${game.started}`)));
+      },
+      { players: [{ name: "Ann" }] },
+    );
+    t.advance(2_000);
+    t.start();
+    assert.equal(signals[0]?.aborted, false);
+    t.advance(1_000);
+    t.stop();
+    assert.equal(signals[0]?.aborted, true);
+    t.advance(3_000);
+    assert.deepEqual(ticks, ["lobby", "lobby", "match", "after stop, started false"]);
+  });
+
   it("fires timers in time order, intervals included, and only up to the time advanced", () => {
     const seen: string[] = [];
     const t = createTestGame((game) => {
