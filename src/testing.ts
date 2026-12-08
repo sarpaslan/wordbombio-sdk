@@ -175,10 +175,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
 
   constructor(handler: ModeHandler<S, V, O>, opts: TestGameOptions<O>) {
     if (typeof handler !== "function") throw invalid("handler", "must be a function");
-    if (opts.words !== undefined) {
-      if (!(opts.words instanceof FakeWords)) throw invalid("words", "is what createTestWords returned");
-      opts.words.follow(this.clock);
-    }
+    if (opts.words !== undefined && !(opts.words instanceof FakeWords)) throw invalid("words", "is what createTestWords returned");
     this.language = opts.language?.trim() || "en-US";
     this.options = ModeOptions.of(opts.options?.defs);
     const values = this.options.merge(this.options.defaults, opts.options?.values ?? {});
@@ -202,6 +199,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
     });
     this.game = opened.game;
     this.handle = opened.handle;
+    if (opts.words instanceof FakeWords) opts.words.follow(this.clock);
     attempt(() => handler(this.game), (e) => this.failures.push(e instanceof Error ? e : new Error(String(e))));
     this.handle.begin();
     this.stopTicking = this.clock.every(SYNC_MS, () => this.handle.sync(this.clock.now()));

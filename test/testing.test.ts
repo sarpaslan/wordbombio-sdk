@@ -414,6 +414,32 @@ describe("@wordbombio/sdk/testing", () => {
     assert.equal(pool.take("en-US")?.syllable, "ING");
   });
 
+  it("leaves a shared createTestWords on its game when a new test game is refused", async () => {
+    let down = true;
+    const words = createTestWords({
+      syllables: () => {
+        if (down) throw new WordBombError("WORDS_DOWN", "the server can't look words up right now");
+        return [{ syllable: "ING", count: 9 }];
+      },
+    });
+    const pool = words.pool({ count: [1, 0] });
+    const first = createTestGame(() => {}, { words, options: { defs: options } });
+    await assert.rejects(pool.ready("en-US"), { code: "WORDS_DOWN" });
+    let state = "waiting";
+    pool.ready("en-US").then(
+      () => (state = "ready"),
+      () => (state = "failed"),
+    );
+    down = false;
+    assert.throws(() => createTestGame(() => {}, { words, options: { defs: options, values: { rounds: 0 } } }), { code: "INVALID" });
+    assert.throws(() => createTestGame(() => {}, { words, players: [{ name: " " }] }), { code: "INVALID" });
+    await first.settle();
+    assert.equal(state, "waiting", "the retry still waits on the first game's clock");
+    first.advance(1_000);
+    await first.settle();
+    assert.equal(state, "ready");
+  });
+
   it("answers with the functions it was given", async () => {
     const words = createTestWords({
       language: "fr-FR",
