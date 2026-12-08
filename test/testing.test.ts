@@ -203,6 +203,24 @@ describe("@wordbombio/sdk/testing", () => {
     assert.equal(t.game.match, 3);
   });
 
+  it("records no result for an end still waiting for its answer when the game closes", async () => {
+    const seen: string[] = [];
+    const t = createTestGame(
+      (game) => {
+        game.on("input", () => {
+          game.end({ ranking: ["s1"] }).catch((e: WordBombError) => seen.push(e.code));
+        });
+        game.on("stop", () => seen.push("stop"));
+      },
+      { players: [{ name: "Ann" }], started: true },
+    );
+    t.input("s1", "done");
+    t.close();
+    await t.settle();
+    assert.equal(t.result, null);
+    assert.deepEqual(seen, ["INVALID"]);
+  });
+
   it("settles the handlers' pending async work without moving the clock", async () => {
     const seen: string[] = [];
     const words = createTestWords({ pick: async () => "PLUM" });

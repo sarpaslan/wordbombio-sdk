@@ -341,7 +341,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
   }
 
   private stopped(body: Record<string, unknown>): Record<string, unknown> {
-    if (!this.game.started) return { ok: false, reason: "stopped" };
+    if (!this.game.isOpen || !this.game.started) return { ok: false, reason: "stopped" };
     const ranking = list(body.r).map((sid) => str(sid));
     const outcome = body.out === "win" || body.out === "loss" ? body.out : undefined;
     const scores = body.sc === undefined ? undefined : (record(body.sc) as Record<string, number>);
