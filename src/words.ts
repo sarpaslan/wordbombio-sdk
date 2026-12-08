@@ -86,6 +86,8 @@ export function promptFit(prompt: string, match: PromptMatch = "contains", minLe
 }
 
 export function solves(word: string, prompt: string, match: FeedMatch = "contains"): boolean {
+  if (typeof word !== "string") throw invalid("word", "is a string");
+  if (typeof prompt !== "string") throw invalid("prompt", "is a string");
   switch (match) {
     case "contains":
       return word.includes(prompt);

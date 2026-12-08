@@ -1956,5 +1956,8 @@ describe("languages, used words and solves", () => {
     assert.equal(solves("WALKING", "ing"), false, "the word and the prompt are compared as they are");
     assert.equal(solves("ÇİÇEK", "Çİ", "starts"), true);
     assert.throws(() => solves("WALKING", "WA", "startsWith" as "starts"), isCode("INVALID", /^match is "contains", "starts" or "ends"/));
+    assert.throws(() => solves("ABC", 1 as unknown as string), isCode("INVALID", /^prompt is a string$/));
+    assert.throws(() => solves(undefined as unknown as string, "A"), isCode("INVALID", /^word is a string$/));
+    assert.throws(() => solves(null as unknown as string, "A", "ends"), isCode("INVALID", /^word is a string$/));
   });
 });
