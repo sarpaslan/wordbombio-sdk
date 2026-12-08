@@ -428,7 +428,7 @@ The `error` for a close has the close code as its `status`.
 The game lives in its own module, `mode.ts`, so tests can import it without connecting (see Testing a mode):
 
 ```ts
-import type { HostedGame } from "@wordbombio/sdk";
+import { WordBombError, type HostedGame } from "@wordbombio/sdk";
 
 export interface State { scores: Record<string, number>; bonus: string; endsAt: number }
 export interface View { typed: string }
@@ -470,8 +470,10 @@ export function handler(game: Game): void {
     }
     const signal = game.signal;
     const finish = () => {
-      game.end({ ranking: ranking(game), scores: game.state.scores }).catch(() => {
-        if (!signal.aborted) game.after(3_000, finish);
+      const ranked = ranking(game);
+      const ending = ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
+      ending.catch((e) => {
+        if (!signal.aborted && e instanceof WordBombError && (e.code === "GAME_SERVER_DOWN" || e.code === "RATE_LIMITED")) game.after(3_000, finish);
       });
     };
     if (game.options.bonus === "on") {
@@ -512,7 +514,7 @@ This is the safe shape for any mode:
 - Set up each player on `join` without overwriting what's there (`??=`). `join` also fires for everyone already in the room when the game opens.
 - Start match timers on `start`, and read `game.options` there: hosts change options only between matches. Reset what belongs to one match only when no deadline is set yet. Timers stop by themselves with the match; `start` also fires for a game that opens mid-match, and then the deadline kept in state (`endsAt`) is still set, so the match carries on instead of starting over.
 - Rank only players who aren't spectating, and refuse a word already in `game.used`.
-- End with a retry: `game.end` can fail for a moment (`GAME_SERVER_DOWN`, `RATE_LIMITED`), so try again a few seconds later while the match is still on. Keep the `game.signal` you had when the match started for that check, because a stop replaces it with a fresh one.
+- End with a retry: `game.end` can fail for a moment (`GAME_SERVER_DOWN`, `RATE_LIMITED`), so try again a few seconds later while the match is still on. Keep the `game.signal` you had when the match started for that check, because a stop replaces it with a fresh one. Retry only those two codes, since any other error comes back every time, and call `abort()` when nobody is left to rank: an empty ranking is `INVALID` unless `outcome` is `"loss"`.
 
 `bot.mode(def, handler)`:
 - `def` is `{ client, watch, syncMs, options }`. `client` is your web client's folder, as a path or a file URL; resolve it from your module as above, so it doesn't depend on the folder you start from (see Your client). `watch: true` uploads it again on every change. `syncMs` (50 to 1000, default 100) is how often state, views and events go out. `options` are the settings hosts pick before a match (see Options).

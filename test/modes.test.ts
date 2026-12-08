@@ -1230,8 +1230,10 @@ describe("the AGENTS.md game example", () => {
       }
       const signal = game.signal;
       const finish = () => {
-        game.end({ ranking: ranking(game), scores: game.state.scores }).catch(() => {
-          if (!signal.aborted) game.after(3_000, finish);
+        const ranked = ranking(game);
+        const ending = ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
+        ending.catch((e) => {
+          if (!signal.aborted && e instanceof WordBombError && (e.code === "GAME_SERVER_DOWN" || e.code === "RATE_LIMITED")) game.after(3_000, finish);
         });
       };
       if (game.options.bonus === "on") {
@@ -1264,6 +1266,15 @@ describe("the AGENTS.md game example", () => {
     t.advance(30_000);
     assert.deepEqual(t.events, [{ name: "nope", data: { word: "APPLE" }, to: ["s2"] }]);
     assert.deepEqual(t.result, { ranking: ["s1", "s2"], scores: { s1: 5, s2: 0 } });
+  });
+
+  it("aborts a match with nobody to rank", () => {
+    const t = createTestGame(handler, { options: { defs: options }, players: [{ name: "Ann", spectating: true }] });
+    t.start();
+    t.advance(60_000);
+    assert.equal(t.result, "aborted");
+    assert.equal(t.game.started, false);
+    assert.deepEqual(t.errors, []);
   });
 
   it("runs main.ts's bot.mode call with the handler's types", () => {
@@ -1410,8 +1421,10 @@ describe("the README game example", () => {
       }
       const signal = game.signal;
       const finish = () => {
-        game.end({ ranking: ranking(), scores: game.state.scores }).catch(() => {
-          if (!signal.aborted) game.after(3_000, finish);
+        const ranked = ranking();
+        const ending = ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
+        ending.catch((e) => {
+          if (!signal.aborted && e instanceof WordBombError && (e.code === "GAME_SERVER_DOWN" || e.code === "RATE_LIMITED")) game.after(3_000, finish);
         });
       };
       game.after(Math.max(0, game.state.endsAt - game.now()), finish);
@@ -1425,6 +1438,34 @@ describe("the README game example", () => {
       game.state.scores[player.sid] = (game.state.scores[player.sid] ?? 0) + word.length;
     });
   };
+
+  it("doesn't retry an end the server refuses for good, and aborts with nobody to rank", async (t) => {
+    const { net, games, errors } = host(t);
+    games.define<State, {}, typeof options>({ client: "client", options }, handler);
+    net.open();
+    await settle();
+    await settle();
+    const plain = net.reply;
+    net.reply = (type, d) => (type === "end" && d.k === "K1" ? { ok: false, reason: "invalid" } : plain(type, d));
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN, BOB] });
+    net.push("start", { k: "K1" });
+    for (let i = 0; i < 600; i++) t.mock.timers.tick(TICK);
+    await settle();
+    for (let i = 0; i < 70; i++) {
+      t.mock.timers.tick(TICK);
+      await settle();
+    }
+    assert.equal(net.frames("end").filter((f) => f.k === "K1").length, 1, "an INVALID end isn't tried again");
+    net.push("open", { k: "K2", locale: "en-US", started: false, players: [BOB] });
+    net.push("start", { k: "K2" });
+    for (let i = 0; i < 600; i++) t.mock.timers.tick(TICK);
+    await settle();
+    assert.deepEqual(
+      net.frames("end").filter((f) => f.k === "K2"),
+      [{ k: "K2", r: [] }],
+    );
+    assert.deepEqual(errors, []);
+  });
 
   it("types bot.mode from its three type arguments", () => {
     const run = (bot: WordBomb) => bot.mode<State, {}, typeof options>({ client: new URL("./client", import.meta.url), watch: true, options }, handler);

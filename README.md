@@ -58,7 +58,7 @@ With Game mode on, hosts pick App mode and your application in room settings, an
 The application's Game mode page sets the fewest and most players a room starts with. The process runs anywhere, your own machine included: its connection to the game server goes out from it, notices a dead network within 25 seconds and reconnects by itself.
 
 ```ts
-import { WordBomb } from "@wordbombio/sdk";
+import { WordBomb, WordBombError } from "@wordbombio/sdk";
 
 interface State { scores: Record<string, number>; endsAt: number }
 const options = { seconds: { type: "number", label: "Match length (seconds)", min: 30, max: 180, step: 30, default: 60 } } as const;
@@ -82,8 +82,10 @@ bot.mode<State, {}, typeof options>({ client: new URL("./client", import.meta.ur
     }
     const signal = game.signal;
     const finish = () => {
-      game.end({ ranking: ranking(), scores: game.state.scores }).catch(() => {
-        if (!signal.aborted) game.after(3_000, finish);
+      const ranked = ranking();
+      const ending = ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
+      ending.catch((e) => {
+        if (!signal.aborted && e instanceof WordBombError && (e.code === "GAME_SERVER_DOWN" || e.code === "RATE_LIMITED")) game.after(3_000, finish);
       });
     };
     game.after(Math.max(0, game.state.endsAt - game.now()), finish);
