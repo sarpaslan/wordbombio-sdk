@@ -1716,7 +1716,7 @@ describe("mode options", () => {
       [{ level: { type: "toggle", label: "\u0645\u061c\u0631" } }, /^options\.level\.label can't hold control, bidi/],
       [{ level: { type: "choice", label: "Mode", choices: ["a", { value: "b", label: { ar: "\ufdf2" } }] } }, /^options\.level\.choices\.1\.label\.ar has an Arabic presentation form \(U\+FDF2\), which the room settings page doesn't show, so write the plain letters$/],
       [{ level: { type: "toggle", label: "\ufb50" } }, /^options\.level\.label has an Arabic presentation form \(U\+FB50\)/],
-      [{ level: { type: "toggle", label: "Lev‮el" } }, /^options\.level\.label can't hold control, bidi/],
+      [{ level: { type: "toggle", label: "Lev\u202eel" } }, /^options\.level\.label can't hold control, bidi/],
       [{ level: { type: "toggle", label: "Lev\nel" } }, /^options\.level\.label can't hold control/],
       [{ level: { type: "toggle", label: "Lev\ud800" } }, /^options\.level\.label can't hold/],
       [{ level: { type: "toggle", label: {} } }, /^options\.level\.label is a string, or an object of 1 to 24/],
