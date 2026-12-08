@@ -1206,6 +1206,7 @@ describe("the AGENTS.md game example", () => {
   type Game = HostedGame<State, View, typeof options>;
 
   const LETTERS = "ABCDEFGHIJKLMNOPRSTUW";
+  const PASSING = new Set(["GAME_SERVER_DOWN", "RATE_LIMITED", "TIMEOUT"]);
   const randomLetter = () => LETTERS[Math.floor(Math.random() * LETTERS.length)] ?? "A";
   const ranking = (game: Game) =>
     [...game.players.values()]
@@ -1233,7 +1234,7 @@ describe("the AGENTS.md game example", () => {
         const ranked = ranking(game);
         const ending = ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
         ending.catch((e) => {
-          if (!signal.aborted && e instanceof WordBombError && (e.code === "GAME_SERVER_DOWN" || e.code === "RATE_LIMITED")) game.after(3_000, finish);
+          if (!signal.aborted && e instanceof WordBombError && PASSING.has(e.code)) game.after(3_000, finish);
         });
       };
       if (game.options.bonus === "on") {
@@ -1403,6 +1404,7 @@ describe("the README game example", () => {
     scores: Record<string, number>;
     endsAt: number;
   }
+  const PASSING = new Set(["GAME_SERVER_DOWN", "RATE_LIMITED", "TIMEOUT"]);
   const options = { seconds: { type: "number", label: "Match length (seconds)", min: 30, max: 180, step: 30, default: 60 } } as const;
   const handler = (game: HostedGame<State, {}, typeof options>) => {
     if (!game.resumed || !game.started) game.state = { scores: {}, endsAt: 0 };
@@ -1424,7 +1426,7 @@ describe("the README game example", () => {
         const ranked = ranking();
         const ending = ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
         ending.catch((e) => {
-          if (!signal.aborted && e instanceof WordBombError && (e.code === "GAME_SERVER_DOWN" || e.code === "RATE_LIMITED")) game.after(3_000, finish);
+          if (!signal.aborted && e instanceof WordBombError && PASSING.has(e.code)) game.after(3_000, finish);
         });
       };
       game.after(Math.max(0, game.state.endsAt - game.now()), finish);
@@ -1464,6 +1466,28 @@ describe("the README game example", () => {
       net.frames("end").filter((f) => f.k === "K2"),
       [{ k: "K2", r: [] }],
     );
+    assert.deepEqual(errors, []);
+  });
+
+  it("tries an end that timed out again", async (t) => {
+    const { net, games, errors } = host(t);
+    games.define<State, {}, typeof options>({ client: "client", options }, handler);
+    net.open();
+    await settle();
+    await settle();
+    let silent = 1;
+    const plain = net.reply;
+    net.reply = (type, d) => (type === "end" && silent-- > 0 ? null : plain(type, d));
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN] });
+    net.push("start", { k: "K1" });
+    for (let i = 0; i < 600; i++) t.mock.timers.tick(TICK);
+    await settle();
+    assert.equal(net.frames("end").length, 1);
+    for (let i = 0; i < 120; i++) {
+      t.mock.timers.tick(TICK);
+      await settle();
+    }
+    assert.deepEqual(net.frames("end"), [{ k: "K1", r: ["s1"], sc: { s1: 0 } }, { k: "K1", r: ["s1"], sc: { s1: 0 } }]);
     assert.deepEqual(errors, []);
   });
 

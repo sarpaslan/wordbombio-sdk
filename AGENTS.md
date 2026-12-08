@@ -446,6 +446,7 @@ export const options = {
 type Game = HostedGame<State, View, typeof options>;
 
 const LETTERS = "ABCDEFGHIJKLMNOPRSTUW";
+const PASSING = new Set(["GAME_SERVER_DOWN", "RATE_LIMITED", "TIMEOUT"]);
 const randomLetter = () => LETTERS[Math.floor(Math.random() * LETTERS.length)] ?? "A";
 const ranking = (game: Game) =>
   [...game.players.values()]
@@ -473,7 +474,7 @@ export function handler(game: Game): void {
       const ranked = ranking(game);
       const ending = ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
       ending.catch((e) => {
-        if (!signal.aborted && e instanceof WordBombError && (e.code === "GAME_SERVER_DOWN" || e.code === "RATE_LIMITED")) game.after(3_000, finish);
+        if (!signal.aborted && e instanceof WordBombError && PASSING.has(e.code)) game.after(3_000, finish);
       });
     };
     if (game.options.bonus === "on") {
@@ -514,7 +515,7 @@ This is the safe shape for any mode:
 - Set up each player on `join` without overwriting what's there (`??=`). `join` also fires for everyone already in the room when the game opens.
 - Start match timers on `start`, and read `game.options` there: hosts change options only between matches. Reset what belongs to one match only when no deadline is set yet. Timers stop by themselves with the match; `start` also fires for a game that opens mid-match, and then the deadline kept in state (`endsAt`) is still set, so the match carries on instead of starting over.
 - Rank only players who aren't spectating, and refuse a word already in `game.used`.
-- End with a retry: `game.end` can fail for a moment (`GAME_SERVER_DOWN`, `RATE_LIMITED`), so try again a few seconds later while the match is still on. Keep the `game.signal` you had when the match started for that check, because a stop replaces it with a fresh one. Retry only those two codes, since any other error comes back every time, and call `abort()` when nobody is left to rank: an empty ranking is `INVALID` unless `outcome` is `"loss"`.
+- End with a retry: `game.end` can fail for a moment (`GAME_SERVER_DOWN`, `RATE_LIMITED`, `TIMEOUT`), so try again a few seconds later while the match is still on. Keep the `game.signal` you had when the match started for that check, because a stop replaces it with a fresh one. Retry only those three codes, since any other error comes back every time, and call `abort()` when nobody is left to rank: an empty ranking is `INVALID` unless `outcome` is `"loss"`. A retry after an end that did land (the answer was lost) gets `INVALID`, because no match is running, which ends the loop.
 
 `bot.mode(def, handler)`:
 - `def` is `{ client, watch, syncMs, options }`. `client` is your web client's folder, as a path or a file URL; resolve it from your module as above, so it doesn't depend on the folder you start from (see Your client). `watch: true` uploads it again on every change. `syncMs` (50 to 1000, default 100) is how often state, views and events go out. `options` are the settings hosts pick before a match (see Options).
@@ -530,7 +531,7 @@ A `HostedGame` has:
 - `state`: one plain object everyone in the room sees. Change it in place or assign a new object. Every `syncMs` the package compares it with what it last sent and sends only what changed, so a hundred changes between two ticks go out as one update. It goes out as JSON: `undefined` and functions are dropped, `toJSON` is used, and `NaN` and `Infinity` become `null`. It starts as `{}` (or the last state on a resume), so with a `State` type assign the whole initial state first.
 - `view(sid, next?)`: that player's private object, created empty the first time, or replaced by `next`. Synced like `state`, to that player only. Throws `NOT_FOUND` for a session that isn't in the room, and a player's view is dropped when they leave.
 - `emit(name, data?, { to })` queues a one-shot event for every player, or only for `to` (a session id or a list of up to 64 of them, else `INVALID`). It goes out on the next tick, after that tick's state and views, so players already have the state you set before it. `name` is 1 to 24 characters of `a-z 0-9 -` starting with a letter, and `data` is JSON up to 32 KB, else `INVALID`. Targets that aren't in the room are left out, and an event with none left isn't sent. It returns false when the event can't go out (game closed, connection down, no `to` player in the room, or more events waiting than a game may send in a second). Events can't be merged like state, so one that waits over a second (or two ticks, when `syncMs` is over 500) for the limits is dropped, and `error` fires once.
-- `end({ ranking, outcome, scores })` ends the match with results (see Ending a match). It sends pending state first and resolves once the server took it; `stop` follows. It throws `NOT_IN_ROOM` on a closed game, `INVALID` for a result that breaks a rule (before sending) or when no match is running, `RATE_LIMITED` past 2 calls in 5 seconds, and `GAME_SERVER_DOWN` when the game connection is down for a moment (try again).
+- `end({ ranking, outcome, scores })` ends the match with results (see Ending a match). It sends pending state first and resolves once the server took it; `stop` follows. It throws `NOT_IN_ROOM` on a closed game, `INVALID` for a result that breaks a rule (before sending) or when no match is running, `RATE_LIMITED` past 2 calls in 5 seconds, `GAME_SERVER_DOWN` when the game connection is down for a moment, and `TIMEOUT` when no answer came within 8 seconds (try again after either).
 - `abort()` ends the match with no winner and no results, with the same errors.
 - `now()` is the shared clock: milliseconds on the same clock players read with `wb.now()`, whatever your machine's clock says. Put deadlines and spawn times in state as `game.now() + ms` and clients count down to them.
 - `after(ms, fn)` runs `fn` once after `ms`, and `every(ms, fn)` every `ms` (at least 1). Each returns a function that cancels it. `signal` is an `AbortSignal` for your own waits and fetches. All of them end when the match stops or the game closes: timers are cleared and `signal` aborts, and after a stop `signal` is a fresh one. Start match loops on `start`. Errors in `fn` go to `error`.
@@ -905,7 +906,7 @@ In these rooms:
 - **Something in the client doesn't load.** It can only load its own files, by relative URL: no CDNs, fonts or APIs from outside, no nested frames, no navigation (see The sandbox). A mode that navigates or nests a frame stops for that player.
 - **`error` about state, views or events.** The message names the field, the size or the limit. Keep state under 128 KB and each view and event under 32 KB, and put what changes often or belongs to one player in their view.
 - **`RATE_LIMITED` with `status` 4429.** The game connection was closed for a minute for sending too much or too many refused frames. Look for `flush()` or `emit()` in a loop, or a state that changes completely every tick.
-- **`end` throws.** `INVALID` means no match is running (it already ended), or the result breaks a rule, which the message names. `GAME_SERVER_DOWN` and `RATE_LIMITED` clear up by themselves, so try again a few seconds later.
+- **`end` throws.** `INVALID` means no match is running (it already ended), or the result breaks a rule, which the message names. `GAME_SERVER_DOWN`, `RATE_LIMITED` and `TIMEOUT` clear up by themselves, so try again a few seconds later.
 - **`INVALID` about `options` when the process starts.** `bot.mode` names the option and the rule it breaks (see Options), and a set of options over 16,384 bytes says how big it is: shorten labels or translate fewer of them.
 - **No game opens, and `error` says an option label was refused.** Word Bomb's chat filter would change that label. Reword it, or drop that translation, and restart the process.
 - **`REPLACED`.** Another process connected with the same key. This one takes the connection back a minute later, so two processes on one key keep taking it from each other. Run one process per key.
