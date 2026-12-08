@@ -393,6 +393,35 @@ describe("@wordbombio/sdk/testing", () => {
     assert.deepEqual([pool.take("en-US")?.syllable, pool.take("tr-TR")?.syllable, pool.take("en-US")?.syllable], ["BYEN", "BYTR", "BZ"]);
   });
 
+  it("says, like Words, when a roll checked the whole window, so its pools deal a narrow window on their own", async () => {
+    const asked = (words: ReturnType<typeof createTestWords>) => words.calls.filter((call) => call.op === "syllables").length;
+    const play = async (words: ReturnType<typeof createTestWords>, query: { difficulty: [number, number]; size?: number }) => {
+      const pool = words.pool(query);
+      await pool.ready("en-US");
+      const seen = new Set<string>();
+      for (let i = 0; i < 300; i++) {
+        const roll = pool.take("en-US");
+        assert.ok(roll);
+        seen.add(roll.syllable);
+        for (let k = 0; k < 3; k++) await new Promise((resolve) => setImmediate(resolve));
+      }
+      return seen;
+    };
+    const narrow = createTestWords();
+    assert.deepEqual([...(await play(narrow, { difficulty: [0.97, 1] }))].sort(), ["DTE", "DUEN", "DV"]);
+    assert.equal(asked(narrow), 2, "the first roll, then one check 250 takes later");
+    const wide = createTestWords();
+    assert.equal((await play(wide, { difficulty: [0, 1], size: 8 })).size, 100);
+    assert.ok(asked(wide) > 20 && asked(wide) < 40, `rolls until it saw all 100, then deals them: ${asked(wide)} calls`);
+    const window = ["AB", "CD", "EF"];
+    const whole = createTestWords({ syllables: ({ exclude }) => ({ rolls: window.filter((s) => !exclude.includes(s)).map((syllable) => ({ syllable, count: 1 })), all: true }) });
+    await play(whole, { difficulty: [0, 1] });
+    assert.equal(asked(whole), 2);
+    const unsaid = createTestWords({ syllables: ({ exclude }) => window.filter((s) => !exclude.includes(s)).map((syllable) => ({ syllable, count: 1 })) });
+    await play(unsaid, { difficulty: [0, 1] });
+    assert.equal(asked(unsaid), 1 + Math.floor(300 / 16), "a plain list says nothing, like an older Words");
+  });
+
   it("waits out a pool's backoff on the clock of the test game it was given to", async () => {
     let asked = 0;
     const words = createTestWords({

@@ -21,6 +21,7 @@ import {
   type PoolClock,
   type PoolQuery,
   type RollPool,
+  type SyllableBatch,
   type SyllablePool,
   type SyllableQuery,
   type SyllableRoll,
@@ -379,7 +380,7 @@ type Answer<T> = T | Promise<T>;
 
 export interface TestWordsOptions {
   language?: string;
-  syllables?: (query: SyllableQuery & { language: string; exclude: string[] }) => Answer<readonly SyllableRoll[]>;
+  syllables?: (query: SyllableQuery & { language: string; exclude: string[] }) => Answer<readonly SyllableRoll[] | { rolls: readonly SyllableRoll[]; all: boolean }>;
   anchors?: (query: AnchorQuery & { language: string }) => Answer<readonly AnchorRoll[]>;
   pick?: (query: PickQuery & { language: string; exclude: string[] }) => Answer<string | null>;
   count?: (pattern: string, query: CountQuery & { language: string }) => Answer<number>;
@@ -413,7 +414,7 @@ function letters(i: number): string {
   return `${ALPHABET[Math.floor(i / ALPHABET.length) % ALPHABET.length]}${ALPHABET[i % ALPHABET.length]}`;
 }
 
-function rolled(query: SyllableQuery & { language: string; exclude: string[] }): SyllableRoll[] {
+function rolled(query: SyllableQuery & { language: string; exclude: string[] }): SyllableBatch {
   const skip = new Set(query.exclude);
   const tag = (query.language.split("-")[0] ?? "").toUpperCase();
   const [easiest, hardest] = query.difficulty ?? [0, 1];
@@ -428,7 +429,7 @@ function rolled(query: SyllableQuery & { language: string; exclude: string[] }):
     if (syllable.length < shortest || syllable.length > longest) continue;
     out.push({ syllable, count });
   }
-  return out;
+  return { rolls: out, all: query.disjoint !== true && out.length < query.n };
 }
 
 class FakeWords implements TestWords {
@@ -443,10 +444,16 @@ class FakeWords implements TestWords {
   }
 
   async syllables(query: SyllableQuery): Promise<SyllableRoll[]> {
+    return (await this.syllableBatch(query)).rolls;
+  }
+
+  async syllableBatch(query: SyllableQuery): Promise<SyllableBatch> {
     const args = syllableArgs(query, this.language);
     const asked = { ...query, language: String(args.l), exclude: list(args.x).map((x) => str(x)) };
     this.calls.push({ op: "syllables", query: asked });
-    return [...(await (this.opts.syllables ?? rolled)(asked))].slice(0, query.n);
+    const answer = await (this.opts.syllables ?? rolled)(asked);
+    const batch = "rolls" in answer ? answer : { rolls: answer, all: false };
+    return { rolls: batch.rolls.slice(0, query.n), all: batch.all === true && batch.rolls.length < query.n };
   }
 
   async anchors<K extends AnchorKind>(query: AnchorQuery<K>): Promise<Array<Extract<AnchorRoll, { kind: K }>>> {
