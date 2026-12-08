@@ -66,6 +66,7 @@ const isDown = (e: unknown) => e instanceof WordBombError && e.code === "GAME_SE
 
 export interface Hello {
   client?: string;
+  options?: ReadonlyArray<Record<string, unknown>>;
   resume?: true;
 }
 
@@ -107,6 +108,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
   private outboxTimer: Timer | null = null;
   private pumping = false;
   private greeting: () => Hello | null = () => ({});
+  private explain: (reply: Record<string, unknown>) => Error | null = () => null;
   private lang: Record<string, unknown> | null = null;
   private readonly hellos = new Window(HELLOS, HELLO_WINDOW_MS);
   private helloTimer: Timer | null = null;
@@ -144,8 +146,9 @@ export class AppLink extends Emitter<AppLinkEvents> {
     this.connect();
   }
 
-  greet(greeting: () => Hello | null): void {
+  greet(greeting: () => Hello | null, explain: (reply: Record<string, unknown>) => Error | null = () => null): void {
     this.greeting = greeting;
+    this.explain = explain;
   }
 
   language(wire: Record<string, unknown>): void {
@@ -317,7 +320,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
 
   private greeted(reply: Record<string, unknown>, sent: number): void {
     if (reply.ok !== true) {
-      this.ctx.failed(refusal("hello", reasonOf(reply)));
+      this.ctx.failed(this.explain(reply) ?? refusal("hello", reasonOf(reply)));
       return;
     }
     if (typeof reply.now === "number" && Number.isFinite(reply.now)) this.offset = reply.now - (sent + Date.now()) / 2;

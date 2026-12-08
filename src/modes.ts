@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { Emitter } from "./emitter.js";
 import { invalid, refusal, WordBombError } from "./errors.js";
 import type { AppLimits, AppLink } from "./link.js";
+import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
 import { Window } from "./pace.js";
 import { applyPatch, Differ, isObject, type Patch } from "./patch.js";
 import { reasonOf } from "./realtime.js";
@@ -28,13 +29,14 @@ type Shape = Record<string, unknown>;
 type Timer = ReturnType<typeof setTimeout>;
 type Step = "idle" | "sent" | "room" | "app";
 
-export interface ModeDef {
+export interface ModeDef<O extends OptionDefs = {}> {
   client: string | URL;
   watch?: boolean;
   syncMs?: number;
+  options?: O;
 }
 
-export type ModeHandler<S extends object = Shape, V extends object = Shape> = (game: HostedGame<S, V>) => unknown;
+export type ModeHandler<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> = (game: HostedGame<S, V, O>) => unknown;
 
 export interface HostedPlayer {
   readonly sid: string;
@@ -44,24 +46,24 @@ export interface HostedPlayer {
   readonly spectating: boolean;
 }
 
-export interface HostedPlayerEvent<S extends object = Shape, V extends object = Shape> {
-  game: HostedGame<S, V>;
+export interface HostedPlayerEvent<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
+  game: HostedGame<S, V, O>;
   player: HostedPlayer;
 }
 
-export interface HostedPlayerChange<S extends object = Shape, V extends object = Shape> extends HostedPlayerEvent<S, V> {
+export interface HostedPlayerChange<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> extends HostedPlayerEvent<S, V, O> {
   previous: HostedPlayer;
 }
 
-export interface HostedInput<S extends object = Shape, V extends object = Shape> {
-  game: HostedGame<S, V>;
+export interface HostedInput<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
+  game: HostedGame<S, V, O>;
   player: HostedPlayer;
   name: string;
   data: unknown;
 }
 
-export interface HostedSubmit<S extends object = Shape, V extends object = Shape> {
-  game: HostedGame<S, V>;
+export interface HostedSubmit<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
+  game: HostedGame<S, V, O>;
   player: HostedPlayer;
   word: string;
   typed: string;
@@ -71,20 +73,27 @@ export interface HostedSubmit<S extends object = Shape, V extends object = Shape
   data: unknown;
 }
 
-export interface HostedGameClosed<S extends object = Shape, V extends object = Shape> {
-  game: HostedGame<S, V>;
+export interface HostedGameClosed<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
+  game: HostedGame<S, V, O>;
   reason: "closed" | "lost";
 }
 
-export interface HostedGameEvents<S extends object = Shape, V extends object = Shape> {
-  join: HostedPlayerEvent<S, V>;
-  leave: HostedPlayerEvent<S, V>;
-  change: HostedPlayerChange<S, V>;
-  start: { game: HostedGame<S, V> };
-  stop: { game: HostedGame<S, V> };
-  close: HostedGameClosed<S, V>;
-  input: HostedInput<S, V>;
-  submit: HostedSubmit<S, V>;
+export interface HostedOptionsChange<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
+  game: HostedGame<S, V, O>;
+  options: OptionValues<O>;
+  previous: OptionValues<O>;
+}
+
+export interface HostedGameEvents<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
+  join: HostedPlayerEvent<S, V, O>;
+  leave: HostedPlayerEvent<S, V, O>;
+  change: HostedPlayerChange<S, V, O>;
+  start: { game: HostedGame<S, V, O> };
+  stop: { game: HostedGame<S, V, O> };
+  close: HostedGameClosed<S, V, O>;
+  input: HostedInput<S, V, O>;
+  submit: HostedSubmit<S, V, O>;
+  options: HostedOptionsChange<S, V, O>;
 }
 
 export interface EmitOptions {
@@ -113,16 +122,16 @@ interface Charge {
   sends: number;
 }
 
-class GameEvents<S extends object, V extends object> extends Emitter<HostedGameEvents<S, V>> {
+class GameEvents<S extends object, V extends object, O extends OptionDefs> extends Emitter<HostedGameEvents<S, V, O>> {
   constructor(private readonly failed: (e: unknown) => void) {
     super();
   }
 
-  fire<K extends keyof HostedGameEvents<S, V>>(event: K, payload: HostedGameEvents<S, V>[K]): void {
+  fire<K extends keyof HostedGameEvents<S, V, O>>(event: K, payload: HostedGameEvents<S, V, O>[K]): void {
     this.emit(event, payload);
   }
 
-  protected override fault(_event: keyof HostedGameEvents<S, V>, e: unknown): void {
+  protected override fault(_event: keyof HostedGameEvents<S, V, O>, e: unknown): void {
     this.failed(e);
   }
 }
@@ -154,6 +163,7 @@ interface Queued {
 interface HostedContext {
   link: AppLink;
   differ: Differ;
+  options: ModeOptions;
   failed(e: unknown): void;
   lost(): void;
   eventWait(): number;
@@ -213,10 +223,11 @@ function checkMs(ms: number, min: number): void {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < min) throw invalid("ms", `is a number of milliseconds, at least ${min}`);
 }
 
-export class HostedGame<S extends object = Shape, V extends object = Shape> {
+export class HostedGame<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
   readonly key: string;
   readonly resumed: boolean;
   private lang: string;
+  private values: OptionValues<O>;
   private running: boolean;
   private matchNo: number;
   private current: object;
@@ -225,7 +236,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
   private live = true;
   private readonly roster = new Map<string, HostedPlayer>();
   private readonly views = new Map<string, ViewSlot>();
-  private readonly events = new GameEvents<S, V>((e) => this.ctx.failed(e));
+  private readonly events = new GameEvents<S, V, O>((e) => this.ctx.failed(e));
   private readonly queue: Queued[] = [];
   private readonly firstTime = oncePerText();
   private budget: RoomBudget | null = null;
@@ -235,8 +246,8 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
   private readonly timeouts = new Set<Timer>();
   private readonly intervals = new Set<ReturnType<typeof setInterval>>();
 
-  static open<S extends object, V extends object>(key: string, frame: Record<string, unknown>, ctx: HostedContext): { game: HostedGame<S, V>; handle: HostedHandle } {
-    const game = new HostedGame<S, V>(key, frame, ctx);
+  static open<S extends object, V extends object, O extends OptionDefs>(key: string, frame: Record<string, unknown>, ctx: HostedContext): { game: HostedGame<S, V, O>; handle: HostedHandle } {
+    const game = new HostedGame<S, V, O>(key, frame, ctx);
     const handle: HostedHandle = {
       begin: () => game.begin(),
       sync: (now) => game.sync(now),
@@ -257,6 +268,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     this.lang = str(frame.locale) || "en-US";
     this.running = flag(frame.started);
     this.matchNo = counter(frame.match) ?? 0;
+    this.values = ctx.options.read(frame.o) as OptionValues<O>;
     this.resumed = flag(frame.resume) && isObject(record(frame.state).f);
     for (const raw of list(frame.players)) {
       const player = playerOf(raw, this.lang);
@@ -290,6 +302,10 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     return this.roster;
   }
 
+  get options(): OptionValues<O> {
+    return this.values;
+  }
+
   get state(): S {
     return this.current as S;
   }
@@ -303,15 +319,15 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     return this.scope.signal;
   }
 
-  on<K extends keyof HostedGameEvents<S, V>>(event: K, fn: (payload: HostedGameEvents<S, V>[K]) => unknown): () => void {
+  on<K extends keyof HostedGameEvents<S, V, O>>(event: K, fn: (payload: HostedGameEvents<S, V, O>[K]) => unknown): () => void {
     return this.events.on(event, fn);
   }
 
-  once<K extends keyof HostedGameEvents<S, V>>(event: K, fn: (payload: HostedGameEvents<S, V>[K]) => unknown): () => void {
+  once<K extends keyof HostedGameEvents<S, V, O>>(event: K, fn: (payload: HostedGameEvents<S, V, O>[K]) => unknown): () => void {
     return this.events.once(event, fn);
   }
 
-  off<K extends keyof HostedGameEvents<S, V>>(event: K, fn: (payload: HostedGameEvents<S, V>[K]) => unknown): void {
+  off<K extends keyof HostedGameEvents<S, V, O>>(event: K, fn: (payload: HostedGameEvents<S, V, O>[K]) => unknown): void {
     this.events.off(event, fn);
   }
 
@@ -673,6 +689,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     }
     for (const sid of [...this.roster.keys()]) if (!next.has(sid)) this.leave(sid);
     for (const player of next.values()) this.join(player);
+    this.setOptions(frame.o);
     this.live = true;
     for (const slot of [this.stateDoc, ...this.views.values()]) {
       slot.full = true;
@@ -699,6 +716,14 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
     }
     this.endScope(true);
     this.events.fire("stop", { game: this });
+  }
+
+  private setOptions(raw: unknown): void {
+    const options = this.ctx.options.read(raw) as OptionValues<O>;
+    const previous = this.values;
+    if (this.ctx.options.same(options, previous)) return;
+    this.values = options;
+    this.events.fire("options", { game: this, options, previous });
   }
 
   private join(player: HostedPlayer): void {
@@ -746,6 +771,9 @@ export class HostedGame<S extends object = Shape, V extends object = Shape> {
         return;
       case "drop":
         this.dropped(frame);
+        return;
+      case "options":
+        this.setOptions(frame.o);
         return;
     }
   }
@@ -801,6 +829,8 @@ export class HostedGames {
   private unwatch: (() => void) | null = null;
   private syncMs = SYNC_MS;
   private opener: Opener | null = null;
+  private options = ModeOptions.of(undefined);
+  private refusedOptions = false;
   private turn = 0;
   private stopped = false;
   private readonly differ = new Differ();
@@ -821,18 +851,27 @@ export class HostedGames {
     return this.games.size;
   }
 
-  define<S extends object = Shape, V extends object = Shape>(def: ModeDef, handler: ModeHandler<S, V>): void {
+  define<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}>(def: ModeDef<O>, handler: ModeHandler<S, V, O>): void {
     if (this.opener) throw new WordBombError("INVALID", "bot.mode was already called: an application hosts one game mode");
     const dir = clientDir(def?.client);
     if (!dir) throw invalid("client", "is the folder with your mode's index.html, as a path or a file URL");
     if (typeof handler !== "function") throw invalid("handler", "must be a function");
     this.syncMs = wholeNumber(def.syncMs, "syncMs", SYNC_MIN, SYNC_MAX) ?? SYNC_MS;
+    const options = ModeOptions.of(def.options);
+    this.options = options;
     this.dir = dir;
     this.opener = (key, frame, ctx) => {
-      const { game, handle } = HostedGame.open<S, V>(key, frame, ctx);
+      const { game, handle } = HostedGame.open<S, V, O>(key, frame, ctx);
       return { handle, start: () => handler(game) };
     };
-    this.ctx.link.greet(() => (this.client ? { client: this.client, ...(this.games.size ? {} : { resume: true as const }) } : null));
+    this.ctx.link.greet(
+      () => (this.client && !this.refusedOptions ? { client: this.client, ...(options.wire ? { options: options.wire } : {}), ...(this.games.size ? {} : { resume: true as const }) } : null),
+      (reply) => {
+        if (reasonOf(reply) !== "options") return null;
+        this.refusedOptions = true;
+        return options.refused(str(reply.at));
+      },
+    );
     this.ctx.link.use("bot.mode hosts games");
     this.publish();
     if (def.watch === true) this.unwatch = this.ctx.watch(dir, () => this.publish(), (e) => this.ctx.failed(e));
@@ -947,6 +986,7 @@ export class HostedGames {
     const { handle, start } = opener(key, frame, {
       link: this.ctx.link,
       differ: this.differ,
+      options: this.options,
       failed: (e) => this.ctx.failed(e),
       lost: () => this.drop(key, "lost"),
       eventWait: () => Math.max(EVENT_WAIT_MS, 2 * this.syncMs),

@@ -15,6 +15,7 @@ import { ImageSlot } from "./media.js";
 import { bundlePublisher, watchBundle } from "./bundle.js";
 import { HostedGames, type ModeDef, type ModeHandler } from "./modes.js";
 import { NotificationFeed, Notifications } from "./notifications.js";
+import type { OptionDefs } from "./options.js";
 import { PromptFeed, type PromptFeeder } from "./prompts.js";
 import { Clans, Leaderboards, Matches } from "./reads.js";
 import { Realtime } from "./realtime.js";
@@ -218,7 +219,7 @@ export class WordBomb extends Emitter<BotEvents> {
     this.commandRegistry.define(def, handler);
   }
 
-  mode<S extends object = Record<string, unknown>, V extends object = Record<string, unknown>>(def: ModeDef, handler: ModeHandler<S, V>): void {
+  mode<S extends object = Record<string, unknown>, V extends object = Record<string, unknown>, const O extends OptionDefs = {}>(def: ModeDef<O>, handler: ModeHandler<S, V, O>): void {
     this.modes.define(def, handler);
   }
 

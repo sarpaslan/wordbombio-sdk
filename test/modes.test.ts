@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
+import type { WordBomb } from "../src/bot.js";
 import { WordBombError } from "../src/errors.js";
 import { AppLink } from "../src/link.js";
 import { HostedGames, type HostedGame, type HostedGameEvents } from "../src/modes.js";
+import type { OptionDefs } from "../src/options.js";
 import { applyPatch, type Patch } from "../src/patch.js";
 import type { Capabilities } from "../src/session.js";
 import { FakeNet, fakeSession, LIMITS, type Frame } from "./fakes.js";
@@ -15,6 +17,8 @@ const HASH = "f".repeat(32);
 const TICK = 100;
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+type Shape = Record<string, unknown>;
 
 interface HostOptions {
   publish?: (dir: string) => Promise<string>;
@@ -59,8 +63,8 @@ async function setup(t: TestContext, options: { syncMs?: number; limits?: Partia
   return { session, net, link, games, opened, errors, open };
 }
 
-function record<K extends keyof HostedGameEvents>(game: HostedGame, event: K): Array<HostedGameEvents[K]> {
-  const seen: Array<HostedGameEvents[K]> = [];
+function record<K extends keyof HostedGameEvents, O extends OptionDefs = {}>(game: HostedGame<Shape, Shape, O>, event: K): Array<HostedGameEvents<Shape, Shape, O>[K]> {
+  const seen: Array<HostedGameEvents<Shape, Shape, O>[K]> = [];
   game.on(event, (payload) => {
     seen.push(payload);
   });
@@ -1450,5 +1454,195 @@ describe("the room's match counter", () => {
     assert.deepEqual(seen, []);
     await reopen({ started: false });
     assert.deepEqual(seen, ["stop"]);
+  });
+});
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+const OPTIONS = {
+  difficulty: { type: "choice", label: { en: "Difficulty", fr: "Difficulté" }, choices: ["easy", { value: "hard", label: { en: "Hard", fr: "Difficile" }, seats: { max: 4 } }], default: "hard" },
+  rounds: { type: "number", label: "Rounds", min: 1, max: 9, step: 2 },
+  hints: { type: "toggle", label: "Hints" },
+} as const;
+
+export function typedOptions(bot: WordBomb): void {
+  bot.mode<{ round: number }, { secret: string }, typeof OPTIONS>({ client: "client", options: OPTIONS }, (game) => {
+    const values: Equal<typeof game.options, { readonly difficulty: "easy" | "hard"; readonly rounds: number; readonly hints: boolean }> = true;
+    game.on("options", ({ options, previous }) => {
+      const same: Equal<typeof options, typeof previous> = true;
+      return same && values && options.difficulty === "hard";
+    });
+  });
+  bot.mode({ client: "client", options: { size: { type: "choice", label: "Size", choices: ["s", { value: "l", label: "Large" }] }, on: { type: "toggle", label: "On" } } }, (game) => {
+    const inferred: Equal<typeof game.options, { readonly size: "s" | "l"; readonly on: boolean }> = true;
+    return inferred;
+  });
+  bot.mode({ client: "client" }, (game) => {
+    const none: Equal<typeof game.options, {}> = true;
+    return none;
+  });
+}
+
+describe("mode options", () => {
+  async function hosting(t: TestContext, options: unknown = OPTIONS) {
+    const { net, games, errors } = host(t);
+    const opened: Array<HostedGame<Shape, Shape, typeof OPTIONS>> = [];
+    games.define<Shape, Shape, typeof OPTIONS>({ client: "client", options: options as typeof OPTIONS }, (game) => {
+      opened.push(game);
+    });
+    net.open();
+    await settle();
+    await settle();
+    return { net, errors, opened };
+  }
+
+  it("says the options in hello in declaration order, with defaults and choices filled in", async (t) => {
+    const { net } = await hosting(t);
+    assert.deepEqual(net.frames("hello"), [
+      {
+        client: HASH,
+        resume: true,
+        options: [
+          { k: "difficulty", type: "choice", label: { en: "Difficulty", fr: "Difficulté" }, choices: [{ v: "easy", label: "easy" }, { v: "hard", label: { en: "Hard", fr: "Difficile" }, seats: { max: 4 } }], def: "hard" },
+          { k: "rounds", type: "number", label: "Rounds", min: 1, max: 9, step: 2, def: 1 },
+          { k: "hints", type: "toggle", label: "Hints", def: false },
+        ],
+      },
+    ]);
+  });
+
+  it("leaves options out of hello when the mode declares none", async (t) => {
+    const { net } = await hosting(t, {});
+    assert.deepEqual(net.frames("hello"), [{ client: HASH, resume: true }]);
+  });
+
+  it("checks every rule before anything is sent, naming the field", (t) => {
+    const { net, games } = host(t);
+    const label = "Label";
+    const bad: Array<[unknown, RegExp]> = [
+      [[], /^options is an object/],
+      [Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`o${i}`, { type: "toggle", label }])), /has 9 options, the limit is 8/],
+      [{ Level: { type: "toggle", label } }, /options key "Level" is 1 to 24 letters/],
+      [{ ["a".repeat(25)]: { type: "toggle", label } }, /letters and digits/],
+      [{ level: "hard" }, /^options\.level is \{ type, label/],
+      [{ level: { type: "slider", label } }, /^options\.level\.type is "choice", "number" or "toggle"/],
+      [{ level: { type: "toggle" } }, /^options\.level\.label is a label of 1 to 32 characters/],
+      [{ level: { type: "toggle", label: "" } }, /^options\.level\.label is a label/],
+      [{ level: { type: "toggle", label: "   " } }, /^options\.level\.label is a label/],
+      [{ level: { type: "toggle", label: "x".repeat(33) } }, /^options\.level\.label is a label/],
+      [{ level: { type: "toggle", label: "Lev‮el" } }, /^options\.level\.label can't hold control, bidi/],
+      [{ level: { type: "toggle", label: "Lev\nel" } }, /^options\.level\.label can't hold control/],
+      [{ level: { type: "toggle", label: "Lev\ud800" } }, /^options\.level\.label can't hold/],
+      [{ level: { type: "toggle", label: {} } }, /^options\.level\.label is a string, or an object of 1 to 24/],
+      [{ level: { type: "toggle", label: Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`l${String.fromCharCode(97 + i)}`, "x"])) } }, /1 to 24 language codes/],
+      [{ level: { type: "toggle", label: { english: "Level" } } }, /^options\.level\.label has "english", but its keys are language codes/],
+      [{ level: { type: "toggle", label: { "pt-br": "Nivel" } } }, /language codes like en, fr or pt-BR/],
+      [{ level: { type: "toggle", label: { fr: "" } } }, /^options\.level\.label\.fr is a label/],
+      [{ level: { type: "toggle", label, default: "yes" } }, /^options\.level\.default is true or false/],
+      [{ level: { type: "choice", label, choices: ["a"] } }, /^options\.level\.choices is a list of 2 to 12 choices/],
+      [{ level: { type: "choice", label, choices: Array.from({ length: 13 }, (_, i) => `c${i}`) } }, /2 to 12 choices/],
+      [{ level: { type: "choice", label, choices: ["a", "B"] } }, /^options\.level\.choices\.1 is 1 to 24 characters of a-z, 0-9, _ and -/],
+      [{ level: { type: "choice", label, choices: ["a", { value: "-b" }] } }, /^options\.level\.choices\.1\.value is 1 to 24/],
+      [{ level: { type: "choice", label, choices: ["a", { value: "b".repeat(25) }] } }, /^options\.level\.choices\.1\.value/],
+      [{ level: { type: "choice", label, choices: ["a", 5] } }, /^options\.level\.choices\.1 is a value, or \{ value, label, seats \}/],
+      [{ level: { type: "choice", label, choices: ["a", "b", "a"] } }, /^options\.level\.choices\.2 repeats the value a/],
+      [{ level: { type: "choice", label, choices: ["a", { value: "b", label: { xx_YY: "B" } }] } }, /^options\.level\.choices\.1\.label has "xx_YY"/],
+      [{ level: { type: "choice", label, choices: ["a", { value: "b", seats: { min: 0 } }] } }, /^options\.level\.choices\.1\.seats\.min is a whole number from 1 to 32/],
+      [{ level: { type: "choice", label, choices: ["a", { value: "b", seats: { max: 33 } }] } }, /^options\.level\.choices\.1\.seats\.max is a whole number from 1 to 32/],
+      [{ level: { type: "choice", label, choices: ["a", { value: "b", seats: { min: 2.5 } }] } }, /seats\.min is a whole number/],
+      [{ level: { type: "choice", label, choices: ["a", { value: "b", seats: { min: 5, max: 4 } }] } }, /^options\.level\.choices\.1\.seats has min above max/],
+      [{ level: { type: "choice", label, choices: ["a", { value: "b", seats: 4 }] } }, /^options\.level\.choices\.1\.seats is \{ min, max \}/],
+      [{ level: { type: "choice", label, choices: ["a", "b"], default: "c" } }, /^options\.level\.default is one of a, b/],
+      [{ level: { type: "number", label, min: 0.5, max: 5 } }, /^options\.level\.min is a whole number from -1000000 to 1000000/],
+      [{ level: { type: "number", label, min: -1_000_001, max: 5 } }, /^options\.level\.min is a whole number/],
+      [{ level: { type: "number", label, min: 0, max: 1_000_001 } }, /^options\.level\.max is a whole number/],
+      [{ level: { type: "number", label, min: 5, max: 5 } }, /^options\.level\.max is above min/],
+      [{ level: { type: "number", label, min: 0, max: 10, step: 0 } }, /^options\.level\.step is a whole number from 1/],
+      [{ level: { type: "number", label, min: 0, max: 10, step: 1.5 } }, /^options\.level\.step is a whole number/],
+      [{ level: { type: "number", label, min: 0, max: 10, step: 3 } }, /^options\.level\.step divides max - min into at most 1000 whole steps/],
+      [{ level: { type: "number", label, min: 0, max: 1001 } }, /at most 1000 whole steps/],
+      [{ level: { type: "number", label, min: 0, max: 10, step: 2, default: 3 } }, /^options\.level\.default is a whole number from 0 to 10 in steps of 2 from 0/],
+      [{ level: { type: "number", label, min: 0, max: 10, default: 11 } }, /^options\.level\.default is a whole number from 0 to 10$/],
+    ];
+    for (const [options, message] of bad) {
+      assert.throws(
+        () => games.define({ client: "client", options: options as OptionDefs }, () => {}),
+        (e: unknown) => e instanceof WordBombError && e.code === "INVALID" && message.test(e.message),
+        JSON.stringify(options),
+      );
+    }
+    assert.deepEqual(net.sockets, [], "nothing connects before the definition is valid");
+    games.define({ client: "client", options: { level: { type: "number", label: { en: "Level", "pt-BR": "Nível", fil: "Antas" }, min: -1_000_000, max: 1_000_000, step: 2000, default: 2000 } } }, () => {});
+  });
+
+  it("gives every game the defaults when the server sends no values, as an old server does", async (t) => {
+    const { net, opened } = await hosting(t);
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN] });
+    const game = opened[0]!;
+    assert.deepEqual(game.options, { difficulty: "hard", rounds: 1, hints: false });
+    assert.ok(Object.isFrozen(game.options));
+    const seen = record(game, "options");
+    net.push("options", { k: "K1", o: {} });
+    assert.deepEqual(seen, [], "defaults again aren't a change");
+  });
+
+  it("takes the room's values from open, and a default for any value that doesn't fit", async (t) => {
+    const { net, opened } = await hosting(t);
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN], o: { difficulty: "easy", rounds: 5, hints: true } });
+    net.push("open", { k: "K2", locale: "en-US", started: false, players: [ANN], o: { difficulty: "expert", rounds: 4, hints: 1, extra: 3 } });
+    net.push("open", { k: "K3", locale: "en-US", started: false, players: [ANN], o: { rounds: 11 } });
+    assert.deepEqual(opened.map((game) => game.options), [
+      { difficulty: "easy", rounds: 5, hints: true },
+      { difficulty: "hard", rounds: 1, hints: false },
+      { difficulty: "hard", rounds: 1, hints: false },
+    ]);
+  });
+
+  it("fires options with the previous values when the host changes them", async (t) => {
+    const { net, opened } = await hosting(t);
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN], o: { difficulty: "easy", rounds: 3, hints: false } });
+    const game = opened[0]!;
+    const seen = record(game, "options");
+    const before = game.options;
+    net.push("options", { k: "K1", o: { difficulty: "hard", rounds: 3, hints: false } });
+    net.push("options", { k: "K1", o: { difficulty: "hard", rounds: 3, hints: false } });
+    net.push("options", { k: "K2", o: { difficulty: "easy", rounds: 9, hints: true } });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.game, game);
+    assert.equal(seen[0]?.previous, before);
+    assert.deepEqual(seen[0]?.options, { difficulty: "hard", rounds: 3, hints: false });
+    assert.equal(game.options, seen[0]?.options);
+    assert.ok(Object.isFrozen(game.options));
+    await reconnect(t, net);
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN], resume: 1, o: { difficulty: "hard", rounds: 7, hints: true } });
+    assert.deepEqual(seen.map((e) => e.options.rounds), [3, 7], "a room handed back with other values fires options too");
+  });
+
+  it("turns a label the chat filter refused into INVALID naming it, and stops saying hello", async (t) => {
+    const { net, games, errors } = host(t);
+    net.reply = (type) => (type === "hello" ? { ok: false, reason: "options", at: "difficulty.choices.1.label.fr" } : { ok: true });
+    games.define({ client: "client", options: OPTIONS }, () => {});
+    net.open();
+    await settle();
+    await settle();
+    assert.equal(net.frames("hello").length, 1);
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0] instanceof WordBombError && errors[0].code === "INVALID");
+    assert.match(String(errors[0]), /options\.difficulty\.choices\.1\.label\.fr \("Difficile"\) is a label Word Bomb's chat filter would change/);
+    await reconnect(t, net);
+    assert.equal(net.frames("hello").length, 1, "the definition can't change while the process runs, so it doesn't ask again");
+    assert.equal(net.frames("lang").length, 0);
+    assert.equal(errors.length, 1);
+  });
+
+  it("names the whole options when the refusal doesn't say where", async (t) => {
+    const { net, games, errors } = host(t);
+    net.reply = (type) => (type === "hello" ? { ok: false, reason: "options" } : { ok: true });
+    games.define({ client: "client", options: OPTIONS }, () => {});
+    net.open();
+    await settle();
+    await settle();
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0] instanceof WordBombError && errors[0].code === "INVALID" && errors[0].message.startsWith("options is a label"));
   });
 });
