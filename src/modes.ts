@@ -16,6 +16,7 @@ const SYNC_MIN = 50;
 const SYNC_MAX = 1000;
 const RANKING_MAX = 64;
 const SCORE_MAX = 1_000_000_000;
+const SID = /^[A-Za-z0-9_-]{1,32}$/;
 const EVENT_WAIT_MS = 1000;
 const DROP_STREAK_MS = 2000;
 const DROP_BACKOFF_MS = 250;
@@ -265,7 +266,10 @@ function rankingOf(ranking: unknown): string[] {
   const rule = `is a list of up to ${RANKING_MAX} distinct session ids, best first`;
   if (typeof ranking !== "object" || ranking === null || !(Symbol.iterator in ranking)) throw invalid("ranking", rule);
   const r = [...(ranking as Iterable<unknown>)];
-  if (r.length > RANKING_MAX || r.some((sid) => typeof sid !== "string" || !sid) || new Set(r).size !== r.length) throw invalid("ranking", rule);
+  if (r.length > RANKING_MAX || new Set(r).size !== r.length) throw invalid("ranking", rule);
+  r.forEach((sid, i) => {
+    if (typeof sid !== "string" || !SID.test(sid)) throw invalid(`ranking.${i}`, `is ${typeof sid === "string" ? JSON.stringify(sid) : String(sid)}, not a session id: rank players by their sid from game.players`);
+  });
   return r as string[];
 }
 
