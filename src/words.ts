@@ -312,6 +312,7 @@ const POOL_BACKOFF_MAX = 30_000;
 const DAY_MS = 86_400_000;
 
 const nextDay = (now: number) => (Math.floor(now / DAY_MS) + 1) * DAY_MS;
+const waitOf = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 const INFLIGHT_MAX = 2;
 const CALLS_SLACK_MS = 100;
 const RETRIES = 3;
@@ -465,7 +466,7 @@ class RollPool implements SyllablePool {
   private readonly lanes = new Map<string, PoolLane>();
   private readonly firstTime = oncePerText();
   private stopUntil = 0;
-  private stopError: unknown = null;
+  private stopError: WordBombError | null = null;
 
   constructor(
     private readonly words: Pick<Words, "syllables">,
@@ -531,7 +532,8 @@ class RollPool implements SyllablePool {
     if (lane.busy || lane.queue.length > this.capacity / 2 || (lane.drained && lane.queue.length)) return;
     const now = this.clock.now();
     if (now < this.stopUntil) {
-      for (const waiter of lane.waiters.splice(0)) waiter.reject(this.stopError);
+      const spent = this.stopError;
+      for (const waiter of lane.waiters.splice(0)) waiter.reject(new WordBombError("QUOTA_SPENT", spent?.message ?? "bot.words.pool: the daily syllables quota is spent", spent?.status, this.stopUntil - now));
       return;
     }
     if (now < lane.retryAt) {
@@ -584,7 +586,8 @@ class RollPool implements SyllablePool {
   private missed(lane: PoolLane, e: unknown): void {
     lane.busy = false;
     if (e instanceof WordBombError && e.code === "QUOTA_SPENT") {
-      this.stopUntil = nextDay(this.clock.now());
+      const now = this.clock.now();
+      this.stopUntil = now + (waitOf(e.retryAfterMs) ?? nextDay(now) - now);
       this.stopError = e;
     } else {
       lane.backoff = Math.min(lane.backoff ? lane.backoff * 2 : POOL_BACKOFF_MS, POOL_BACKOFF_MAX);
@@ -710,7 +713,7 @@ export class WordsClient implements Words {
     );
     if (r.ok === false && reasonOf(r) === "quota") {
       const now = Date.now();
-      throw new WordBombError("QUOTA_SPENT", `bot.words.${op}: the application used today's ${op} quota, it resets at 00:00 UTC`, undefined, nextDay(now) - now);
+      throw new WordBombError("QUOTA_SPENT", `bot.words.${op}: the application used today's ${op} quota, it resets at 00:00 UTC`, undefined, waitOf(r.ms) ?? nextDay(now) - now);
     }
     if (r.ok === false) throw refusal("am:words", reasonOf(r));
     return r;

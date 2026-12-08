@@ -222,6 +222,22 @@ describe("bot.words", () => {
     assert.equal(rt.frames("am:words").length, 2, "a spent quota isn't tried again");
   });
 
+  it("takes the wait until the reset from ws2, whose clock decides the day, and computes it only when an older ws2 leaves it out", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 8, 23, 59, 59) });
+    const { rt, words } = setup();
+    for (const [ms, wait] of [
+      [4_000, 4_000],
+      [0, 0],
+      [-5, 1_000],
+      ["4000", 1_000],
+      [Number.POSITIVE_INFINITY, 1_000],
+      [undefined, 1_000],
+    ] as const) {
+      rt.reply = () => ({ ok: false, reason: "quota", ms });
+      await assert.rejects(words.pick(), { code: "QUOTA_SPENT", retryAfterMs: wait }, String(ms));
+    }
+  });
+
   it("reads dictionary info", async () => {
     const { rt, words } = setup();
     rt.reply = () => ({ words: 250000, letters: "ABC", hypo: 1, cats: [{ id: "animals", n: 300 }, { id: 5, n: 2 }, { n: 1 }] });
@@ -484,6 +500,26 @@ describe("bot.words.pool", () => {
     t.mock.timers.tick(60_000);
     await pool.ready("en-US");
     assert.equal(pool.size("en-US"), 32);
+  });
+
+  it("stops until the reset ws2 named, and tells every later ready how long is left", async (t) => {
+    const midnight = Date.UTC(2026, 11, 9);
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: midnight - 3_600_000 });
+    const behind = () => Date.now() - 3_000;
+    const { calls, words, failed } = rolling((query) => {
+      if (behind() < midnight) throw new WordBombError("QUOTA_SPENT", "bot.words.syllables: the application used today's syllables quota, it resets at 00:00 UTC", undefined, midnight - behind());
+      return Array.from({ length: query.n }, (_, i) => ({ syllable: `S${i}`, count: 1 }));
+    });
+    const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
+    await assert.rejects(pool.ready("en-US"), { code: "QUOTA_SPENT", retryAfterMs: 3_603_000 });
+    t.mock.timers.tick(3_601_000);
+    await assert.rejects(pool.ready("en-US"), { code: "QUOTA_SPENT", message: /today's syllables quota/, retryAfterMs: 2_000 });
+    t.mock.timers.tick(1_500);
+    await assert.rejects(pool.ready("de-DE"), { code: "QUOTA_SPENT", retryAfterMs: 500 });
+    assert.equal(calls.length, 1);
+    t.mock.timers.tick(500);
+    await pool.ready("en-US");
+    assert.equal(calls.length, 2);
   });
 
   it("takes a short roll as normal, lets taken syllables come back when nothing else fits, and fails NOT_FOUND when nothing fits at all", async () => {
