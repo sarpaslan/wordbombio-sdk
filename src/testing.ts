@@ -37,6 +37,8 @@ const SETTLE_TURNS = 3;
 const nextTurn = globalThis.setImmediate;
 const NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const RANKS = 100;
+const RANK_WORDS = 100;
 const LIMITS: AppLimits = { frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64 };
 
 export interface TestPlayer {
@@ -365,10 +367,12 @@ export interface TestWordsOptions {
   info?: (language: string) => Answer<WordsInfo>;
 }
 
-export interface TestWordsCall {
-  op: "syllables" | "anchors" | "pick" | "count" | "info";
-  query: unknown;
-}
+export type TestWordsCall =
+  | { op: "syllables"; query: SyllableQuery & { language: string; exclude: string[] } }
+  | { op: "anchors"; query: AnchorQuery & { language: string } }
+  | { op: "pick"; query: PickQuery & { language: string; exclude: string[] } }
+  | { op: "count"; query: CountQuery & { language: string; pattern: string } }
+  | { op: "info"; query: { language: string } };
 
 export interface TestWords extends Words {
   readonly calls: readonly TestWordsCall[];
@@ -379,12 +383,18 @@ function letters(i: number): string {
   return `${ALPHABET[Math.floor(i / ALPHABET.length) % ALPHABET.length]}${ALPHABET[i % ALPHABET.length]}`;
 }
 
-function rolled(query: { n: number; exclude: readonly string[] }): SyllableRoll[] {
+function rolled(query: SyllableQuery & { language: string; exclude: string[] }): SyllableRoll[] {
   const skip = new Set(query.exclude);
+  const tag = (query.language.split("-")[0] ?? "").toUpperCase();
+  const [easiest, hardest] = query.difficulty ?? [0, 1];
+  const [fewest, most] = query.count ?? [1, 0];
   const out: SyllableRoll[] = [];
-  for (let i = 0; out.length < query.n && i < ALPHABET.length * ALPHABET.length; i++) {
-    const syllable = letters(i);
-    if (!skip.has(syllable)) out.push({ syllable, count: 100 });
+  for (let rank = 0; out.length < query.n && rank < RANKS; rank++) {
+    const difficulty = rank / (RANKS - 1);
+    const count = RANK_WORDS * (RANKS - rank);
+    const syllable = `${tag}${letters(rank)}`;
+    if (difficulty < easiest || difficulty > hardest || count < fewest || (most && count > most) || skip.has(syllable)) continue;
+    out.push({ syllable, count });
   }
   return out;
 }

@@ -1685,14 +1685,15 @@ export function poolExample(bot: WordBomb): void {
 
 describe("the AGENTS.md pool example", () => {
   it("plays the pool's prompts, a new one after each solve", async () => {
-    const t = createTestGame(prompts(createTestWords().pool({ difficulty: [0.5, 0.75] })), { players: [{ name: "Ann" }] });
+    const words = createTestWords();
+    const t = createTestGame(prompts(words.pool({ difficulty: [0.5, 0.75] })), { players: [{ name: "Ann" }], words });
     t.start();
     await t.settle();
-    assert.equal(t.game.state.prompt, "AA");
-    t.submit("s1", "aardvark");
-    assert.equal(t.game.state.prompt, "AB");
+    assert.equal(t.game.state.prompt, "ENBY");
+    t.submit("s1", "enby");
+    assert.equal(t.game.state.prompt, "ENBZ");
     t.submit("s1", "xylophone");
-    assert.equal(t.game.state.prompt, "AB");
+    assert.equal(t.game.state.prompt, "ENBZ");
     assert.deepEqual(t.errors, []);
   });
 });
