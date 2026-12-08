@@ -726,12 +726,17 @@ describe("HostedGame", () => {
     await game.end({ ranking: ["s1"], outcome: "loss", scores: new Map([["s1", 1_000_000_000], ["gone", 3]]) });
     await game.end({ ranking: [], outcome: "loss", scores: { s1: 2 } });
     await game.end({ ranking: ["s2"], scores: { s1: 5 } });
+    const loose = (scores: unknown) => scores as MatchResult["scores"];
+    await game.end({ ranking: ["s1", "s3"], scores: loose({ s1: 3, s2: 1.5, s9: Number.NaN, s3: undefined }) });
+    await game.end({ ranking: ["s1"], scores: loose(new Map<unknown, unknown>([[1, "x"], ["s1", 7]])) });
     assert.deepEqual(net.frames("end"), [
       { k: "K1", r: ["s3", "s1"], out: "win", sc: { s3: -5, s1: 40 } },
       { k: "K1", r: ["s1"], out: "loss", sc: { s1: 1_000_000_000 } },
       { k: "K1", r: [], out: "loss" },
       { k: "K1", r: ["s2"] },
-    ]);
+      { k: "K1", r: ["s1", "s3"], sc: { s1: 3 } },
+      { k: "K1", r: ["s1"], sc: { s1: 7 } },
+    ], "only ranked players' scores are checked and sent");
   });
 
   it("checks the result before sending", async (t) => {
@@ -752,9 +757,9 @@ describe("HostedGame", () => {
       [{ ranking: ["s1"], scores: [["s1", 1]] }, /^scores is an object or a Map from session id to score/],
       [{ ranking: ["s1"], scores: 5 }, /^scores is an object or a Map/],
       [{ ranking: ["s1"], scores: { s1: 1.5 } }, /^scores\.s1 is a whole number from -1000000000 to 1000000000/],
-      [{ ranking: ["s1"], scores: { s2: 1_000_000_001 } }, /^scores\.s2 is a whole number/],
+      [{ ranking: ["s1", "s2"], scores: { s2: 1_000_000_001 } }, /^scores\.s2 is a whole number/],
       [{ ranking: ["s1"], scores: { s1: Number.NaN } }, /^scores\.s1 is a whole number/],
-      [{ ranking: ["s1"], scores: new Map([[1, 1]]) }, /^scores is keyed by session ids/],
+      [{ ranking: ["s1"], scores: new Map([["s1", "9"]]) }, /^scores\.s1 is a whole number/],
     ];
     for (const [result, message] of refused) await assert.rejects(game.end(result as MatchResult), isCode("INVALID", message), JSON.stringify(result));
     assert.deepEqual(net.frames("end"), []);

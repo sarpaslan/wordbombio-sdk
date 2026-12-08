@@ -576,7 +576,7 @@ await game.abort();
 
 - `ranking` is up to 64 distinct session ids, best first, as an array or any iterable. Leave out players who shouldn't place, like spectators.
 - `outcome` is for co-op games. Left out, the first in `ranking` wins, as in any Word Bomb game. `"win"`: everyone in `ranking` won together, and they all show as winners. `"loss"`: the team lost, the results still show and nobody wins. `ranking` can be empty only with `"loss"`.
-- `scores` maps session ids to whole numbers from -1,000,000,000 to 1,000,000,000, as an object or a `Map`, and Word Bomb's results screen shows each ranked player's score. Scores of players not in `ranking` are left out.
+- `scores` maps session ids to whole numbers from -1,000,000,000 to 1,000,000,000, as an object or a `Map`, and Word Bomb's results screen shows each ranked player's score. Only the scores of players in `ranking` are checked and sent, and a ranked player missing from `scores` shows 0.
 - `abort()` ends the match with no winner and no results, like a match the room stopped.
 
 Results show like any match's, but App mode still gives no rewards (see Rules and limits). An older game server takes the ranking and ignores `outcome` and `scores`.

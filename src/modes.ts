@@ -271,19 +271,15 @@ function rankingOf(ranking: unknown): string[] {
 
 function scoresOf(scores: unknown, ranked: readonly string[]): Record<string, number> | undefined {
   if (scores === undefined) return undefined;
-  const entries = scores instanceof Map ? [...scores] : isObject(scores) ? Object.entries(scores) : null;
+  const entries: Array<[unknown, unknown]> | null = scores instanceof Map ? [...scores] : isObject(scores) ? Object.entries(scores) : null;
   if (!entries) throw invalid("scores", "is an object or a Map from session id to score");
-  const all = new Map<string, number>();
-  for (const [sid, score] of entries) {
-    if (typeof sid !== "string") throw invalid("scores", "is keyed by session ids");
-    if (typeof score !== "number" || !Number.isInteger(score) || Math.abs(score) > SCORE_MAX) throw invalid(`scores.${sid}`, `is a whole number from ${-SCORE_MAX} to ${SCORE_MAX}`);
-    all.set(sid, score);
-  }
+  const all = new Map(entries);
   const out: Record<string, number> = {};
   let n = 0;
   for (const sid of ranked) {
     const score = all.get(sid);
     if (score === undefined) continue;
+    if (typeof score !== "number" || !Number.isInteger(score) || Math.abs(score) > SCORE_MAX) throw invalid(`scores.${sid}`, `is a whole number from ${-SCORE_MAX} to ${SCORE_MAX}`);
     out[sid] = score;
     n++;
   }
