@@ -96,8 +96,10 @@ describe("@wordbombio/sdk/testing", () => {
     t.submit("s2", `${t.game.state.prompt}STER`);
     t.advance(5_000);
     assert.deepEqual(t.result, { ranking: ["s2", "s1"], scores: { s2: 6, s1: 5 } });
+    assert.equal(t.game.started, true, "the stop comes after the end resolves");
+    await t.settle();
     assert.equal(t.game.started, false);
-    assert.deepEqual(stops, [t.now()], "stop follows the end right away");
+    assert.deepEqual(stops, [t.now()], "stop follows the end without the clock moving");
     assert.deepEqual(t.errors, []);
   });
 
@@ -123,15 +125,65 @@ describe("@wordbombio/sdk/testing", () => {
     await assert.rejects(t.game.end({ ranking: ["s1"] }), { code: "INVALID", message: "end: no match is running" });
     t.start();
     t.input("s1", "give-up");
-    await Promise.resolve();
+    await t.settle();
     assert.equal(t.result, "aborted");
     assert.equal(t.game.started, false);
     t.start();
     await t.game.end({ ranking: ["s1"], outcome: "win" });
     assert.deepEqual(t.result, { ranking: ["s1"], outcome: "win" });
+    await t.settle();
     t.start();
     await t.game.end({ ranking: [], outcome: "loss" });
     assert.deepEqual(t.result, { ranking: [], outcome: "loss" });
+  });
+
+  it("fires stop after the end resolves and the code after it ran, like the server", async () => {
+    const seen: string[] = [];
+    const t = createTestGame(
+      (game) => {
+        game.on("start", () => {
+          game.after(1_000, async () => {
+            await game.end({ ranking: ["s1"] });
+            seen.push(`ended, started ${game.started}`);
+            game.after(500, () => seen.push("timer after the end"));
+          });
+        });
+        game.on("stop", () => seen.push("stop"));
+      },
+      { players: [{ name: "Ann" }] },
+    );
+    t.start();
+    t.advance(1_000);
+    assert.deepEqual(t.result, { ranking: ["s1"] });
+    assert.deepEqual(seen, []);
+    assert.equal(t.game.started, true);
+    assert.throws(() => t.start(), { code: "INVALID", message: "the match ended and its stop hasn't arrived yet: await t.settle() first" });
+    assert.throws(() => t.setOptions({}), { code: "INVALID", message: "the match ended and its stop hasn't arrived yet: await t.settle() first" });
+    await assert.rejects(t.game.end({ ranking: ["s1"] }), { code: "INVALID", message: "end: no match is running" });
+    await t.settle();
+    assert.deepEqual(seen, ["ended, started true", "stop"]);
+    assert.equal(t.game.started, false);
+    t.advance(500);
+    assert.deepEqual(seen, ["ended, started true", "stop"], "the stop clears a timer set after the end");
+    t.start();
+    assert.equal(t.game.match, 2);
+  });
+
+  it("takes a stop from the test before the end's own stop arrives, and fires it once", async () => {
+    let stops = 0;
+    const t = createTestGame(
+      (game) => {
+        game.on("stop", () => stops++);
+      },
+      { players: [{ name: "Ann" }] },
+    );
+    t.start();
+    await t.game.end({ ranking: ["s1"] });
+    t.stop();
+    t.start();
+    await t.settle();
+    assert.equal(stops, 1);
+    assert.equal(t.game.started, true);
   });
 
   it("settles the handlers' pending async work without moving the clock", async () => {

@@ -844,7 +844,7 @@ test("plays the pool's prompts, a new one after each solve", async () => {
 - `start()` and `stop()` start and stop a match like the room does. `setOptions(values)` changes options like a host, only between matches (else `INVALID`).
 - `input(sid, name, data?)` and `submit(sid, typed, verdict?)` send what `wb.send` and `wb.submit` would. `verdict` is `{ word, valid, folded, categories, data }`: by default `word` is `typed` trimmed and uppercased for that player's language and `valid` is true, so pass `valid: false` for a word the dictionary doesn't have.
 - `events` lists every event the game sent, as `{ name, data, to }` with `to` null for everyone. `view(sid)` is that player's view as their client has it, null for none. `result` is the last `end` (`{ ranking, outcome?, scores? }`), `"aborted"` after `abort()`, or null. Reading them sends what's waiting first.
-- `end` and `abort` behave as on the server: they stop the match (`stop` fires) and throw `INVALID` when no match is running.
+- `end` and `abort` behave as on the server: `result` is set at once and the call resolves, and `stop` fires on a later turn, after the code that awaited the end ran, as it comes after the answer in a room. So `await t.settle()` before checking that the match stopped; until then `start` and `setOptions` throw `INVALID`, and so does another `end`, as it does when no match is running.
 - `errors` collects what would reach `bot`'s `error`, like a listener that threw. `close()` closes the game with `closed`.
 - The game paces under the game server's limits per game, so a test sees the drops a room would.
 

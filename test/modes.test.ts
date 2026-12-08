@@ -1272,11 +1272,12 @@ describe("the AGENTS.md game example", () => {
     assert.deepEqual(t.result, { ranking: ["s1", "s2"], scores: { s1: 5, s2: 0 } });
   });
 
-  it("aborts a match with nobody to rank", () => {
+  it("aborts a match with nobody to rank", async () => {
     const t = createTestGame(handler, { options: { defs: options }, players: [{ name: "Ann", spectating: true }] });
     t.start();
     t.advance(60_000);
     assert.equal(t.result, "aborted");
+    await t.settle();
     assert.equal(t.game.started, false);
     assert.deepEqual(t.errors, []);
   });
