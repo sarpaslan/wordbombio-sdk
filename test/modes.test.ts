@@ -1736,6 +1736,8 @@ describe("mode options", () => {
       fr: "\u00ab\u202fOui\u202f\u00bb",
       de: "10\u2007s",
       vi: "a\u0301\u0301\u0301\u0301",
+      cs: "e\u0301\u0301\u0301\u0301\u0301",
+      pt: "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67 \ud83c\udfc3\ud83c\udffd\u200d\u2642\ufe0f",
     };
     const { net, errors } = await hosting(t, { real: { type: "toggle", label: labels } });
     const sent = net.frames("hello")[0]?.options as Array<{ label: unknown }> | undefined;
@@ -1776,7 +1778,11 @@ describe("mode options", () => {
       ...["\ufdfa", "\ufdfb", "\ufdfe", "\ufdff"].map((c): [unknown, RegExp] => [{ level: { type: "toggle", label: `x${c}` } }, /^options\.level\.label has a wide Arabic ligature/]),
       [{ level: { type: "toggle", label: "\u0301Level" } }, /^options\.level\.label can't start with a combining mark$/],
       [{ level: { type: "toggle", label: "\u20ddLevel" } }, /^options\.level\.label can't start with a combining mark$/],
-      [{ level: { type: "toggle", label: "a\u0301\u0301\u0301\u0301\u0301" } }, /^options\.level\.label has more than 4 combining marks in a row, which the room settings page cuts$/],
+      [{ level: { type: "toggle", label: "x\u0301\u0301\u0301\u0301\u0301" } }, /^options\.level\.label has more than 4 combining marks in a row, which the room settings page cuts$/],
+      ...["\u0dc1\u0dca\u200d\u0dbb\u0dd3 \u0dbd\u0d82\u0d9a\u0dcf", "\u0915\u094d\u200d\u0937", "Level\u200d", "\u200dLevel", "\ud83d\ude00\u200dx", "x\u200d\ud83d\ude00", "\ud83d\ude00\u200d\u200d\ud83d\ude00"].map((c): [unknown, RegExp] => [
+        { level: { type: "toggle", label: c } },
+        /^options\.level\.label has a zero-width joiner \(U\+200D\) that isn't between two emoji, which Word Bomb takes out, so leave it out$/,
+      ]),
       [{ level: { type: "toggle", label: "Lev\u202eel" } }, /^options\.level\.label can't hold control, bidi/],
       [{ level: { type: "toggle", label: "Lev\nel" } }, /^options\.level\.label can't hold control/],
       [{ level: { type: "toggle", label: "Lev\ud800" } }, /^options\.level\.label can't hold/],

@@ -27,6 +27,7 @@ const UNSHOWABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u
 const NO_BREAK = /[\u00a0]/u;
 const INVISIBLE = /[\u200b\u200c\u2060-\u2064\ufeff\u115f\u1160\u3164\uffa0]/u;
 const LIGATURE = /[\ufdfa\ufdfb\ufdfd-\ufdff]/u;
+const LOOSE_JOINER = /\u200d(?:(?<!\p{Extended_Pictographic}[\ufe0f\p{Emoji_Modifier}]?\u200d)|(?!\p{Extended_Pictographic}))/u;
 const FIRST_MARK = /^[\p{Mn}\p{Me}]/u;
 const MARK_RUN = /[\p{Mn}\p{Me}]{5}/u;
 const OPTIONS_MAX = 8;
@@ -61,10 +62,12 @@ function text(value: unknown, path: string): string {
   const hidden = INVISIBLE.exec(value)?.[0];
   if (hidden) throw invalid(path, `has an invisible character (${codePoint(hidden)}), take it out or use a regular space`);
   if (UNSHOWABLE.test(value)) throw invalid(path, "can't hold control, bidi or unpaired surrogate characters");
+  if (LOOSE_JOINER.test(value)) throw invalid(path, "has a zero-width joiner (U+200D) that isn't between two emoji, which Word Bomb takes out, so leave it out");
   const wide = LIGATURE.exec(value)?.[0];
   if (wide) throw invalid(path, `has a wide Arabic ligature (${codePoint(wide)}), which the room settings page doesn't show, so write the words out`);
-  if (FIRST_MARK.test(value)) throw invalid(path, "can't start with a combining mark");
-  if (MARK_RUN.test(value)) throw invalid(path, "has more than 4 combining marks in a row, which the room settings page cuts");
+  const shown = value.normalize("NFC");
+  if (FIRST_MARK.test(shown)) throw invalid(path, "can't start with a combining mark");
+  if (MARK_RUN.test(shown)) throw invalid(path, "has more than 4 combining marks in a row, which the room settings page cuts");
   return value;
 }
 
