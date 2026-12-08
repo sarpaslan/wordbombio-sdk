@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { invalid, MODE_OFF_TEXT, refusal, WordBombError } from "./errors.js";
 import { upperFor } from "./feed.js";
+import type { FeedMatch } from "./prompts.js";
 import { reasonOf, requireRealtime, type Realtime } from "./realtime.js";
 import type { Session } from "./session.js";
 import { list, num, plain, record, sleep, str, wholeNumber } from "./util.js";
@@ -82,6 +83,18 @@ export function promptFit(prompt: string, match: PromptMatch = "contains", minLe
       return spacelessLength(w, language) >= minLength && (!length || letterCount(w, language) === length);
     },
   };
+}
+
+export function solves(word: string, prompt: string, match: FeedMatch = "contains"): boolean {
+  switch (match) {
+    case "contains":
+      return word.includes(prompt);
+    case "starts":
+      return word.startsWith(prompt);
+    case "ends":
+      return word.endsWith(prompt);
+  }
+  throw invalid("match", 'is "contains", "starts" or "ends"');
 }
 
 export class WordList {

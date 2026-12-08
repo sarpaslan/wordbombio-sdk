@@ -85,6 +85,12 @@ export interface HostedOptionsChange<S extends object = Shape, V extends object 
   previous: OptionValues<O>;
 }
 
+export interface HostedLanguagesChange<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
+  game: HostedGame<S, V, O>;
+  languages: readonly string[];
+  previous: readonly string[];
+}
+
 export interface HostedGameEvents<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
   join: HostedPlayerEvent<S, V, O>;
   leave: HostedPlayerEvent<S, V, O>;
@@ -95,6 +101,7 @@ export interface HostedGameEvents<S extends object = Shape, V extends object = S
   input: HostedInput<S, V, O>;
   submit: HostedSubmit<S, V, O>;
   options: HostedOptionsChange<S, V, O>;
+  languages: HostedLanguagesChange<S, V, O>;
 }
 
 export interface EmitOptions {
@@ -262,7 +269,9 @@ function checkMs(ms: number, min: number): void {
 export class HostedGame<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
   readonly key: string;
   readonly resumed: boolean;
+  readonly used = new Set<string>();
   private lang: string;
+  private langs: readonly string[];
   private values: OptionValues<O>;
   private running: boolean;
   private matchNo: number;
@@ -310,6 +319,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       const player = playerOf(raw, this.lang);
       if (player) this.roster.set(player.sid, player);
     }
+    this.langs = this.seatedLanguages();
     this.current = (this.resumed && rebuild(frame.state)) || {};
     if (!this.resumed) return;
     for (const [sid, log] of Object.entries(record(frame.views))) {
@@ -340,6 +350,10 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
 
   get options(): OptionValues<O> {
     return this.values;
+  }
+
+  get languages(): readonly string[] {
+    return this.langs;
   }
 
   get state(): S {
@@ -736,6 +750,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     }
     for (const sid of [...this.roster.keys()]) if (!next.has(sid)) this.leave(sid);
     for (const player of next.values()) this.join(player);
+    this.relanguage();
     this.setOptions(frame.o);
     this.live = true;
     for (const slot of [this.stateDoc, ...this.views.values()]) {
@@ -758,6 +773,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (started === this.running) return;
     this.running = started;
     if (started) {
+      this.used.clear();
       this.events.fire("start", { game: this });
       return;
     }
@@ -779,6 +795,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.roster.set(player.sid, player);
     if (previous) this.events.fire("change", { game: this, player, previous });
     else this.events.fire("join", { game: this, player });
+    this.relanguage();
   }
 
   private leave(sid: string): void {
@@ -788,6 +805,21 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.views.delete(sid);
     this.budget?.seats.delete(sid);
     this.events.fire("leave", { game: this, player });
+    this.relanguage();
+  }
+
+  private seatedLanguages(): readonly string[] {
+    const seated = new Set<string>();
+    for (const player of this.roster.values()) if (!player.spectating) seated.add(player.language);
+    return Object.freeze(seated.size ? [...seated].sort() : [this.lang]);
+  }
+
+  private relanguage(): void {
+    const languages = this.seatedLanguages();
+    const previous = this.langs;
+    if (languages.length === previous.length && languages.every((language, i) => language === previous[i])) return;
+    this.langs = languages;
+    this.events.fire("languages", { game: this, languages, previous });
   }
 
   private receive(t: string, frame: Record<string, unknown>): void {

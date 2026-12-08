@@ -2,7 +2,7 @@ export { WordBomb } from "./bot.js";
 export type { BotEvents, ChatGameInvite, ConnectOptions, ReceivedInvite } from "./bot.js";
 export type { AnswerOptions, ChatMessage, FindOptions, GameRoom, GameRoomEvents, PlayOptions, Regen, RoomSettings, SeatedEvents, SubmitOutcome, Turn } from "./room.js";
 export type { WatchedRoom, WatchedRoomEvents } from "./watched.js";
-export type { EmitOptions, HostedGame, HostedGameClosed, HostedGameEvents, HostedInput, HostedOptionsChange, HostedPlayer, HostedPlayerChange, HostedPlayerEvent, HostedSubmit, MatchResult, ModeDef, ModeHandler } from "./modes.js";
+export type { EmitOptions, HostedGame, HostedGameClosed, HostedGameEvents, HostedInput, HostedLanguagesChange, HostedOptionsChange, HostedPlayer, HostedPlayerChange, HostedPlayerEvent, HostedSubmit, MatchResult, ModeDef, ModeHandler } from "./modes.js";
 export type { OptionChoice, OptionDef, OptionDefs, OptionLabel, OptionValues } from "./options.js";
 export type { FedPrompt, FedQuestion, FedSyllable, FeedMatch, PromptAsk, PromptFeeder } from "./prompts.js";
 export type { LanguageDef, LetterCase, WordCheck, WordChecker } from "./language.js";
@@ -14,7 +14,7 @@ export type { Capabilities } from "./session.js";
 export type { CreateRoomOptions, JoinOptions, Rooms } from "./rooms.js";
 export type { Autoplayer, AutoplayOptions } from "./autoplay.js";
 export type { Typing } from "./typing.js";
-export { WordList } from "./words.js";
+export { solves, WordList } from "./words.js";
 export type {
   AnchorKind,
   AnchorQuery,

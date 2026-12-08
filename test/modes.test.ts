@@ -5,6 +5,7 @@ import { WordBombError } from "../src/errors.js";
 import { AppLink } from "../src/link.js";
 import { HostedGames, type HostedGame, type HostedGameEvents, type MatchResult } from "../src/modes.js";
 import type { OptionDefs } from "../src/options.js";
+import { solves } from "../src/words.js";
 import { applyPatch, type Patch } from "../src/patch.js";
 import type { Capabilities } from "../src/session.js";
 import { FakeNet, fakeSession, LIMITS, type Frame } from "./fakes.js";
@@ -1685,5 +1686,61 @@ describe("mode options", () => {
     await settle();
     assert.equal(errors.length, 1);
     assert.ok(errors[0] instanceof WordBombError && errors[0].code === "INVALID" && errors[0].message.startsWith("options is a label"));
+  });
+});
+
+describe("languages, used words and solves", () => {
+  it("lists the seated players' languages and fires languages only when they change", async (t) => {
+    const { net, open } = await setup(t);
+    const game = open({ locale: "fr-FR", players: [ANN, BOB] });
+    assert.deepEqual(game.languages, ["en-US"], "spectators don't count");
+    assert.ok(Object.isFrozen(game.languages));
+    const seen: string[] = [];
+    game.on("join", ({ player }) => seen.push(`join ${player.sid}`));
+    game.on("languages", ({ game: from, languages, previous }) => {
+      assert.equal(from, game);
+      seen.push(`${previous.join(",")} > ${languages.join(",")}`);
+    });
+    net.push("join", { k: "K1", p: CEM });
+    net.push("join", { k: "K1", p: { s: "s4", u: "u4", n: "Dan", l: "de-DE" } });
+    net.push("join", { k: "K1", p: { ...BOB, sp: 0 } });
+    net.push("join", { k: "K1", p: { ...BOB, n: "Bobby", sp: 0 } });
+    net.push("leave", { k: "K1", s: "s1" });
+    net.push("leave", { k: "K1", s: "s3" });
+    net.push("join", { k: "K1", p: { s: "s4", u: "u4", n: "Dan", l: "de-DE", sp: 1 } });
+    net.push("leave", { k: "K1", s: "s2" });
+    assert.deepEqual(seen, ["join s3", "join s4", "en-US > de-DE,en-US", "de-DE,en-US > de-DE,en-US,tr-TR", "de-DE,en-US,tr-TR > de-DE,tr-TR", "de-DE,tr-TR > tr-TR", "tr-TR > fr-FR"]);
+    assert.deepEqual(game.languages, ["fr-FR"], "the room's language when nobody is seated");
+    await reconnect(t, net);
+    net.push("open", { k: "K1", locale: "it-IT", started: false, players: [{ s: "s4", u: "u4", n: "Dan", l: "de-DE", sp: 1 }] });
+    assert.deepEqual(seen.at(-1), "fr-FR > it-IT");
+    assert.equal(seen.length, 8);
+  });
+
+  it("clears the used words right before every start", async (t) => {
+    const { net, open } = await setup(t);
+    const game = open({ started: true, match: 1 });
+    const sizes: number[] = [];
+    game.on("start", () => sizes.push(game.used.size));
+    game.used.add("APPLE");
+    net.push("stop", { k: "K1", match: 1 });
+    assert.equal(game.used.size, 1, "the words stay after the match for the results");
+    net.push("start", { k: "K1", match: 2 });
+    game.used.add("PEAR").add("PLUM");
+    await reconnect(t, net);
+    net.push("open", { k: "K1", locale: "en-US", started: true, match: 3, resume: 1, players: [ANN, BOB] });
+    assert.deepEqual(sizes, [0, 0]);
+  });
+
+  it("solves follows Word Bomb's own rule", () => {
+    assert.equal(solves("WALKING", "ING"), true);
+    assert.equal(solves("WALKING", "LKI", "contains"), true);
+    assert.equal(solves("WALKING", "WA", "starts"), true);
+    assert.equal(solves("WALKING", "ING", "starts"), false);
+    assert.equal(solves("WALKING", "ING", "ends"), true);
+    assert.equal(solves("WALKING", "WA", "ends"), false);
+    assert.equal(solves("WALKING", "ing"), false, "the word and the prompt are compared as they are");
+    assert.equal(solves("ÇİÇEK", "Çİ", "starts"), true);
+    assert.throws(() => solves("WALKING", "WA", "startsWith" as "starts"), isCode("INVALID", /^match is "contains", "starts" or "ends"/));
   });
 });
