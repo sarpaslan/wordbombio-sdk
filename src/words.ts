@@ -639,12 +639,11 @@ export class RollPool implements SyllablePool {
       if (lane.known.size > POOL_KNOWN) lane.known.delete(lane.known.keys().next().value ?? "");
     }
     const local = whole && lane.known.size > 0;
+    const checked = local && lane.local;
     lane.short = short && !stale;
     if (local !== lane.local) lane.order.length = 0;
     lane.local = local;
-    if (local) {
-      this.deal(lane);
-    } else {
+    if (!checked) {
       const queued = new Set(lane.queue.map((roll) => roll.syllable));
       for (const roll of rolls) {
         if (lane.queue.length >= this.capacity) break;
@@ -653,6 +652,7 @@ export class RollPool implements SyllablePool {
         lane.queue.push(roll);
       }
     }
+    if (local) this.deal(lane);
     if (!lane.queue.length) {
       if (stale) this.fill(lane);
       else this.missed(lane, new WordBombError("NOT_FOUND", `bot.words.pool: no syllable in ${lane.language} fits the pool's query right now`));

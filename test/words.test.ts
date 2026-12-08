@@ -569,7 +569,7 @@ describe("bot.words.pool", () => {
       taken.push(pool.take("ja-JP")?.syllable ?? "");
       await settle();
     }
-    assert.deepEqual(new Set(taken.slice(0, 3)), new Set(all));
+    assert.deepEqual(taken.slice(0, 3), all, "what it rolled first, in the order Words rolled it");
     assert.equal(taken.length, 250, "it asks Words again 250 takes after the last call");
     assert.equal(calls[1]?.n, 32);
     assert.ok(taken.every((syllable, i) => syllable && syllable !== taken[i - 1]), "never the same syllable twice in a row");
