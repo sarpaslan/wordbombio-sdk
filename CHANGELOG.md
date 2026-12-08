@@ -6,6 +6,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ### Fixed
 
+- A process whose live connection or game connection another process took over with the same key (`REPLACED`) stopped it for good, so one stray run of an application, or its MCP server, on a live key left the live process without `bot.words`, DMs and commands, or without its games, until it restarted. It now takes the connection back a minute later, and `REPLACED` carries `retryAfterMs` 60000. Chat games rejoin like after any other drop. Hosted games close with `lost` during that minute, since the other process hosted them, and come back as resumed games when the server hands them back.
 - On Node 22 the live connection and the game connection stopped reconnecting for good after one failed handshake, such as a 502 while Word Bomb restarts, because Node 22 reports that only as an error. Both now reconnect with their usual backoff.
 - The MCP server stayed broken for the whole session when its first login failed (offline, or bots switched off). The next tool call now logs in again.
 

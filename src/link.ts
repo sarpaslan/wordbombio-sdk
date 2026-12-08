@@ -19,12 +19,12 @@ const PING = '{"t":"ping"}';
 
 type Timer = ReturnType<typeof setTimeout>;
 
-type Outcome = "retry" | "refresh" | "wait" | "refused" | "replaced";
+type Outcome = "retry" | "refresh" | "wait" | "refused";
 
 const BOTS_OFF = 4503;
 
 const CLOSES: Record<number, { outcome: Outcome; error?: [code: ErrorCode, text: string] }> = {
-  4001: { outcome: "replaced", error: ["REPLACED", "another process opened the game connection with this key, so this one stopped hosting games, feeding prompts and checking words. Run one process per key"] },
+  4001: { outcome: "wait", error: ["REPLACED", "another process opened the game connection with this key, so this one stopped hosting games, feeding prompts and checking words until it takes the connection back in a minute. Run one process per key"] },
   4401: { outcome: "refresh" },
   4403: {
     outcome: "refused",
@@ -369,8 +369,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     const outcome = close?.outcome ?? "retry";
     const retryInMs = outcome === "wait" ? PAUSED_RETRY : outcome === "retry" || outcome === "refresh" ? this.backoff : null;
     if (outcome === "retry" || outcome === "refresh") this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF);
-    if (outcome === "replaced") this.close();
-    else this.emit("down", undefined);
+    this.emit("down", undefined);
     if (close?.error) this.tell(new WordBombError(close.error[0], close.error[1], code, retryInMs ?? undefined), code === BOTS_OFF);
     if (outcome === "refused") {
       this.refused = true;

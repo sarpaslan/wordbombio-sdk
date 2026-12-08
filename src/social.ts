@@ -304,7 +304,6 @@ export class Friends {
     };
     realtime.on("closed", ended);
     realtime.on("banned", ended);
-    realtime.on("replaced", ended);
   }
 
   ready(): Promise<Friend[]> {

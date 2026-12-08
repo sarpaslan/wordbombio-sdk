@@ -113,7 +113,7 @@ Everything fires on `bot`: `bot.on(name, fn)` returns an unsubscribe function, a
 | `chatgame.invite` | `{ id, chatId, game, from, join() }`, see Chat games |
 | `chatgame.state` / `chatgame.frame` / `chatgame.closed` | `{ game }` / `{ game, frame }` / `{ game, reason }` |
 | `capabilities` | `{ seat, events, mode }`: a toggle changed |
-| `realtime.up` / `realtime.down` | `void` / `{ code, retryInMs }`: code 4429 means the server closed the connection for a minute because the application sent too much, and 4503 that bots are switched off site-wide. Both retry every minute and fire `error` too (4503 once until the connection is back) |
+| `realtime.up` / `realtime.down` | `void` / `{ code, retryInMs }`: code 4429 means the server closed the connection for a minute because the application sent too much, 4503 that bots are switched off site-wide, and 4001 or 4009 that another process opened the live connection with the same key. All of them retry every minute and fire `error` too (4503 once until the connection is back, 4001 and 4009 as `REPLACED`) |
 | `error` | `Error` |
 | `banned` | `void`: the application was banned |
 
@@ -378,7 +378,7 @@ bot.on("chatgame.state", ({ game }) => {
 - A `ChatGame` has `id`, `chatId`, `kind`, `seat` (0 or 1, -1 when both seats were taken), `players` (`{ id, name, avatar, language }`), `opponent`, `state`, `over`, `myTurn`, `rematchVotes` and `isOpen`, plus `on`, `once` and `off` for `state`, `frame` and `closed`.
 - `myTurn` stays false until both seats are filled, since the server refuses moves before that.
 - `act(action)` resolves true when the server took the action, which isn't the same as a good move: in `bomb` a submitted word resolves true whether or not it was accepted, so read the next `state` (the turn moves on a solve, `misses` goes up on a miss). `rematch()` votes for a rematch once the game is over, and it starts when both seats voted. `leave()` leaves.
-- After a reconnect the package joins your games in progress again, one at a time within the join limit, and closes finished ones (`closed` with reason `gone`). Banned, replaced or Bot turned off closes them all.
+- After a reconnect the package joins your games in progress again, one at a time within the join limit, and closes finished ones (`closed` with reason `gone`). Banned or Bot turned off closes them all.
 
 | Game | `state` | `act` |
 |---|---|---|
@@ -418,7 +418,7 @@ The connection tells the server which client the application runs once the uploa
 | 4403 | the application may not run games right now (Game mode off, deleted, banned, or its owner can't run applications): stops, `error` with `FORBIDDEN`, and tries again when the application's toggles change |
 | 4429 | the application sent too much, or too many of its frames were dropped: waits a minute, `error` with `RATE_LIMITED` (`retryAfterMs` 60000) |
 | 4503 | bots are switched off site-wide: tries again every minute, `error` with `BOTS_DISABLED` once until it's back |
-| 4001 | another process opened the game connection with the same key: stops for good, `error` with `REPLACED` |
+| 4001 | another process opened the game connection with the same key: waits a minute and takes it back, `error` with `REPLACED` (`retryAfterMs` 60000) each time |
 | any other close (a dropped network, a server restart, an unanswered ping) | reconnects after a second, then twice as long each time up to 30 seconds |
 
 The `error` for a close has the close code as its `status`.
@@ -742,7 +742,7 @@ In these rooms:
 - **`error` about state, views or events.** The message names the field, the size or the limit. Keep state under 128 KB and each view and event under 32 KB, and put what changes often or belongs to one player in their view.
 - **`RATE_LIMITED` with `status` 4429.** The game connection was closed for a minute for sending too much or too many refused frames. Look for `flush()` or `emit()` in a loop, or a state that changes completely every tick.
 - **`end` throws.** `INVALID` means no match is running (it already ended). `GAME_SERVER_DOWN` and `RATE_LIMITED` clear up by themselves, so try again a few seconds later.
-- **`REPLACED`.** Another process connected with the same key. Run one process per key.
+- **`REPLACED`.** Another process connected with the same key. This one takes the connection back a minute later, so two processes on one key keep taking it from each other. Run one process per key.
 
 ## People and profile
 
@@ -751,7 +751,7 @@ User arguments take a user id (17 to 20 digits, or 28 letters and digits for old
 - **DMs:** `bot.dm.send(user, text)` and `bot.dm.sendToChat(chatId, text)` resolve the message id. Text is 1 to 400 characters (else `INVALID`), and a link makes it throw `LINK_DROPPED`. `bot.dm.history(user, limit = 20)` is oldest first, `bot.dm.inbox(limit = 20)` lists conversations.
 - A `DirectMessage` (`dm.message`) is `{ id, chatId, group, from, kind, text, game, reply(text) }`. `text` is null for anything but text messages. `reply` answers in the same chat.
 - **Friends** (Bot): `bot.friends.list()` resolves `{ friends, incoming }`, each friend a `Friend` `{ id, name, online, status, room }`. `accept(user)`, `decline(user)`, `remove(user)`. `invite(user, roomId)` resolves `{ delivered, reason }`, throws `BOT_OFF` without Bot. `bot.friends.online` is a live map of id to `{ name, status, room }`, refilled each time the list arrives.
-- **Friends ready:** the server sends the friends online a moment after the live connection opens. Each time that list arrives (on the first connection and every reconnect), `friends.ready` fires with it as `Friend[]` (`online` true). `await bot.friends.ready()` resolves the current connection's list, waiting for it when it hasn't arrived yet. Without Bot no list comes: `ready()` resolves `[]` at once and `friends.ready` doesn't fire. `ready()` rejects with `REALTIME_DOWN` when you connected with `realtime: false` or after the live connection closed for good (`close()`, `banned`, `REPLACED`).
+- **Friends ready:** the server sends the friends online a moment after the live connection opens. Each time that list arrives (on the first connection and every reconnect), `friends.ready` fires with it as `Friend[]` (`online` true). `await bot.friends.ready()` resolves the current connection's list, waiting for it when it hasn't arrived yet. Without Bot no list comes: `ready()` resolves `[]` at once and `friends.ready` doesn't fire. `ready()` rejects with `REALTIME_DOWN` when you connected with `realtime: false` or after the live connection closed for good (`close()`, `banned`).
 - **Comments:** `bot.comments.list(user?, limit = 20)` resolves `{ total, canComment, threads }`, each thread with `replies`. Posting needs Bot: `bot.comments.post(user, text)` and `comment.reply(text)` or `bot.comments.reply(comment, text)`, 1 to 500 characters. `bot.comments.delete(comment)` deletes a comment you wrote or any comment on your own profile (a thread goes with its replies). `bot.comments.pin(comment, on = true)` pins or unpins a comment on your own profile and resolves whether it's pinned; one comment is pinned at a time, and replies can't be. Both take a `Comment` or its id.
 - **Notifications:** `bot.notifications.list()`, newest first. New ones fire `notification`.
 - **Notify** (Events): `bot.notify(user, text)` sends an in-game notification (never Discord) to a player who installed the application. Without Events it throws `EVENTS_OFF`, and text over 200 characters throws `INVALID`.
@@ -874,7 +874,7 @@ Everything throws `WordBombError` with a `code` (and `status` and `retryAfterMs`
 | `BOTS_DISABLED` | An admin switched bots off for the whole site (login answered 503, or a connection closed with 4503). Token refreshes keep retrying every 30 seconds and the connections every minute by themselves. |
 | `ALREADY_IN_ROOM` | The server still holds your seat in that room. |
 | `ROOM_NOT_FOUND` / `JOIN_FAILED` / `KICKED` / `NOT_IN_ROOM` | Room problems. `NOT_IN_ROOM` also means a closed room, chat game or hosted game, or a room whose key hasn't arrived yet. |
-| `REPLACED` | Another process connected with the same key. When it took the live connection, this one stopped getting DMs, invites, commands, chat games and watched rooms, and `bot.words` stopped working. When it took the game connection (`status` 4001), this one stopped hosting games, feeding prompts and checking words. Run one process per key. |
+| `REPLACED` | Another process connected with the same key. When it took the live connection, this one gets no DMs, invites, commands, chat games, watched rooms or `bot.words`, and picks its chat games and watched rooms back up like after any reconnect. When it took the game connection (`status` 4001), this one stopped hosting games, feeding prompts and checking words. Either way it takes the connection back a minute later (`retryAfterMs` 60000), so two processes on one key keep taking it from each other. Run one process per key. |
 | `REALTIME_DOWN` / `TIMEOUT` | The live connection is reconnecting; try again shortly. Calls made while it connects wait up to 8 seconds first. `TIMEOUT` also means an interaction's answer window passed, a language `check` took over 1.5 seconds, or `game.end` got no answer within 8 seconds. |
 | `LINK_DROPPED` | DMs can't contain links. |
 | `HTTP` | Anything else. `status` is set. |
@@ -885,7 +885,7 @@ Everything throws `WordBombError` with a `code` (and `status` and `retryAfterMs`
 claude mcp add wordbomb -e WORDBOMB_KEY=wbb_... -- npx -y @wordbombio/sdk mcp
 ```
 
-Or use the `.mcp.json` that `init` writes. The server loads `.env` from the folder it starts in, so it uses the same key, target and language as your application. Run one of them at a time: a second process on the same key takes over the live connection, and the first gets `REPLACED`.
+Or use the `.mcp.json` that `init` writes. The server loads `.env` from the folder it starts in, so it uses the same key, target and language as your application. Run one of them at a time: a second process on the same key takes over the live connection, and the first gets `REPLACED` and takes it back a minute later.
 
 - Autoplay is on in every room from the start, so turns get answered while the agent thinks.
 - `autoplay` takes `on` and a `typing` object (see Typing) that `submit_word` and `answer_turn` use too. Both of those also take a `typing` override for one answer.

@@ -274,7 +274,7 @@ export class WordBomb extends Emitter<BotEvents> {
       this.emit("realtime.down", info);
     });
     rt.on("banned", () => this.cutOff());
-    rt.on("replaced", () => this.replaced());
+    rt.on("replaced", ({ retryInMs }) => this.replaced(retryInMs));
     rt.on("closed", () => this.chatGames.closeAll());
     rt.connect();
   }
@@ -299,10 +299,8 @@ export class WordBomb extends Emitter<BotEvents> {
     this.emit("banned", undefined);
   }
 
-  private replaced(): void {
-    this.chatGames.closeAll();
-    this.watched.closeAll();
-    this.fail(new WordBombError("REPLACED", "another process opened the live connection with this key, so this one stopped getting DMs, invites, commands, chat games and watched rooms, and bot.words stopped working. Run one process per key"));
+  private replaced(retryInMs: number): void {
+    this.fail(new WordBombError("REPLACED", "another process opened the live connection with this key, so this one gets no DMs, invites, commands, chat games, watched rooms or bot.words until it takes the connection back in a minute. Run one process per key", undefined, retryInMs));
   }
 
   private fail(e: unknown): void {

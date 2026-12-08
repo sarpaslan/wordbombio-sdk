@@ -310,18 +310,29 @@ describe("app link", () => {
     assert.deepEqual(codes(errors), ["RATE_LIMITED", "BOTS_DISABLED", "BOTS_DISABLED"]);
   });
 
-  it("stops for good with REPLACED when another process takes the link over (4001)", (t) => {
+  it("takes the link back a minute after another process took it over (4001), with REPLACED each time", (t) => {
     const { net, link, errors, downs, closes } = setup(t);
     link.use("bot.mode hosts games");
     net.open();
-    net.drop(4001);
-    t.mock.timers.tick(120_000);
-    link.connect();
-    assert.equal(downs(), 0);
-    assert.equal(closes(), 1, "it closes for good, which stops games, prompts and checks");
-    assert.deepEqual(codes(errors), ["REPLACED"]);
-    assert.equal((errors[0] as WordBombError).status, 4001);
-    assert.equal(net.sockets.length, 1);
+    for (const round of [1, 2]) {
+      net.drop(4001);
+      assert.equal(downs(), round);
+      assert.equal(closes(), 0, "it never closes for good, so a stray second process can't stop hosting forever");
+      const count = net.sockets.length;
+      t.mock.timers.tick(59_999);
+      assert.equal(net.sockets.length, count);
+      t.mock.timers.tick(1);
+      assert.equal(net.sockets.length, count + 1);
+      net.open();
+    }
+    assert.deepEqual(codes(errors), ["REPLACED", "REPLACED"]);
+    assert.deepEqual(
+      errors.map((e) => (e instanceof WordBombError ? [e.status, e.retryAfterMs] : [])),
+      [
+        [4001, 60_000],
+        [4001, 60_000],
+      ],
+    );
   });
 
   it("stops with FORBIDDEN when the server refuses the link (4403), and tries again once the toggles change", async (t) => {

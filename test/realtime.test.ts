@@ -86,4 +86,28 @@ describe("realtime connection", () => {
     t.mock.timers.tick(60_000);
     assert.equal(next.sent.length, 0, "no pings after close");
   });
+
+  it("takes the connection back a minute after another process replaced it (4001 or 4009)", (t) => {
+    const { rt, socket, downs, ups } = setup(t);
+    const replaced: number[] = [];
+    rt.on("replaced", ({ retryInMs }) => replaced.push(retryInMs));
+    let current = socket;
+    for (const [round, code] of [4001, 4009].entries()) {
+      current.onclose?.({ code });
+      assert.equal(replaced.length, round + 1);
+      assert.deepEqual(downs[round], { code, retryInMs: 60_000 });
+      assert.equal(rt.isOpen, false);
+      t.mock.timers.tick(59_999);
+      assert.equal(FakeSocket.all.length, round + 1);
+      t.mock.timers.tick(1);
+      const next = FakeSocket.all[round + 1];
+      assert.ok(next, "a new connection was opened");
+      next.push({ e: "ready" });
+      assert.equal(rt.isOpen, true);
+      current = next;
+    }
+    assert.deepEqual(replaced, [60_000, 60_000]);
+    assert.equal(ups(), 3);
+    rt.close();
+  });
 });

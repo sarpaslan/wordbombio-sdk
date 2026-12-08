@@ -46,7 +46,7 @@ export interface RealtimeEvents {
   up: void;
   down: { code: number; retryInMs: number };
   banned: void;
-  replaced: void;
+  replaced: { retryInMs: number };
   closed: void;
 }
 
@@ -100,12 +100,10 @@ export class Realtime extends Emitter<RealtimeEvents> {
       this.emit("banned", undefined);
       return;
     }
-    if (code === REALTIME_CLOSE.REPLACED || code === REALTIME_CLOSE.REPLACED_ELSEWHERE) {
-      this.emit("replaced", undefined);
-      return;
-    }
+    const replaced = code === REALTIME_CLOSE.REPLACED || code === REALTIME_CLOSE.REPLACED_ELSEWHERE;
+    if (replaced) this.emit("replaced", { retryInMs: PAUSED_RETRY });
     const expired = code === REALTIME_CLOSE.TOKEN_EXPIRED;
-    const paused = code === REALTIME_CLOSE.BENCHED || code === REALTIME_CLOSE.BOTS_OFF;
+    const paused = replaced || code === REALTIME_CLOSE.BENCHED || code === REALTIME_CLOSE.BOTS_OFF;
     let delay = paused ? PAUSED_RETRY : this.backoff;
     if (!paused) this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF);
     if (expired && !this.fastRetryUsed) {
