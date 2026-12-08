@@ -656,7 +656,7 @@ describe("bot.words.pool", () => {
     for (let i = 0; i < 3; i++) await settle();
   });
 
-  it("keeps rolling from Words after a short roll that didn't check the whole window, or from an older Words that doesn't say", async () => {
+  it("rolls once per half its size after a short roll that didn't check the whole window, or from an older Words that doesn't say", async () => {
     const window = Array.from({ length: 5 }, (_, i) => `W${i}`);
     const cut = rolling((query) => ({ ...windowOf(() => window)(query), all: false }));
     const older = { calls: 0, syllables: async (query: SyllableQuery) => (older.calls++, windowOf(() => window)(query).rolls) };
@@ -669,7 +669,37 @@ describe("bot.words.pool", () => {
         assert.ok(pool.take("en-US"));
         await settle();
       }
-      assert.equal(count(), 21, "every refill asks Words");
+      assert.equal(count(), 6, "a call every 4 takes, and what it rolled before in between");
+    }
+  });
+
+  it("spends no more calls on a wide window that rolls short by chance than on any wide window, and hands out what it finds first", async () => {
+    const total = 5_000;
+    for (const every of [10, 25, 40]) {
+      const fits = Array.from({ length: total / every }, (_, i) => `S${i * every}`);
+      const { calls, words, failed } = rolling((query) => {
+        const skip = new Set(query.exclude);
+        const rolls: SyllableRoll[] = [];
+        for (let k = 0; k < 600 && rolls.length < query.n; k++) {
+          const p = Math.floor(Math.random() * total);
+          if (p % every || skip.has(`S${p}`) || rolls.some((roll) => roll.syllable === `S${p}`)) continue;
+          rolls.push({ syllable: `S${p}`, count: 1 });
+        }
+        return { rolls, all: false };
+      });
+      const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
+      await pool.ready("en-US");
+      await settle();
+      const before = calls.length;
+      const first = new Set<string>();
+      for (let i = 0; i < 1_000; i++) {
+        const syllable = pool.take("en-US")?.syllable;
+        assert.ok(syllable, `1 in ${every}: take ${i}`);
+        if (i < 100) first.add(syllable);
+        await settle();
+      }
+      assert.ok(calls.length - before <= 63, `1 in ${every}: ${calls.length - before} calls for 1000 takes`);
+      assert.ok(first.size >= Math.min(90, fits.length * 0.4), `1 in ${every}: ${first.size} different in the first 100 takes`);
     }
   });
 
@@ -738,7 +768,7 @@ describe("bot.words.pool", () => {
         assert.ok(pool.take("en-US"), `all ${all}`);
         await settle();
       }
-      assert.equal(rt.frames("am:words").length, all ? 1 : 11, `all ${all}`);
+      assert.equal(rt.frames("am:words").length, all ? 1 : 3, `all ${all}`);
     }
   });
 

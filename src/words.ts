@@ -572,7 +572,7 @@ export class RollPool implements SyllablePool {
     } else {
       if (!lane.queue.length && lane.short) this.deal(lane, 1);
       if (lane.queue.length) for (const waiter of lane.waiters.splice(0)) waiter.resolve();
-      if (lane.busy || lane.queue.length > this.capacity / 2) return;
+      if (lane.busy || (lane.short && lane.queue.length ? lane.since < this.capacity / 2 : lane.queue.length > this.capacity / 2)) return;
     }
     const now = this.clock.now();
     if (now < this.stopUntil) {
