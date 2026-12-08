@@ -306,6 +306,7 @@ const POOL_SIZE = 32;
 const POOL_MIN = 8;
 const POOL_MAX = 128;
 const POOL_CALL = 32;
+const POOL_CHECK = POOL_CALL - 1;
 const POOL_TAKEN = 200;
 const POOL_KNOWN = 400;
 const POOL_RECHECK = 250;
@@ -590,6 +591,15 @@ export class RollPool implements SyllablePool {
     }
     lane.busy = true;
     const n = lane.local ? POOL_CALL : Math.min(POOL_CALL, this.capacity - lane.queue.length);
+    const exclude = lane.local ? this.checked(lane) : this.skipped(lane);
+    const epoch = lane.epoch;
+    Promise.resolve()
+      .then(() => this.roll({ ...this.query, language: lane.language, n, exclude }))
+      .then((batch) => this.filled(lane, batch, n, epoch, new Set(exclude)))
+      .catch((e: unknown) => this.missed(lane, e));
+  }
+
+  private skipped(lane: PoolLane): string[] {
     const queued = lane.queue.map((roll) => roll.syllable);
     const skipped = new Set(queued);
     const recent: string[] = [];
@@ -599,12 +609,12 @@ export class RollPool implements SyllablePool {
       skipped.add(syllable);
       recent.push(syllable);
     }
-    const exclude = [...recent.reverse(), ...queued];
-    const epoch = lane.epoch;
-    Promise.resolve()
-      .then(() => this.roll({ ...this.query, language: lane.language, n, exclude }))
-      .then((batch) => this.filled(lane, batch, n, epoch))
-      .catch((e: unknown) => this.missed(lane, e));
+    return [...recent.reverse(), ...queued];
+  }
+
+  private checked(lane: PoolLane): string[] {
+    const room = Math.min(SYLLABLES_EXCLUDE, lane.known.size - POOL_CHECK);
+    return room > 0 ? [...lane.known.keys()].slice(-room) : [];
   }
 
   private async roll(query: SyllableQuery): Promise<SyllableBatch> {
@@ -612,25 +622,37 @@ export class RollPool implements SyllablePool {
     return { rolls: await this.words.syllables(query), all: false };
   }
 
-  private filled(lane: PoolLane, { rolls, all }: SyllableBatch, n: number, epoch: number): void {
+  private filled(lane: PoolLane, { rolls, all }: SyllableBatch, n: number, epoch: number, excluded: ReadonlySet<string>): void {
     lane.busy = false;
     lane.since = 0;
     const stale = epoch !== lane.epoch;
-    const queued = new Set(lane.queue.map((roll) => roll.syllable));
+    const short = rolls.length < n;
+    const whole = all && short && !stale;
+    if (whole) {
+      const fits = new Set([...excluded, ...rolls.map((roll) => roll.syllable)]);
+      for (const syllable of [...lane.known.keys()]) if (!fits.has(syllable)) lane.known.delete(syllable);
+      lane.queue = lane.queue.filter((roll) => fits.has(roll.syllable));
+    }
     for (const roll of rolls) {
       lane.known.delete(roll.syllable);
       lane.known.set(roll.syllable, roll);
       if (lane.known.size > POOL_KNOWN) lane.known.delete(lane.known.keys().next().value ?? "");
-      if (queued.has(roll.syllable) || lane.queue.length >= this.capacity) continue;
-      queued.add(roll.syllable);
-      lane.queue.push(roll);
     }
-    const short = rolls.length < n;
-    const local = all && short && !stale && lane.known.size > 0;
+    const local = whole && lane.known.size > 0;
     lane.short = short && !stale;
     if (local !== lane.local) lane.order.length = 0;
     lane.local = local;
-    if (local) this.deal(lane);
+    if (local) {
+      this.deal(lane);
+    } else {
+      const queued = new Set(lane.queue.map((roll) => roll.syllable));
+      for (const roll of rolls) {
+        if (lane.queue.length >= this.capacity) break;
+        if (queued.has(roll.syllable)) continue;
+        queued.add(roll.syllable);
+        lane.queue.push(roll);
+      }
+    }
     if (!lane.queue.length) {
       if (stale) this.fill(lane);
       else this.missed(lane, new WordBombError("NOT_FOUND", `bot.words.pool: no syllable in ${lane.language} fits the pool's query right now`));

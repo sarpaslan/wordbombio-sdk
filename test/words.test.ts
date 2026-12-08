@@ -569,7 +569,7 @@ describe("bot.words.pool", () => {
       taken.push(pool.take("ja-JP")?.syllable ?? "");
       await settle();
     }
-    assert.deepEqual(taken.slice(0, 3), all);
+    assert.deepEqual(new Set(taken.slice(0, 3)), new Set(all));
     assert.equal(taken.length, 250, "it asks Words again 250 takes after the last call");
     assert.equal(calls[1]?.n, 32);
     assert.ok(taken.every((syllable, i) => syllable && syllable !== taken[i - 1]), "never the same syllable twice in a row");
@@ -579,6 +579,35 @@ describe("bot.words.pool", () => {
     const empty = syllablePool(none.words, { difficulty: [0, 0.000001] }, none.failed);
     await assert.rejects(empty.ready("en-US"), isCode("NOT_FOUND", /no syllable in en-US fits the pool's query right now/));
     assert.equal(none.errors.length, 1);
+  });
+
+  it("drops the syllables a check no longer finds in the window, the whole window at once when it is small", async () => {
+    for (const [width, size, takes] of [[17, 32, 260], [100, 32, 1_300], [200, 128, 2_300]] as const) {
+      let window = Array.from({ length: width }, (_, i) => `W${i}`);
+      const { calls, words, failed } = rolling(windowOf(() => window));
+      const pool = syllablePool(words, { difficulty: [0, 1], size }, failed);
+      await pool.ready("en-US");
+      for (let i = 0; i < 400; i++) {
+        pool.take("en-US");
+        await settle();
+      }
+      const gone = new Set(window.filter((_, i) => i % 7 === 3));
+      window = window.filter((syllable) => !gone.has(syllable));
+      const before = calls.length;
+      for (let i = 0; i < takes; i++) {
+        pool.take("en-US");
+        await settle();
+      }
+      const late: string[] = [];
+      for (let i = 0; i < 300; i++) {
+        const syllable = pool.take("en-US")?.syllable;
+        assert.ok(syllable, `width ${width}`);
+        late.push(syllable);
+        await settle();
+      }
+      assert.deepEqual(late.filter((syllable) => gone.has(syllable)), [], `width ${width} size ${size}`);
+      assert.ok(calls.length - before <= Math.ceil((takes + 300) / 250) + 1, `width ${width} size ${size}: ${calls.length - before} calls`);
+    }
   });
 
   it("keeps dealing while a check is out", async () => {
@@ -670,8 +699,9 @@ describe("bot.words.pool", () => {
     let hold: Promise<void> | null = null;
     let release = () => {};
     const { calls, words, failed } = rolling(async (query) => {
-      if (hold) await hold;
-      return windowOf(() => window)(query);
+      if (!hold) return windowOf(() => window)(query);
+      await hold;
+      return { rolls: [], all: true };
     });
     const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed);
     await pool.ready("en-US");
