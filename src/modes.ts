@@ -14,6 +14,7 @@ const SYNC_MS = 100;
 const SYNC_MIN = 50;
 const SYNC_MAX = 1000;
 const RANKING_MAX = 64;
+const SCORE_MAX = 1_000_000_000;
 const EVENT_WAIT_MS = 1000;
 const DROP_STREAK_MS = 2000;
 const DROP_BACKOFF_MS = 250;
@@ -98,6 +99,12 @@ export interface HostedGameEvents<S extends object = Shape, V extends object = S
 
 export interface EmitOptions {
   to?: string | Iterable<string>;
+}
+
+export interface MatchResult {
+  ranking: Iterable<string>;
+  outcome?: "win" | "loss";
+  scores?: Readonly<Record<string, number>> | ReadonlyMap<string, number>;
 }
 
 interface SeatBudget {
@@ -217,6 +224,35 @@ function attempt(fn: () => unknown, failed: (e: unknown) => void): void {
   } catch (e) {
     failed(e);
   }
+}
+
+function rankingOf(ranking: unknown): string[] {
+  const rule = `is a list of up to ${RANKING_MAX} distinct session ids, best first`;
+  if (typeof ranking !== "object" || ranking === null || !(Symbol.iterator in ranking)) throw invalid("ranking", rule);
+  const r = [...(ranking as Iterable<unknown>)];
+  if (r.length > RANKING_MAX || r.some((sid) => typeof sid !== "string" || !sid) || new Set(r).size !== r.length) throw invalid("ranking", rule);
+  return r as string[];
+}
+
+function scoresOf(scores: unknown, ranked: readonly string[]): Record<string, number> | undefined {
+  if (scores === undefined) return undefined;
+  const entries = scores instanceof Map ? [...scores] : isObject(scores) ? Object.entries(scores) : null;
+  if (!entries) throw invalid("scores", "is an object or a Map from session id to score");
+  const all = new Map<string, number>();
+  for (const [sid, score] of entries) {
+    if (typeof sid !== "string") throw invalid("scores", "is keyed by session ids");
+    if (typeof score !== "number" || !Number.isInteger(score) || Math.abs(score) > SCORE_MAX) throw invalid(`scores.${sid}`, `is a whole number from ${-SCORE_MAX} to ${SCORE_MAX}`);
+    all.set(sid, score);
+  }
+  const out: Record<string, number> = {};
+  let n = 0;
+  for (const sid of ranked) {
+    const score = all.get(sid);
+    if (score === undefined) continue;
+    out[sid] = score;
+    n++;
+  }
+  return n ? out : undefined;
 }
 
 function checkMs(ms: number, min: number): void {
@@ -410,14 +446,25 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     return true;
   }
 
-  async end(ranking: Iterable<string>): Promise<void> {
+  async end(result: MatchResult): Promise<void> {
     if (!this.open) throw new WordBombError("NOT_IN_ROOM", `game ${this.key} is closed`);
-    const r = [...ranking];
-    if (r.length > RANKING_MAX || r.some((sid) => typeof sid !== "string" || !sid) || new Set(r).size !== r.length) {
-      throw invalid("ranking", `is a list of up to ${RANKING_MAX} distinct session ids, best first`);
-    }
+    if (!isObject(result)) throw invalid("end", "takes { ranking, outcome, scores }, and abort() ends a match with no results");
+    const { outcome } = result;
+    if (outcome !== undefined && outcome !== "win" && outcome !== "loss") throw invalid("outcome", 'is "win", "loss" or left out');
+    const r = rankingOf(result.ranking);
+    if (!r.length && outcome !== "loss") throw invalid("ranking", 'is empty, which only an outcome of "loss" may be. abort() ends a match with no results');
+    const sc = scoresOf(result.scores, r);
+    await this.finish({ k: this.key, r, ...(outcome ? { out: outcome } : {}), ...(sc ? { sc } : {}) });
+  }
+
+  async abort(): Promise<void> {
+    if (!this.open) throw new WordBombError("NOT_IN_ROOM", `game ${this.key} is closed`);
+    await this.finish({ k: this.key, r: [] });
+  }
+
+  private async finish(body: Record<string, unknown>): Promise<void> {
     this.flush();
-    const reply = await this.ctx.link.request("end", { k: this.key, r });
+    const reply = await this.ctx.link.request("end", body);
     if (reply.ok !== true) throw refusal("end", reasonOf(reply));
   }
 

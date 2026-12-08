@@ -3,7 +3,7 @@ import { describe, it, type TestContext } from "node:test";
 import type { WordBomb } from "../src/bot.js";
 import { WordBombError } from "../src/errors.js";
 import { AppLink } from "../src/link.js";
-import { HostedGames, type HostedGame, type HostedGameEvents } from "../src/modes.js";
+import { HostedGames, type HostedGame, type HostedGameEvents, type MatchResult } from "../src/modes.js";
 import type { OptionDefs } from "../src/options.js";
 import { applyPatch, type Patch } from "../src/patch.js";
 import type { Capabilities } from "../src/session.js";
@@ -702,20 +702,60 @@ describe("HostedGame", () => {
     const { net, open } = await setup(t);
     const game = open();
     game.state.over = true;
-    await game.end(["s2", "s1"]);
+    await game.end({ ranking: ["s2", "s1"] });
     assert.deepEqual(
       net.sent.map((f) => f.e),
       ["state", "end"],
     );
     assert.deepEqual(net.frames("end"), [{ k: "K1", r: ["s2", "s1"] }]);
-    await game.end([]);
+    await game.abort();
     assert.deepEqual(net.frames("end")[1], { k: "K1", r: [] });
     net.reply = () => ({ ok: false, reason: "limited" });
-    await assert.rejects(game.end(["s1"]), { code: "RATE_LIMITED" });
+    await assert.rejects(game.end({ ranking: ["s1"] }), { code: "RATE_LIMITED" });
+    await assert.rejects(game.abort(), { code: "RATE_LIMITED" });
     net.reply = () => ({ ok: false, reason: "stopped" });
-    await assert.rejects(game.end(["s1"]), isCode("INVALID", /no match is running/));
-    await assert.rejects(game.end(["s1", "s1"]), { code: "INVALID" });
-    await assert.rejects(game.end(Array.from({ length: 65 }, (_, i) => `p${i}`)), { code: "INVALID" });
+    await assert.rejects(game.end({ ranking: ["s1"] }), isCode("INVALID", /no match is running/));
+  });
+
+  it("sends a co-op outcome and the ranked players' scores", async (t) => {
+    const { net, open } = await setup(t);
+    const game = open({ players: [ANN, BOB, CEM] });
+    await game.end({ ranking: new Set(["s3", "s1"]), outcome: "win", scores: { s1: 40, s3: -5, s2: 99 } });
+    await game.end({ ranking: ["s1"], outcome: "loss", scores: new Map([["s1", 1_000_000_000], ["gone", 3]]) });
+    await game.end({ ranking: [], outcome: "loss", scores: { s1: 2 } });
+    await game.end({ ranking: ["s2"], scores: { s1: 5 } });
+    assert.deepEqual(net.frames("end"), [
+      { k: "K1", r: ["s3", "s1"], out: "win", sc: { s3: -5, s1: 40 } },
+      { k: "K1", r: ["s1"], out: "loss", sc: { s1: 1_000_000_000 } },
+      { k: "K1", r: [], out: "loss" },
+      { k: "K1", r: ["s2"] },
+    ]);
+  });
+
+  it("checks the result before sending", async (t) => {
+    const { net, open } = await setup(t);
+    const game = open();
+    const refused: Array<[unknown, RegExp]> = [
+      [["s1"], /^end takes \{ ranking, outcome, scores \}, and abort\(\) ends a match with no results/],
+      [undefined, /^end takes/],
+      [{}, /^ranking is a list of up to 64 distinct session ids, best first/],
+      [{ ranking: "s1" }, /^ranking is a list/],
+      [{ ranking: ["s1", "s1"] }, /^ranking is a list/],
+      [{ ranking: ["s1", ""] }, /^ranking is a list/],
+      [{ ranking: ["s1", 2] }, /^ranking is a list/],
+      [{ ranking: Array.from({ length: 65 }, (_, i) => `p${i}`) }, /^ranking is a list/],
+      [{ ranking: [] }, /^ranking is empty, which only an outcome of "loss" may be. abort\(\) ends a match with no results/],
+      [{ ranking: [], outcome: "win" }, /^ranking is empty/],
+      [{ ranking: ["s1"], outcome: "draw" }, /^outcome is "win", "loss" or left out/],
+      [{ ranking: ["s1"], scores: [["s1", 1]] }, /^scores is an object or a Map from session id to score/],
+      [{ ranking: ["s1"], scores: 5 }, /^scores is an object or a Map/],
+      [{ ranking: ["s1"], scores: { s1: 1.5 } }, /^scores\.s1 is a whole number from -1000000000 to 1000000000/],
+      [{ ranking: ["s1"], scores: { s2: 1_000_000_001 } }, /^scores\.s2 is a whole number/],
+      [{ ranking: ["s1"], scores: { s1: Number.NaN } }, /^scores\.s1 is a whole number/],
+      [{ ranking: ["s1"], scores: new Map([[1, 1]]) }, /^scores is keyed by session ids/],
+    ];
+    for (const [result, message] of refused) await assert.rejects(game.end(result as MatchResult), isCode("INVALID", message), JSON.stringify(result));
+    assert.deepEqual(net.frames("end"), []);
   });
 
   it("queues one-shot events and sends them after the state and views of the same tick", async (t) => {
@@ -937,7 +977,8 @@ describe("HostedGame", () => {
     t.mock.timers.tick(500);
     assert.deepEqual(net.sent, []);
     assert.equal(game.emit("dg-hit"), false);
-    await assert.rejects(game.end([]), { code: "NOT_IN_ROOM" });
+    await assert.rejects(game.end({ ranking: ["s1"] }), { code: "NOT_IN_ROOM" });
+    await assert.rejects(game.abort(), { code: "NOT_IN_ROOM" });
     open();
     assert.equal(opened.length, 2);
     assert.notEqual(opened[1], game);
@@ -1169,7 +1210,7 @@ describe("the AGENTS.md game example", () => {
       }
       const signal = game.signal;
       const finish = () => {
-        game.end(ranking(game)).catch(() => {
+        game.end({ ranking: ranking(game) }).catch(() => {
           if (!signal.aborted) game.after(3_000, finish);
         });
       };
@@ -1251,7 +1292,7 @@ describe("events, ending and uploads", () => {
     const { net, open } = await setup(t);
     const game = open();
     net.drop(1006);
-    await assert.rejects(game.end(["s1"]), { code: "GAME_SERVER_DOWN" });
+    await assert.rejects(game.end({ ranking: ["s1"] }), { code: "GAME_SERVER_DOWN" });
   });
 
   it("waits as long as the upload limit asks before trying again", async (t) => {
@@ -1310,7 +1351,7 @@ describe("the README game example", () => {
       }
       const signal = game.signal;
       const finish = () => {
-        game.end(ranking()).catch(() => {
+        game.end({ ranking: ranking() }).catch(() => {
           if (!signal.aborted) game.after(3_000, finish);
         });
       };
