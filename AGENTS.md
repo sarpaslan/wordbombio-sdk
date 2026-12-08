@@ -613,7 +613,8 @@ With `typeof options` in the game's type, `game.options` is `{ rounds: number; s
 `bot.mode` checks all of it before anything is sent and throws `INVALID` naming the field and the rule. The game server also runs every label through Word Bomb's chat filter: when the filter would change one, `error` fires with `INVALID` naming that label, like `options.speed.label.fr ("...")`, and no game opens until you change it and restart the process.
 
 - `game.options` is a frozen object with a value for every option. A room the host never changed, a room on an older game server, and every room after a game server restart have the defaults.
-- Hosts change options only between matches, so a running match never sees them move. `options` fires with `{ game, options, previous }` when they change, and also when the process comes back with options that no longer fit a room's values: those go back to their defaults.
+- Hosts change options only between matches. `options` fires with `{ game, options, previous }` when a game's values change: the host changed them, or the game came back from a reconnect with other values (the host changed them while the process was away, or a game server restart put them back to the defaults).
+- When the process comes back during a match with a different options list, the room fits its values to the new list at once, keeping each value that still fits and setting the rest to its default. A resumed game opens with those values, and a game the process still had open gets an `options` event in the middle of its match. Apart from that, values never move during a match.
 - Clients read the values too, as `wb.options` (see Your client).
 
 ### Words for games
