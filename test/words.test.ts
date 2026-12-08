@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { WordBombError } from "../src/errors.js";
-import { syllablePool, WordsClient, type SyllableQuery, type SyllableRoll } from "../src/words.js";
+import { syllablePool, WordsClient, type SyllablePool, type SyllableQuery, type SyllableRoll } from "../src/words.js";
 import { FakeRealtime, fakeSession } from "./fakes.js";
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -359,20 +359,29 @@ describe("bot.words.pool", () => {
     assert.equal(pool.take("en-US")?.syllable, "AN");
   });
 
-  it("excludes what is queued and the last 200 it handed out", async () => {
-    const { calls, words, failed } = rolling();
-    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed);
-    await pool.ready("en-US");
-    const taken: string[] = [];
-    for (let i = 0; i < 300; i++) {
-      const roll = pool.take("en-US");
-      if (roll) taken.push(roll.syllable);
-      await settle();
+  it("excludes everything queued and as many of the newest syllables it handed out as fit in 200", async () => {
+    for (const size of [8, 32, 128]) {
+      const taken: string[] = [];
+      const seen: Array<{ exclude: string[]; taken: string[]; queued: number }> = [];
+      let pool: SyllablePool | null = null;
+      const { words, failed } = rolling((query, call) => {
+        seen.push({ exclude: [...(query.exclude ?? [])], taken: [...taken], queued: pool?.size("en-US") ?? 0 });
+        return Array.from({ length: query.n }, (_, i) => ({ syllable: `S${call}-${i}`, count: 1 }));
+      });
+      pool = syllablePool(words, { difficulty: [0, 1], size }, failed);
+      await pool.ready("en-US");
+      for (let i = 0; i < 400; i++) {
+        const roll = pool.take("en-US");
+        if (roll) taken.push(roll.syllable);
+        await settle();
+      }
+      const last = seen.at(-1)!;
+      const recent = 200 - last.queued;
+      assert.ok(last.queued >= size / 2, `size ${size}`);
+      assert.equal(last.exclude.length, 200, `size ${size}`);
+      assert.deepEqual(last.exclude.slice(0, recent), last.taken.slice(-recent), `size ${size}: the newest syllables handed out`);
+      assert.ok(last.exclude.slice(recent).every((syllable) => !last.taken.includes(syllable)), `size ${size}: then the whole queue`);
     }
-    const last = calls.at(-1)!;
-    const queued = new Set(last.exclude ? [...last.exclude].slice(200) : []);
-    assert.equal([...(last.exclude ?? [])].length, 200 + queued.size);
-    assert.deepEqual([...(last.exclude ?? [])].slice(0, 200), taken.slice(-200));
   });
 
   it("backs off from 1 to 30 seconds after errors and reports each message once", async (t) => {

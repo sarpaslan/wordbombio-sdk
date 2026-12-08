@@ -543,7 +543,9 @@ class RollPool implements SyllablePool {
     lane.busy = true;
     lane.drained = false;
     const n = Math.min(POOL_CALL, this.capacity - lane.queue.length);
-    const exclude = [...lane.taken, ...lane.queue.map((roll) => roll.syllable)];
+    const queued = lane.queue.map((roll) => roll.syllable);
+    const room = Math.max(0, SYLLABLES_EXCLUDE - queued.length);
+    const exclude = [...lane.taken.slice(Math.max(0, lane.taken.length - room)), ...queued];
     Promise.resolve()
       .then(() => this.words.syllables({ ...this.query, language: lane.language, n, exclude }))
       .then((rolls) => this.filled(lane, rolls))
