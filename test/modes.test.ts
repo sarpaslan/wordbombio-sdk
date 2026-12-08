@@ -5,8 +5,8 @@ import { WordBombError } from "../src/errors.js";
 import { AppLink } from "../src/link.js";
 import { HostedGames, type HostedGame, type HostedGameEvents, type MatchResult } from "../src/modes.js";
 import type { OptionDefs } from "../src/options.js";
-import { solves } from "../src/words.js";
-import { createTestGame } from "@wordbombio/sdk/testing";
+import { solves, type SyllablePool } from "../src/words.js";
+import { createTestGame, createTestWords } from "@wordbombio/sdk/testing";
 import { applyPatch, type Patch } from "../src/patch.js";
 import type { Capabilities } from "../src/session.js";
 import { FakeNet, fakeSession, LIMITS, type Frame } from "./fakes.js";
@@ -1664,23 +1664,37 @@ export function typedOptions(bot: WordBomb): void {
   bot.mode({ client: "client", options: OPTIONS }, typedHandler);
 }
 
-export function poolExample(bot: WordBomb): void {
-  const pool = bot.words.pool({ difficulty: [0.5, 0.75] });
-
-  bot.mode<{ prompt: string }>({ client: new URL("./client", import.meta.url) }, (game) => {
-    game.state = { prompt: "" };
-    const next = () => {
-      game.state.prompt = pool.take(game.language, [game.state.prompt])?.syllable ?? game.state.prompt;
-    };
-    game.on("start", async () => {
-      await pool.ready(game.language);
-      next();
-    });
-    game.on("submit", ({ word, valid }) => {
-      if (valid && solves(word, game.state.prompt)) next();
-    });
+export const prompts = (pool: SyllablePool) => (game: HostedGame<{ prompt: string }>) => {
+  game.state = { prompt: "" };
+  const next = () => {
+    game.state.prompt = pool.take(game.language, [game.state.prompt])?.syllable ?? game.state.prompt;
+  };
+  game.on("start", async () => {
+    await pool.ready(game.language);
+    next();
   });
+  game.on("submit", ({ word, valid }) => {
+    if (valid && solves(word, game.state.prompt)) next();
+  });
+};
+
+export function poolExample(bot: WordBomb): void {
+  bot.mode({ client: new URL("./client", import.meta.url) }, prompts(bot.words.pool({ difficulty: [0.5, 0.75] })));
 }
+
+describe("the AGENTS.md pool example", () => {
+  it("plays the pool's prompts, a new one after each solve", async () => {
+    const t = createTestGame(prompts(createTestWords().pool({ difficulty: [0.5, 0.75] })), { players: [{ name: "Ann" }] });
+    t.start();
+    await t.settle();
+    assert.equal(t.game.state.prompt, "AA");
+    t.submit("s1", "aardvark");
+    assert.equal(t.game.state.prompt, "AB");
+    t.submit("s1", "xylophone");
+    assert.equal(t.game.state.prompt, "AB");
+    assert.deepEqual(t.errors, []);
+  });
+});
 
 describe("mode options", () => {
   async function hosting(t: TestContext, options: unknown = OPTIONS) {

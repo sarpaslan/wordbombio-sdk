@@ -658,10 +658,12 @@ About `[0.5, 0.75]` plays like Word Bomb's usual prompts, `[0.75, 0.9]` is hard,
 
 **A pool of prompts.** `bot.words.pool(query)` keeps rolls ready, so a game takes its next prompt at once instead of waiting on a call:
 
-```ts
-const pool = bot.words.pool({ difficulty: [0.5, 0.75] });
+In `prompts.ts`:
 
-bot.mode<{ prompt: string }>({ client: new URL("./client", import.meta.url) }, (game) => {
+```ts
+import { solves, type HostedGame, type SyllablePool } from "@wordbombio/sdk";
+
+export const prompts = (pool: SyllablePool) => (game: HostedGame<{ prompt: string }>) => {
   game.state = { prompt: "" };
   const next = () => {
     game.state.prompt = pool.take(game.language, [game.state.prompt])?.syllable ?? game.state.prompt;
@@ -673,7 +675,13 @@ bot.mode<{ prompt: string }>({ client: new URL("./client", import.meta.url) }, (
   game.on("submit", ({ word, valid }) => {
     if (valid && solves(word, game.state.prompt)) next();
   });
-});
+};
+```
+
+And in `main.ts`, one pool for the whole process:
+
+```ts
+bot.mode({ client: new URL("./client", import.meta.url) }, prompts(bot.words.pool({ difficulty: [0.5, 0.75] })));
 ```
 
 - `query` is `{ kind, difficulty, count, length, real, common, size }`, like `syllables` (`kind` defaults to `"contains"`, and at least one of `count` and `difficulty`). `size` is how many rolls it keeps per language, 8 to 128, default 32. Make one pool per kind of prompt for the whole process, not one per game, and it serves every language.
@@ -812,9 +820,26 @@ test("the best scorer wins when time runs out, and a word counts once", () => {
 });
 ```
 
+A handler that awaits, like `prompts` from Words for games waiting on its pool, needs `await t.settle()` before the test looks at what that work did:
+
+```ts
+import { createTestGame, createTestWords } from "@wordbombio/sdk/testing";
+import { prompts } from "./prompts.js";
+
+test("plays the pool's prompts, a new one after each solve", async () => {
+  const t = createTestGame(prompts(createTestWords().pool({ difficulty: [0.5, 0.75] })), { players: [{ name: "Ann" }] });
+  t.start();
+  await t.settle();
+  assert.equal(t.game.state.prompt, "AA");
+  t.submit("s1", "aardvark");
+  assert.equal(t.game.state.prompt, "AB");
+});
+```
+
 `createTestGame(handler, { language, players, options, started })` opens one game. `language` is the room's (default `en-US`), `players` the ones in the room when it opens (`{ name, language, spectating }`), `options` is `{ defs, values }` (your definitions and the room's values, checked like `bot.mode` and the server check them), and `started: true` opens it mid-match. Then:
 
-- `game` is the `HostedGame`. `now()` is the test clock and `advance(ms)` moves it, running the timers that come due in order, intervals included. No real time passes and nothing runs until you advance.
+- `game` is the `HostedGame`. `now()` is the test clock and `advance(ms)` moves it, running the timers that come due in order, intervals included. No real time passes and no timer runs until you advance.
+- `await settle()` lets the handlers' pending async work at the current test time finish, without moving the clock: promise chains, like an awaited `pool.ready` or another call to `createTestWords`. Call it after anything that starts async work, and between `advance` calls when that work should land before the next timer.
 - `join(player)` adds a player and returns the `HostedPlayer`. Session ids are `s1`, `s2`, ... and user ids `u1`, `u2`, ..., in the order players arrive, the ones in `players` first. `leave(sid)` and `change(sid, { spectating, language })` fire `leave` and `change`.
 - `start()` and `stop()` start and stop a match like the room does. `setOptions(values)` changes options like a host, only between matches (else `INVALID`).
 - `input(sid, name, data?)` and `submit(sid, typed, verdict?)` send what `wb.send` and `wb.submit` would. `verdict` is `{ word, valid, folded, categories, data }`: by default `word` is `typed` trimmed and uppercased for that player's language and `valid` is true, so pass `valid: false` for a word the dictionary doesn't have.

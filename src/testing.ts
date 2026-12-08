@@ -32,6 +32,8 @@ const KEY = "TEST";
 const SYNC_MS = 100;
 const EVENT_WAIT_MS = 1000;
 const START = 1_000_000;
+const SETTLE_TURNS = 3;
+const nextTurn = globalThis.setImmediate;
 const NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const LIMITS: AppLimits = { frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64 };
@@ -76,6 +78,7 @@ export interface TestGame<S extends object = Shape, V extends object = Shape, O 
   readonly errors: readonly Error[];
   now(): number;
   advance(ms: number): void;
+  settle(): Promise<void>;
   join(player: TestPlayer): HostedPlayer;
   leave(sid: string): void;
   change(sid: string, next: { spectating?: boolean; language?: string }): HostedPlayer;
@@ -213,6 +216,10 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
 
   advance(ms: number): void {
     this.clock.advance(ms);
+  }
+
+  async settle(): Promise<void> {
+    for (let i = 0; i < SETTLE_TURNS; i++) await new Promise<void>((resolve) => nextTurn(() => resolve()));
   }
 
   join(player: TestPlayer): HostedPlayer {

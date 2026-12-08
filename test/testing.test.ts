@@ -134,6 +134,27 @@ describe("@wordbombio/sdk/testing", () => {
     assert.deepEqual(t.result, { ranking: [], outcome: "loss" });
   });
 
+  it("settles the handlers' pending async work without moving the clock", async () => {
+    const seen: string[] = [];
+    const words = createTestWords({ pick: async () => "PLUM" });
+    const t = createTestGame((game) => {
+      game.on("start", async () => {
+        const word = await words.pick({ length: [4, 4] });
+        await Promise.resolve();
+        seen.push(`${word} ${game.now()}`);
+        game.after(1_000, () => seen.push(`late ${game.now()}`));
+      });
+    });
+    const at = t.now();
+    t.start();
+    assert.deepEqual(seen, []);
+    await t.settle();
+    assert.deepEqual(seen, [`PLUM ${at}`]);
+    assert.equal(t.now(), at);
+    t.advance(1_000);
+    assert.deepEqual(seen, [`PLUM ${at}`, `late ${at + 1_000}`]);
+  });
+
   it("fires timers in time order, intervals included, and only up to the time advanced", () => {
     const seen: string[] = [];
     const t = createTestGame((game) => {
