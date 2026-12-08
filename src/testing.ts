@@ -39,6 +39,7 @@ const NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const RANKS = 100;
 const RANK_WORDS = 100;
+const POOL_SEED = 1;
 const LIMITS: AppLimits = { frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64 };
 
 export interface TestPlayer {
@@ -361,6 +362,17 @@ export interface TestWords extends Words {
   readonly errors: readonly Error[];
 }
 
+function seeded(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
 function letters(i: number): string {
   return `${ALPHABET[Math.floor(i / ALPHABET.length) % ALPHABET.length]}${ALPHABET[i % ALPHABET.length]}`;
 }
@@ -427,7 +439,7 @@ class FakeWords implements TestWords {
 
   pool(query: PoolQuery): SyllablePool {
     const clock: PoolClock = { now: () => this.clock.now(), after: (ms, fn) => this.clock.after(ms, fn) };
-    return syllablePool(this, query, (e) => this.errors.push(e instanceof Error ? e : new Error(String(e))), clock);
+    return syllablePool(this, query, (e) => this.errors.push(e instanceof Error ? e : new Error(String(e))), clock, seeded(POOL_SEED));
   }
 
   follow(clock: PoolClock): void {
