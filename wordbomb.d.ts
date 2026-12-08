@@ -18,8 +18,12 @@ interface WbVerdict {
   readonly categories: readonly string[];
 }
 
-interface WbEvents<State, View> {
-  ready: [wb: Wb<State, View>];
+type WbMatch = "contains" | "starts" | "ends";
+
+type WbOptionValues = Readonly<Record<string, string | number | boolean>>;
+
+interface WbEvents<State, View, Options = WbOptionValues> {
+  ready: [wb: Wb<State, View, Options>];
   state: [next: State | null, previous: State | null];
   view: [next: View | null, previous: View | null];
   players: [players: readonly WbPlayer[]];
@@ -30,11 +34,12 @@ interface WbEvents<State, View> {
   keys: [keys: Readonly<Record<string, string>>];
   event: [name: string, data: unknown];
   verdict: [verdict: WbVerdict];
+  options: [next: Readonly<Options>, previous: Readonly<Options> | null];
 }
 
-interface Wb<State = Record<string, unknown>, View = Record<string, unknown>> {
+interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Options = WbOptionValues> {
   readonly version: 1;
-  readonly ready: Promise<Wb<State, View>>;
+  readonly ready: Promise<Wb<State, View, Options>>;
   readonly me: WbPlayer | null;
   readonly players: readonly WbPlayer[];
   readonly state: State | null;
@@ -44,11 +49,16 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>> {
   readonly language: string;
   readonly volume: number;
   readonly keys: Readonly<Record<string, string>>;
+  readonly options: Readonly<Options>;
   readonly app: WbApp | null;
-  on<K extends keyof WbEvents<State, View>>(name: K, fn: (...args: WbEvents<State, View>[K]) => void): () => void;
-  once<K extends keyof WbEvents<State, View>>(name: K, fn: (...args: WbEvents<State, View>[K]) => void): () => void;
+  on<K extends keyof WbEvents<State, View, Options>>(name: K, fn: (...args: WbEvents<State, View, Options>[K]) => void): () => void;
+  once<K extends keyof WbEvents<State, View, Options>>(name: K, fn: (...args: WbEvents<State, View, Options>[K]) => void): () => void;
   event<T = unknown>(name: string, fn: (data: T) => void): () => void;
   player(sid: string): WbPlayer | null;
+  solves(word: string, prompt: string, match?: WbMatch): boolean;
+  categoryName(id: string): string;
+  languageName(code: string): string;
+  direction(code?: string): "ltr" | "rtl";
   now(): number;
   send(name: string, data?: unknown): void;
   submit(word: string, data?: unknown): void;
@@ -61,4 +71,6 @@ type WbState = WbTypes extends { state: infer S } ? S : Record<string, unknown>;
 
 type WbView = WbTypes extends { view: infer V } ? V : Record<string, unknown>;
 
-declare var wb: Wb<WbState, WbView>;
+type WbOptions = WbTypes extends { options: infer O } ? O : WbOptionValues;
+
+declare var wb: Wb<WbState, WbView, WbOptions>;

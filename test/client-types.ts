@@ -9,12 +9,28 @@ interface SeatView {
   secret: string;
 }
 
+interface RoomOptions {
+  level: "easy" | "hard";
+  rounds: number;
+  timer: boolean;
+}
+
 declare global {
   interface WbTypes {
     state: BoardState;
     view: SeatView;
+    options: RoomOptions;
   }
 }
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+const checks: [
+  Equal<typeof wb.options, Readonly<RoomOptions>>,
+  Equal<ReturnType<typeof wb.direction>, "ltr" | "rtl">,
+  Equal<Parameters<typeof wb.solves>[2], "contains" | "starts" | "ends" | undefined>,
+  Equal<Wb["options"], Readonly<Record<string, string | number | boolean>>>,
+] = [true, true, true, true];
 
 export async function typedClient(): Promise<number> {
   const ready = await wb.ready;
@@ -27,7 +43,14 @@ export async function typedClient(): Promise<number> {
   wb.on("volume", (volume) => volume * 2);
   wb.on("keys", (keys) => Object.keys(keys).length);
   wb.on("event", (name, data) => `${name}${String(data)}`);
-  wb.on("verdict", ({ typed, word, valid, categories }) => (valid ? `${typed}${word}${categories.join(",")}` : ""));
+  wb.on("verdict", ({ typed, word, valid, categories }) => (valid ? `${typed}${word}${categories.map((id) => wb.categoryName(id)).join(",")}` : ""));
+  wb.on("options", (next, previous) => {
+    const level: "easy" | "hard" = next.level;
+    return previous === null || previous.rounds !== next.rounds ? `${level}${next.rounds}${next.timer}` : "";
+  });
+  const solved: boolean = wb.solves("WALKING", "ALK") && wb.solves("WALKING", "WAL", "starts") && wb.solves("WALKING", "ING", "ends");
+  const dir: "ltr" | "rtl" = wb.direction();
+  const named = `${wb.languageName("fr-FR")}${wb.direction("ar-SA")}${dir}${solved}${checks.length}`;
   wb.once("start", () => {});
   wb.event<{ word: string }>("nope", ({ word }) => word.length);
   wb.send("aim", { x: 1 });
@@ -35,9 +58,14 @@ export async function typedClient(): Promise<number> {
   wb.submit("WORD", { aim: 2 });
   const url: string | null = await wb.avatar(ready.me?.sid ?? "");
   offState();
-  return (wb.state?.endsAt ?? 0) - wb.now() + wb.volume + (url ? 1 : 0) + (wb.player("s1")?.name.length ?? 0) + (wb.keys[" "]?.length ?? 0) + window.wb.language.length;
+  return (wb.state?.endsAt ?? 0) - wb.now() + wb.volume + (url ? 1 : 0) + (wb.player("s1")?.name.length ?? 0) + (wb.keys[" "]?.length ?? 0) + window.wb.language.length + wb.options.rounds + named.length;
 }
 
 export function explicitClient(game: Wb<{ round: number }>): number {
-  return game.state?.round ?? 0;
+  return (game.state?.round ?? 0) + Object.keys(game.options).length;
+}
+
+export function explicitOptions(game: Wb<{ round: number }, { hand: string[] }, { speed: "slow" | "fast" }>): string {
+  game.on("options", (next) => next.speed.length);
+  return game.options.speed;
 }
