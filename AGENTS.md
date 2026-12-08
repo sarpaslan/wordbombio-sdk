@@ -836,7 +836,7 @@ test("plays the pool's prompts, a new one after each solve", async () => {
 });
 ```
 
-`createTestGame(handler, { language, players, options, started })` opens one game. `language` is the room's (default `en-US`), `players` the ones in the room when it opens (`{ name, language, spectating }`), `options` is `{ defs, values }` (your definitions and the room's values, checked like `bot.mode` and the server check them), and `started: true` opens it mid-match. Then:
+`createTestGame(handler, { language, players, options, started, words })` opens one game. `language` is the room's (default `en-US`), `players` the ones in the room when it opens (`{ name, language, spectating }`), `options` is `{ defs, values }` (your definitions and the room's values, checked like `bot.mode` and the server check them), and `started: true` opens it mid-match. `words` is a `createTestWords()` whose pools then wait out their backoff on this game's clock, so `advance` moves their retries; without it they wait in real time. Then:
 
 - `game` is the `HostedGame`. `now()` is the test clock and `advance(ms)` moves it, running the timers that come due in order, intervals included. No real time passes and no timer runs until you advance.
 - `await settle()` lets the handlers' pending async work at the current test time finish, without moving the clock: promise chains, like an awaited `pool.ready` or another call to `createTestWords`. Call it after anything that starts async work, and between `advance` calls when that work should land before the next timer.

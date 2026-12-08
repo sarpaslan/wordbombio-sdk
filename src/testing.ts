@@ -1,11 +1,11 @@
 import { invalid, WordBombError } from "./errors.js";
 import { upperFor } from "./feed.js";
 import type { AppLimits } from "./link.js";
-import { attempt, HostedGame, type GameClock, type GameLink, type HostedHandle, type HostedPlayer, type ModeHandler } from "./modes.js";
+import { attempt, HostedGame, type GameLink, type HostedHandle, type HostedPlayer, type ModeHandler } from "./modes.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
 import { AppBudget } from "./pace.js";
 import { applyPatch, Differ, type Patch } from "./patch.js";
-import { list, record, str } from "./util.js";
+import { list, REAL_CLOCK, record, str, type GameClock } from "./util.js";
 import {
   anchorArgs,
   countArgs,
@@ -18,6 +18,7 @@ import {
   type AnchorRoll,
   type CountQuery,
   type PickQuery,
+  type PoolClock,
   type PoolQuery,
   type SyllablePool,
   type SyllableQuery,
@@ -49,6 +50,7 @@ export interface TestGameOptions<O extends OptionDefs = {}> {
   players?: readonly TestPlayer[];
   options?: { defs?: O; values?: Partial<OptionValues<O>> };
   started?: boolean;
+  words?: TestWords;
 }
 
 export interface TestEvent {
@@ -171,6 +173,10 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
 
   constructor(handler: ModeHandler<S, V, O>, opts: TestGameOptions<O>) {
     if (typeof handler !== "function") throw invalid("handler", "must be a function");
+    if (opts.words !== undefined) {
+      if (!(opts.words instanceof FakeWords)) throw invalid("words", "is what createTestWords returned");
+      opts.words.follow(this.clock);
+    }
     this.language = opts.language?.trim() || "en-US";
     this.options = ModeOptions.of(opts.options?.defs);
     const values = this.options.merge(this.options.defaults, opts.options?.values ?? {});
@@ -387,6 +393,7 @@ class FakeWords implements TestWords {
   readonly calls: TestWordsCall[] = [];
   readonly errors: Error[] = [];
   private readonly language: string;
+  private clock: PoolClock = REAL_CLOCK;
 
   constructor(private readonly opts: TestWordsOptions) {
     this.language = opts.language?.trim() || "en-US";
@@ -427,7 +434,12 @@ class FakeWords implements TestWords {
   }
 
   pool(query: PoolQuery): SyllablePool {
-    return syllablePool(this, query, (e) => this.errors.push(e instanceof Error ? e : new Error(String(e))));
+    const clock: PoolClock = { now: () => this.clock.now(), after: (ms, fn) => this.clock.after(ms, fn) };
+    return syllablePool(this, query, (e) => this.errors.push(e instanceof Error ? e : new Error(String(e))), clock);
+  }
+
+  follow(clock: PoolClock): void {
+    this.clock = clock;
   }
 }
 

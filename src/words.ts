@@ -4,7 +4,7 @@ import { upperFor } from "./feed.js";
 import type { FeedMatch } from "./prompts.js";
 import { reasonOf, requireRealtime, type Realtime } from "./realtime.js";
 import type { Session } from "./session.js";
-import { list, num, oncePerText, plain, record, sleep, str, wholeNumber } from "./util.js";
+import { list, num, oncePerText, plain, REAL_CLOCK, record, sleep, str, wholeNumber, type GameClock } from "./util.js";
 
 export type PromptMatch = "contains" | "startsWith" | "endsWith";
 
@@ -457,7 +457,7 @@ interface PoolLane {
   drained: boolean;
   backoff: number;
   retryAt: number;
-  timer: ReturnType<typeof setTimeout> | null;
+  cancel: (() => void) | null;
   waiters: Array<{ resolve(): void; reject(e: unknown): void }>;
 }
 
@@ -472,6 +472,7 @@ class RollPool implements SyllablePool {
     private readonly query: Omit<SyllableQuery, "language" | "n" | "exclude">,
     private readonly capacity: number,
     private readonly failed: (e: unknown) => void,
+    private readonly clock: PoolClock,
   ) {}
 
   take(language: string, avoid?: Iterable<string>): SyllableRoll | null {
@@ -509,8 +510,8 @@ class RollPool implements SyllablePool {
       lane.drained = false;
       lane.backoff = 0;
       lane.retryAt = 0;
-      if (lane.timer) clearTimeout(lane.timer);
-      lane.timer = null;
+      lane.cancel?.();
+      lane.cancel = null;
       if (lane.waiters.length) this.fill(lane);
     }
   }
@@ -520,7 +521,7 @@ class RollPool implements SyllablePool {
     const key = language.trim();
     let lane = this.lanes.get(key);
     if (!lane) {
-      lane = { language: key, queue: [], taken: [], busy: false, drained: false, backoff: 0, retryAt: 0, timer: null, waiters: [] };
+      lane = { language: key, queue: [], taken: [], busy: false, drained: false, backoff: 0, retryAt: 0, cancel: null, waiters: [] };
       this.lanes.set(key, lane);
     }
     return lane;
@@ -528,17 +529,17 @@ class RollPool implements SyllablePool {
 
   private fill(lane: PoolLane): void {
     if (lane.busy || lane.queue.length > this.capacity / 2 || (lane.drained && lane.queue.length)) return;
-    const now = Date.now();
+    const now = this.clock.now();
     if (now < this.stopUntil) {
       for (const waiter of lane.waiters.splice(0)) waiter.reject(this.stopError);
       return;
     }
     if (now < lane.retryAt) {
-      if (lane.waiters.length && !lane.timer) {
-        lane.timer = setTimeout(() => {
-          lane.timer = null;
+      if (lane.waiters.length && !lane.cancel) {
+        lane.cancel = this.clock.after(lane.retryAt - now, () => {
+          lane.cancel = null;
           this.fill(lane);
-        }, lane.retryAt - now);
+        });
       }
       return;
     }
@@ -583,23 +584,25 @@ class RollPool implements SyllablePool {
   private missed(lane: PoolLane, e: unknown): void {
     lane.busy = false;
     if (e instanceof WordBombError && e.code === "QUOTA_SPENT") {
-      this.stopUntil = nextDay(Date.now());
+      this.stopUntil = nextDay(this.clock.now());
       this.stopError = e;
     } else {
       lane.backoff = Math.min(lane.backoff ? lane.backoff * 2 : POOL_BACKOFF_MS, POOL_BACKOFF_MAX);
-      lane.retryAt = Date.now() + lane.backoff;
+      lane.retryAt = this.clock.now() + lane.backoff;
     }
     if (this.firstTime(e instanceof Error ? e.message : String(e))) this.failed(e);
     for (const waiter of lane.waiters.splice(0)) waiter.reject(e);
   }
 }
 
-export function syllablePool(words: Pick<Words, "syllables">, query: PoolQuery, failed: (e: unknown) => void): SyllablePool {
+export type PoolClock = Pick<GameClock, "now" | "after">;
+
+export function syllablePool(words: Pick<Words, "syllables">, query: PoolQuery, failed: (e: unknown) => void, clock: PoolClock = REAL_CLOCK): SyllablePool {
   if (!isPlainQuery(query)) throw invalid("pool", "takes { kind, difficulty, count, length, real, common, size }");
   const size = wholeNumber(query.size, "size", POOL_MIN, POOL_MAX) ?? POOL_SIZE;
   const rolls = { kind: query.kind ?? "contains", count: query.count, difficulty: query.difficulty, length: query.length, real: query.real, common: query.common };
   syllableArgs({ ...rolls, n: 1 }, "en-US");
-  return new RollPool(words, rolls, size, failed);
+  return new RollPool(words, rolls, size, failed, clock);
 }
 
 function isPlainQuery(value: unknown): value is PoolQuery {

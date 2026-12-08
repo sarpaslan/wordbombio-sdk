@@ -8,7 +8,7 @@ import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
 import { Window } from "./pace.js";
 import { applyPatch, Differ, isObject, type Patch } from "./patch.js";
 import { reasonOf } from "./realtime.js";
-import { list, oncePerText, record, str, wholeNumber } from "./util.js";
+import { list, oncePerText, REAL_CLOCK, record, str, wholeNumber, type GameClock } from "./util.js";
 
 const NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const SYNC_MS = 100;
@@ -176,12 +176,6 @@ interface Queued {
   at: number;
 }
 
-export interface GameClock {
-  now(): number;
-  after(ms: number, fn: () => void): () => void;
-  every(ms: number, fn: () => void): () => void;
-}
-
 export interface GameLink {
   readonly limits: AppLimits | null;
   readonly budget: AppBudget;
@@ -189,18 +183,6 @@ export interface GameLink {
   send(frame: string, bytes?: number, out?: number, sends?: number): boolean;
   request(t: string, body: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
-
-const REAL_CLOCK: GameClock = {
-  now: () => Date.now(),
-  after: (ms, fn) => {
-    const timer = setTimeout(fn, ms);
-    return () => clearTimeout(timer);
-  },
-  every: (ms, fn) => {
-    const timer = setInterval(fn, ms);
-    return () => clearInterval(timer);
-  },
-};
 
 export interface HostedContext {
   link: GameLink;

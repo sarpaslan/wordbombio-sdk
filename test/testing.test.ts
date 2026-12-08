@@ -328,6 +328,41 @@ describe("@wordbombio/sdk/testing", () => {
     assert.deepEqual(words.errors, []);
   });
 
+  it("waits out a pool's backoff on the clock of the test game it was given to", async () => {
+    let asked = 0;
+    const words = createTestWords({
+      syllables: () => {
+        asked++;
+        if (asked <= 2) throw new WordBombError("WORDS_DOWN", "the server can't look words up right now");
+        return [{ syllable: "ING", count: 9 }];
+      },
+    });
+    const pool = words.pool({ count: [1, 0] });
+    const t = createTestGame(() => {}, { words });
+    await assert.rejects(pool.ready("en-US"), { code: "WORDS_DOWN" });
+    let state = "waiting";
+    pool.ready("en-US").then(
+      () => (state = "ready"),
+      () => (state = "failed"),
+    );
+    t.advance(999);
+    await t.settle();
+    assert.deepEqual([asked, state], [1, "waiting"]);
+    t.advance(1);
+    await t.settle();
+    assert.deepEqual([asked, state], [2, "failed"]);
+    pool.ready("en-US").then(() => (state = "ready"));
+    t.advance(1_999);
+    await t.settle();
+    assert.deepEqual([asked, state], [2, "failed"]);
+    t.advance(1);
+    await t.settle();
+    assert.equal(state, "ready");
+    assert.equal(pool.take("en-US")?.syllable, "ING");
+    assert.equal(words.errors.length, 1);
+    assert.throws(() => createTestGame(() => {}, { words: { ...words } }), { code: "INVALID", message: "words is what createTestWords returned" });
+  });
+
   it("answers with the functions it was given", async () => {
     const words = createTestWords({
       language: "fr-FR",
