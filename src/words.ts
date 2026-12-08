@@ -314,7 +314,7 @@ const POOL_BACKOFF_MAX = 30_000;
 const DAY_MS = 86_400_000;
 
 const nextDay = (now: number) => (Math.floor(now / DAY_MS) + 1) * DAY_MS;
-const waitOf = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
+const waitOf = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.min(value, DAY_MS) : null);
 const INFLIGHT_MAX = 2;
 const CALLS_SLACK_MS = 100;
 const RETRIES = 3;
@@ -646,12 +646,16 @@ export class RollPool implements SyllablePool {
     }
   }
 
-  private missed(lane: PoolLane, e: unknown): void {
+  private missed(lane: PoolLane, error: unknown): void {
     lane.busy = false;
-    if (e instanceof WordBombError && e.code === "QUOTA_SPENT") {
+    let e = error;
+    if (error instanceof WordBombError && error.code === "QUOTA_SPENT") {
       const now = this.clock.now();
-      this.stopUntil = now + (waitOf(e.retryAfterMs) ?? nextDay(now) - now);
-      this.stopError = e;
+      const wait = waitOf(error.retryAfterMs) ?? nextDay(now) - now;
+      const spent = wait === error.retryAfterMs ? error : new WordBombError("QUOTA_SPENT", error.message, error.status, wait);
+      this.stopUntil = now + wait;
+      this.stopError = spent;
+      e = spent;
     } else {
       lane.backoff = Math.min(lane.backoff ? lane.backoff * 2 : POOL_BACKOFF_MS, POOL_BACKOFF_MAX);
       lane.retryAt = this.clock.now() + lane.backoff;

@@ -222,12 +222,15 @@ describe("bot.words", () => {
     assert.equal(rt.frames("am:words").length, 2, "a spent quota isn't tried again");
   });
 
-  it("takes the wait until the reset from ws2, whose clock decides the day, and computes it only when an older ws2 leaves it out", async (t) => {
+  it("takes the wait until the reset from ws2, whose clock decides the day, at most a day, and computes it only when an older ws2 leaves it out", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 8, 23, 59, 59) });
     const { rt, words } = setup();
     for (const [ms, wait] of [
       [4_000, 4_000],
       [0, 0],
+      [86_400_000, 86_400_000],
+      [86_400_001, 86_400_000],
+      [9e15, 86_400_000],
       [-5, 1_000],
       ["4000", 1_000],
       [Number.POSITIVE_INFINITY, 1_000],
@@ -523,6 +526,23 @@ describe("bot.words.pool", () => {
     await assert.rejects(pool.ready("de-DE"), { code: "QUOTA_SPENT", retryAfterMs: 500 });
     assert.equal(calls.length, 1);
     t.mock.timers.tick(500);
+    await pool.ready("en-US");
+    assert.equal(calls.length, 2);
+  });
+
+  it("waits at most a day for a QUOTA_SPENT that names a longer wait", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 8, 12, 0) });
+    let spent = true;
+    const { calls, words, failed } = rolling((query) => {
+      if (spent) throw new WordBombError("QUOTA_SPENT", "bot.words.syllables: the application used today's syllables quota, it resets at 00:00 UTC", undefined, 30 * 86_400_000);
+      return Array.from({ length: query.n }, (_, i) => ({ syllable: `S${i}`, count: 1 }));
+    });
+    const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
+    await assert.rejects(pool.ready("en-US"), { code: "QUOTA_SPENT", retryAfterMs: 86_400_000 });
+    spent = false;
+    t.mock.timers.tick(86_399_999);
+    await assert.rejects(pool.ready("en-US"), { code: "QUOTA_SPENT", retryAfterMs: 1 });
+    t.mock.timers.tick(1);
     await pool.ready("en-US");
     assert.equal(calls.length, 2);
   });
