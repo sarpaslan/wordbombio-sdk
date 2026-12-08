@@ -383,12 +383,14 @@ function rolled(query: SyllableQuery & { language: string; exclude: string[] }):
   const tag = (query.language.split("-")[0] ?? "").toUpperCase();
   const [easiest, hardest] = query.difficulty ?? [0, 1];
   const [fewest, most] = query.count ?? [1, 0];
+  const [shortest, longest] = query.length ?? [1, Number.POSITIVE_INFINITY];
   const out: SyllableRoll[] = [];
   for (let rank = 0; out.length < query.n && rank < RANKS; rank++) {
     const difficulty = rank / (RANKS - 1);
     const count = RANK_WORDS * (RANKS - rank);
-    const syllable = `${tag}${letters(rank)}`;
+    const syllable = `${letters(rank)}${tag.slice(0, rank % 3)}`;
     if (difficulty < easiest || difficulty > hardest || count < fewest || (most && count > most) || skip.has(syllable)) continue;
+    if (syllable.length < shortest || syllable.length > longest) continue;
     out.push({ syllable, count });
   }
   return out;

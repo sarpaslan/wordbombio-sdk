@@ -1688,11 +1688,11 @@ describe("the AGENTS.md pool example", () => {
     const t = createTestGame(prompts(words.pool({ difficulty: [0.5, 0.75] })), { players: [{ name: "Ann" }], words });
     t.start();
     await t.settle();
-    assert.equal(t.game.state.prompt, "ENBY");
-    t.submit("s1", "enby");
-    assert.equal(t.game.state.prompt, "ENBZ");
+    assert.equal(t.game.state.prompt, "BYEN");
+    t.submit("s1", "byen");
+    assert.equal(t.game.state.prompt, "BZ");
     t.submit("s1", "xylophone");
-    assert.equal(t.game.state.prompt, "ENBZ");
+    assert.equal(t.game.state.prompt, "BZ");
     assert.deepEqual(t.errors, []);
   });
 });

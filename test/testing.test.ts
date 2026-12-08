@@ -75,7 +75,7 @@ describe("@wordbombio/sdk/testing", () => {
     assert.deepEqual(t.game.options, { rounds: 2, speed: "fast" });
     t.start();
     const first = t.game.state.prompt;
-    assert.match(first, /^EN[B-C][A-Z]$/);
+    assert.equal(first, "BYEN");
     assert.equal(t.game.state.endsAt, t.now() + 5_000);
     t.submit("s1", ` ${first.toLowerCase()}ing `);
     t.submit("s2", `${first}ING`);
@@ -95,7 +95,7 @@ describe("@wordbombio/sdk/testing", () => {
     assert.notEqual(t.game.state.prompt, first);
     t.submit("s2", `${t.game.state.prompt}STER`);
     t.advance(5_000);
-    assert.deepEqual(t.result, { ranking: ["s2", "s1"], scores: { s2: 8, s1: 7 } });
+    assert.deepEqual(t.result, { ranking: ["s1", "s2"], scores: { s1: 7, s2: 6 } });
     assert.equal(t.game.started, false);
     assert.deepEqual(stops, [t.now()], "the end stops the match before it resolves");
     assert.deepEqual(t.errors, []);
@@ -302,13 +302,13 @@ describe("@wordbombio/sdk/testing", () => {
 
   it("gives deterministic words that check arguments like bot.words, pool included", async () => {
     const words = createTestWords();
-    const rolls = await words.syllables({ kind: "contains", difficulty: [0, 1], n: 3, exclude: ["enab"] });
+    const rolls = await words.syllables({ kind: "contains", difficulty: [0, 1], n: 3, exclude: ["abe"] });
     assert.deepEqual(rolls, [
-      { syllable: "ENAA", count: 10_000 },
-      { syllable: "ENAC", count: 9_800 },
-      { syllable: "ENAD", count: 9_700 },
+      { syllable: "AA", count: 10_000 },
+      { syllable: "ACEN", count: 9_800 },
+      { syllable: "AD", count: 9_700 },
     ]);
-    assert.deepEqual(await words.syllables({ kind: "contains", difficulty: [0, 1], n: 3, exclude: ["enab"] }), rolls);
+    assert.deepEqual(await words.syllables({ kind: "contains", difficulty: [0, 1], n: 3, exclude: ["abe"] }), rolls);
     await assert.rejects(words.syllables({ kind: "contains", n: 3 }), { code: "INVALID" });
     await assert.rejects(words.pick({ length: [0, 4] }), { code: "INVALID" });
     await assert.rejects(words.count("abcde"), { code: "INVALID" });
@@ -319,34 +319,39 @@ describe("@wordbombio/sdk/testing", () => {
     const pool = words.pool({ difficulty: [0, 1], size: 8 });
     await pool.ready("de-DE");
     assert.equal(pool.size("de-DE"), 8);
-    assert.equal(pool.take("de-DE")?.syllable, "DEAA");
+    assert.deepEqual([pool.take("de-DE")?.syllable, pool.take("de-DE")?.syllable, pool.take("de-DE")?.syllable], ["AA", "ABD", "ACDE"]);
     assert.deepEqual(
       words.calls.map((c) => c.op),
       ["syllables", "syllables", "pick", "count", "anchors", "info", "syllables"],
     );
     const first = words.calls[0];
     assert.ok(first?.op === "syllables");
-    assert.deepEqual([first.query.language, first.query.exclude, first.query.difficulty], ["en-US", ["ENAB"], [0, 1]]);
+    assert.deepEqual([first.query.language, first.query.exclude, first.query.difficulty], ["en-US", ["ABE"], [0, 1]]);
     const counted = words.calls[3];
     assert.ok(counted?.op === "count");
     assert.deepEqual([counted.query.pattern, counted.query.language], ["ING", "en-US"]);
     assert.deepEqual(words.errors, []);
   });
 
-  it("rolls each language's own syllables inside the difficulty and count windows", async () => {
+  it("rolls each language's own syllables inside the difficulty, count and length windows", async () => {
     const words = createTestWords();
     const roll = async (query: Partial<SyllableQuery>) => (await words.syllables({ kind: "contains", n: 32, ...query })).map((r) => `${r.syllable} ${r.count}`);
-    assert.deepEqual(await roll({ difficulty: [0, 0] }), ["ENAA 10000"]);
-    assert.deepEqual(await roll({ difficulty: [1, 1], language: "fr-FR" }), ["FRDV 100"]);
+    assert.deepEqual(await roll({ difficulty: [0, 0] }), ["AA 10000"]);
+    assert.deepEqual(await roll({ difficulty: [1, 1], language: "fr-FR" }), ["DV 100"]);
+    assert.deepEqual(await roll({ difficulty: [0.02, 0.03], language: "fr-FR" }), ["ACFR 9800"]);
     const middle = await roll({ difficulty: [0.5, 0.75] });
     assert.equal(middle.length, 25);
-    assert.deepEqual([middle[0], middle.at(-1)], ["ENBY 5000", "ENCW 2600"]);
-    assert.deepEqual(await roll({ count: [9_000, 9_200], language: "de" }), ["DEAI 9200", "DEAJ 9100", "DEAK 9000"]);
-    assert.deepEqual(await roll({ difficulty: [0, 0.1], count: [9_500, 0] }), ["ENAA 10000", "ENAB 9900", "ENAC 9800", "ENAD 9700", "ENAE 9600", "ENAF 9500"]);
+    assert.deepEqual([middle[0], middle[1], middle[2], middle.at(-1)], ["BYEN 5000", "BZ 4900", "CAE 4800", "CWEN 2600"]);
+    assert.deepEqual(await roll({ count: [9_000, 9_200], language: "de" }), ["AIDE 9200", "AJ 9100", "AKD 9000"]);
+    assert.deepEqual(await roll({ difficulty: [0, 0.1], count: [9_500, 0] }), ["AA 10000", "ABE 9900", "ACEN 9800", "AD 9700", "AEE 9600", "AFEN 9500"]);
     assert.deepEqual(await roll({ difficulty: [0.5, 0.5] }), []);
+    const short = await roll({ difficulty: [0, 1], length: [2, 2] });
+    assert.deepEqual([short.length, short[0], short[1], short.at(-1)], [32, "AA 10000", "AD 9700", "DP 700"]);
+    assert.deepEqual((await roll({ difficulty: [0, 0.1], length: [3, 4], language: "tr-TR" })).map((r) => r.split(" ")[0]), ["ABT", "ACTR", "AET", "AFTR", "AHT", "AITR"]);
+    assert.deepEqual(await roll({ difficulty: [0, 1], length: [5, 8] }), []);
     const pool = words.pool({ difficulty: [0.5, 0.75] });
     await Promise.all([pool.ready("en-US"), pool.ready("tr-TR")]);
-    assert.deepEqual([pool.take("en-US")?.syllable, pool.take("tr-TR")?.syllable, pool.take("en-US")?.syllable], ["ENBY", "TRBY", "ENBZ"]);
+    assert.deepEqual([pool.take("en-US")?.syllable, pool.take("tr-TR")?.syllable, pool.take("en-US")?.syllable], ["BYEN", "BYTR", "BZ"]);
   });
 
   it("waits out a pool's backoff on the clock of the test game it was given to", async () => {

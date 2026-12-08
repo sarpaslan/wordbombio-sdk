@@ -831,9 +831,9 @@ test("plays the pool's prompts, a new one after each solve", async () => {
   const t = createTestGame(prompts(words.pool({ difficulty: [0.5, 0.75] })), { players: [{ name: "Ann" }], words });
   t.start();
   await t.settle();
-  assert.equal(t.game.state.prompt, "ENBY");
-  t.submit("s1", "enby");
-  assert.equal(t.game.state.prompt, "ENBZ");
+  assert.equal(t.game.state.prompt, "BYEN");
+  t.submit("s1", "byen");
+  assert.equal(t.game.state.prompt, "BZ");
 });
 ```
 
@@ -849,7 +849,7 @@ test("plays the pool's prompts, a new one after each solve", async () => {
 - `errors` collects what would reach `bot`'s `error`, like a listener that threw. `close()` closes the game with `closed`.
 - The game paces under the game server's limits per game, so a test sees the drops a room would.
 
-`createTestWords(answers?)` stands in for `bot.words`: the same methods, `pool` included, the same argument checks, and fixed answers. Its pools shuffle the same way on every run. `answers.language` is the language calls default to (`en-US`). `syllables` and pools roll from 100 syllables per language, most common first: the language's code before the dash in capitals, then `AA`, `AB`, ... `AZ`, `BA` and on to `DV`, so `ENAA` is the most common in `en-US` and `FRDV` the rarest in `fr-FR`. The one at place `r` (0 to 99) has difficulty `r / 99` and `100 * (100 - r)` words, and a query gets the ones inside its `difficulty` and `count` windows in that order, skipping `exclude` (`[0.5, 0.75]` starts at `ENBY`). `pick` answers null, `count` 0, `anchors` nothing, and `info` an empty dictionary with the letters A to Z. Pass functions as `syllables`, `anchors`, `pick`, `count` and `info` to answer your own way (each gets the query with `language` filled in, and may be async), and read `calls` for what the mode asked (each `{ op, query }`, with `query` typed by `op`) and `errors` for what its pools reported. Its type is `Words`, the type of `bot.words`, so a mode that takes its words or pool as an argument runs on it unchanged.
+`createTestWords(answers?)` stands in for `bot.words`: the same methods, `pool` included, the same argument checks, and fixed answers. Its pools shuffle the same way on every run. `answers.language` is the language calls default to (`en-US`). `syllables` and pools roll from 100 syllables per language, most common first. The one at place `r` (0 to 99) is two letters for `r` (`AA`, `AB`, ... `AZ`, `BA` and on to `DV`), then none, one or two letters of the language's code in capitals as `r % 3` is 0, 1 or 2, so `en-US` has `AA`, `ABE`, `ACEN`, `AD` and on, and a 3 or 4 letter one shows its language. It has difficulty `r / 99` and `100 * (100 - r)` words, and a query gets the ones inside its `difficulty`, `count` and `length` windows in that order, skipping `exclude` (`[0.5, 0.75]` in `en-US` starts `BYEN`, `BZ`, `CAE`). `kind`, `real`, `common` and `disjoint` make no difference to them. `pick` answers null, `count` 0, `anchors` nothing, and `info` an empty dictionary with the letters A to Z. Pass functions as `syllables`, `anchors`, `pick`, `count` and `info` to answer your own way (each gets the query with `language` filled in, and may be async), and read `calls` for what the mode asked (each `{ op, query }`, with `query` typed by `op`) and `errors` for what its pools reported. Its type is `Words`, the type of `bot.words`, so a mode that takes its words or pool as an argument runs on it unchanged.
 
 ### Prompts from an app
 
