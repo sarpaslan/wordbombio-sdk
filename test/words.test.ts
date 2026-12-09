@@ -338,8 +338,8 @@ function xorshift(seed: number): () => number {
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
-const RECHECK_MS = 20 * MINUTE_MS;
-const FORGET_MS = 30 * MINUTE_MS;
+const RECHECK_MS = 90 * MINUTE_MS;
+const FORGET_MS = 2 * HOUR_MS;
 
 class StepClock {
   at = 1_000_000;
@@ -604,7 +604,7 @@ describe("bot.words.pool", () => {
     assert.equal(calls.length, 2);
   });
 
-  it("deals what it rolled again instead of calling until 250 takes later once a short roll checked the whole window, and fails NOT_FOUND when nothing fits at all", async () => {
+  it("deals what it rolled again instead of calling once a short roll checked the whole window, and fails NOT_FOUND when nothing fits at all", async () => {
     const all = ["AB", "CD", "EF"];
     const { calls, errors, words, failed } = rolling(windowOf(() => all));
     const pool = syllablePool(words, { difficulty: [0.99, 1], size: 8 }, failed);
@@ -617,8 +617,7 @@ describe("bot.words.pool", () => {
       await settle();
     }
     assert.deepEqual(taken.slice(0, 3), all, "what it rolled first, in the order Words rolled it");
-    assert.equal(taken.length, 250, "it asks Words again 250 takes after the last call");
-    assert.equal(calls[1]?.n, 32);
+    assert.equal(taken.length, 1_000, "it doesn't ask Words again before the recheck, however many takes");
     assert.ok(taken.every((syllable, i) => syllable && syllable !== taken[i - 1]), "never the same syllable twice in a row");
     assert.deepEqual(new Set(taken), new Set(all));
     assert.deepEqual(errors, []);
@@ -628,23 +627,24 @@ describe("bot.words.pool", () => {
     assert.equal(none.errors.length, 1);
   });
 
-  it("drops the syllables a check no longer finds in the window, the whole window at once when it is small", async () => {
-    for (const [width, size, takes] of [[17, 32, 260], [100, 32, 1_300], [200, 128, 2_300]] as const) {
+  it("drops the syllables a check no longer finds in the window, 31 at a time and the whole window at once when it is small", async () => {
+    for (const [width, size] of [[17, 32], [100, 32], [200, 128]] as const) {
+      const clock = new StepClock();
       let window = Array.from({ length: width }, (_, i) => `W${i}`);
       const { calls, words, failed } = rolling(windowOf(() => window));
-      const pool = syllablePool(words, { difficulty: [0, 1], size }, failed);
+      const pool = syllablePool(words, { difficulty: [0, 1], size }, failed, clock, xorshift(width));
       await pool.ready("en-US");
       for (let i = 0; i < 400; i++) {
+        clock.advance(1_000);
         pool.take("en-US");
         await settle();
       }
       const gone = new Set(window.filter((_, i) => i % 7 === 3));
       window = window.filter((syllable) => !gone.has(syllable));
       const before = calls.length;
-      for (let i = 0; i < takes; i++) {
-        pool.take("en-US");
-        await settle();
-      }
+      clock.advance(RECHECK_MS);
+      pool.take("en-US");
+      await turns(3 * Math.ceil(width / 31) + 3);
       const late: string[] = [];
       for (let i = 0; i < 300; i++) {
         const syllable = pool.take("en-US")?.syllable;
@@ -653,12 +653,13 @@ describe("bot.words.pool", () => {
         await settle();
       }
       assert.deepEqual(late.filter((syllable) => gone.has(syllable)), [], `width ${width} size ${size}`);
-      assert.ok(calls.length - before <= Math.ceil((takes + 300) / 250) + 1, `width ${width} size ${size}: ${calls.length - before} calls`);
+      assert.equal(calls.length - before, Math.ceil(width / 31), `width ${width} size ${size}`);
     }
   });
 
   it("keeps dealing while a check is out", async () => {
     for (const width of [1, 2, 4, 17]) {
+      const clock = new StepClock();
       const window = Array.from({ length: width }, (_, i) => `W${i}`);
       let hold: Promise<void> | null = null;
       let release = () => {};
@@ -666,9 +667,10 @@ describe("bot.words.pool", () => {
         if (hold) await hold;
         return windowOf(() => window)(query);
       });
-      const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
+      const pool = syllablePool(words, { difficulty: [0, 1] }, failed, clock);
       await pool.ready("en-US");
       hold = new Promise<void>((resolve) => (release = resolve));
+      clock.advance(RECHECK_MS);
       while (calls.length === 1) {
         assert.ok(pool.take("en-US"));
         await settle();
@@ -808,9 +810,11 @@ describe("bot.words.pool", () => {
       await hold;
       return { rolls: [], all: true };
     });
-    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed);
+    const clock = new StepClock();
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed, clock);
     await pool.ready("en-US");
     hold = new Promise<void>((resolve) => (release = resolve));
+    clock.advance(RECHECK_MS);
     while (calls.length === 1) {
       pool.take("en-US");
       await settle();
@@ -847,11 +851,12 @@ describe("bot.words.pool", () => {
     }
   });
 
-  it("spends well under a call per 10 takes on any narrow window, and goes back to rolling once a check comes back full", async () => {
+  it("spends a few calls an hour on any narrow window at any pace, and goes back to rolling once a check comes back full", async () => {
     for (const [width, size] of [[17, 32], [65, 128], [201, 128], [201, 32], [9, 8]] as const) {
+      const clock = new StepClock();
       let window = Array.from({ length: width }, (_, i) => `W${i}`);
       const { calls, words, failed } = rolling(windowOf(() => window));
-      const pool = syllablePool(words, { difficulty: [0, 1], size }, failed);
+      const pool = syllablePool(words, { difficulty: [0, 1], size }, failed, clock);
       await pool.ready("en-US");
       await settle();
       const before = calls.length;
@@ -862,11 +867,13 @@ describe("bot.words.pool", () => {
         assert.ok(syllable, `width ${width} size ${size}: take ${i}`);
         gap = Math.min(gap, i - (last.get(syllable) ?? -Infinity));
         last.set(syllable, i);
+        clock.advance(i % 2 ? 2_000 : 18_000);
         await settle();
       }
-      assert.ok(calls.length - before <= 20, `width ${width} size ${size}: ${calls.length - before} calls for 1000 takes`);
+      assert.ok(calls.length - before <= 10 + 2 * Math.ceil(width / 31), `width ${width} size ${size}: ${calls.length - before} calls for 1000 takes in 2 hours 47 minutes`);
       assert.ok(gap >= Math.min(width, size) / 2, `width ${width} size ${size}: a syllable came back after ${gap} takes`);
       window = Array.from({ length: 2_000 }, (_, i) => `X${i}`);
+      clock.advance(RECHECK_MS);
       while (!pool.take("en-US")?.syllable.startsWith("X")) await settle();
       const rolled = calls.length;
       for (let i = 0; i < 64; i++) {
@@ -932,7 +939,7 @@ describe("bot.words.pool", () => {
     assert.deepEqual(errors, []);
   });
 
-  it("forgets syllables Words hasn't rolled for 30 minutes, even on a wide window that never says it checked everything", async () => {
+  it("forgets syllables Words hasn't rolled for 2 hours, even on a wide window that never says it checked everything", async () => {
     const clock = new StepClock();
     const random = xorshift(11);
     const total = 5_000;
@@ -963,14 +970,14 @@ describe("bot.words.pool", () => {
     };
     await play(300);
     for (let p = 0; p < total; p += 80) gone.add(`S${p}`);
-    const soon = await play(600);
+    const soon = await play(2_700);
     const late = await play(600);
     assert.ok(soon.some((syllable) => gone.has(syllable)), "what it knew stays for a while");
     assert.deepEqual(late.filter((syllable) => gone.has(syllable)), []);
     assert.ok(new Set(late).size >= 60, `${new Set(late).size} of the 62 still in the window`);
   });
 
-  it("forgets what Words hasn't rolled for 30 minutes only when a roll comes back, and takes it out of the queue too", async () => {
+  it("forgets what Words hasn't rolled for 2 hours only when a roll comes back, and takes it out of the queue too", async () => {
     const clock = new StepClock();
     let window = Array.from({ length: 2_000 }, (_, i) => `S${i}`);
     const { calls, words, failed } = rolling((query) => ({ ...windowOf(() => window)(query), all: false }));
@@ -981,13 +988,13 @@ describe("bot.words.pool", () => {
     assert.ok(pool.take("en-US")?.syllable.startsWith("S"));
     await turns(3);
     const before = calls.length;
-    clock.advance(31 * 60_000);
+    clock.advance(FORGET_MS + MINUTE_MS);
     window = Array.from({ length: 2_000 }, (_, i) => `N${i}`);
     await pool.ready("en-US");
-    assert.equal(calls.length, before, "an hour of nothing forgets nothing");
+    assert.equal(calls.length, before, "two hours of nothing forgets nothing");
     assert.ok(pool.take("en-US")?.syllable.startsWith("S"), "the take that rechecks still deals what it knew");
     await turns(3);
-    assert.deepEqual(calls[before]?.exclude, [], "nothing it knows was confirmed in the last 20 minutes");
+    assert.deepEqual(calls[before]?.exclude, [], "nothing it knows was confirmed in the last 90 minutes");
     const later: Array<string | null> = [];
     for (let i = 0; i < 40; i++) {
       later.push(pool.take("en-US")?.syllable ?? null);
@@ -1066,7 +1073,29 @@ describe("bot.words.pool", () => {
     assert.deepEqual(taken.slice(16).sort(), [...window].sort());
   });
 
-  it("rechecks a whole window every 20 minutes at any pace", async () => {
+  it("forgets what left a narrow window of an older Words 2 hours after Words last rolled it, though every check that could have had it comes back empty", async () => {
+    const clock = new StepClock();
+    let window = Array.from({ length: 200 }, (_, i) => `A${i}`);
+    const older = { syllables: async (query: SyllableQuery) => windowOf(() => window)(query).rolls };
+    const pool = syllablePool(older, { difficulty: [0, 1], size: 8 }, () => {}, clock, xorshift(43));
+    await pool.ready("en-US");
+    for (let i = 0; i < 300; i++) {
+      pool.take("en-US");
+      clock.advance(5_000);
+      await turns(2);
+    }
+    window = Array.from({ length: 17 }, (_, i) => `B${i}`);
+    const changed = clock.at;
+    let last = 0;
+    for (let i = 0; i < 2_000; i++) {
+      if (pool.take("en-US")?.syllable.startsWith("A")) last = clock.at - changed;
+      clock.advance(5_000);
+      await turns(2);
+    }
+    assert.ok(last > 0 && last <= FORGET_MS + 2 * MINUTE_MS, `the last one went out ${last / MINUTE_MS} minutes after the window changed`);
+  });
+
+  it("rechecks a whole window every 90 minutes at any pace", async () => {
     const clock = new StepClock();
     let window = Array.from({ length: 20 }, (_, i) => `W${i}`);
     const { calls, words, failed } = rolling(windowOf(() => window));
@@ -1074,7 +1103,7 @@ describe("bot.words.pool", () => {
     await pool.ready("en-US");
     await turns(3);
     const taken: string[] = [];
-    for (let minute = 1; minute <= 60; minute++) {
+    for (let minute = 1; minute <= 270; minute++) {
       clock.advance(60_000);
       if (minute === 5) window = window.filter((syllable) => syllable !== "W3");
       const syllable = pool.take("en-US")?.syllable;
@@ -1082,9 +1111,9 @@ describe("bot.words.pool", () => {
       taken.push(syllable);
       await turns(2);
     }
-    assert.equal(calls.length, 4, "the first roll, then one check at 20, 40 and 60 minutes");
+    assert.equal(calls.length, 4, "the first roll, then one check at 90, 180 and 270 minutes");
     assert.ok(calls.slice(1).every((call) => [...(call.exclude ?? [])].length === 0), "a window under 32 is checked whole");
-    assert.deepEqual(taken.slice(20).filter((syllable) => syllable === "W3"), []);
+    assert.deepEqual(taken.slice(90).filter((syllable) => syllable === "W3"), []);
   });
 
   it("notices a whole window of one growing at the usual pace", async () => {
@@ -1103,27 +1132,31 @@ describe("bot.words.pool", () => {
     assert.equal(calls.length, 2, "a check every 32 takes while it knows one, as often as a wide window refills");
   });
 
-  it("chains checks on a whole window until every syllable it knows was confirmed in the last 20 minutes", async () => {
+  it("chains checks on a whole window until every syllable it knows was confirmed in the last 90 minutes", async () => {
     const clock = new StepClock();
     let window = Array.from({ length: 100 }, (_, i) => `W${i}`);
     const gone = new Set(Array.from({ length: 10 }, (_, i) => `W${i * 10}`));
     const { calls, words, failed } = rolling(windowOf(() => window));
     const pool = syllablePool(words, { difficulty: [0, 1], size: 128 }, failed, clock, xorshift(23));
     await pool.ready("en-US");
-    await turns(6);
+    for (let i = 0; i < 40; i++) {
+      pool.take("en-US");
+      await turns(2);
+    }
+    assert.equal(lanesOf(pool).get("en-US")?.known.size, 100);
     const learned = calls.length;
     const taken: string[] = [];
-    for (let half = 1; half <= 80; half++) {
-      clock.advance(30_000);
-      if (half === 20) window = window.filter((syllable) => !gone.has(syllable));
+    for (let step = 1; step <= 80; step++) {
+      clock.advance(3 * MINUTE_MS);
+      if (step === 10) window = window.filter((syllable) => !gone.has(syllable));
       const syllable = pool.take("en-US")?.syllable;
-      assert.ok(syllable, `half minute ${half}`);
+      assert.ok(syllable, `minute ${3 * step}`);
       taken.push(syllable);
       await turns(4);
-      if (half === 40) assert.ok(calls.length - learned >= 3, `${calls.length - learned} checks at 20 minutes`);
+      if (step === 30) assert.ok(calls.length - learned >= 3, `${calls.length - learned} checks at 90 minutes`);
     }
-    assert.ok(calls.length - learned <= 10, `${calls.length - learned} checks in 40 minutes`);
-    assert.deepEqual(taken.slice(40).filter((syllable) => gone.has(syllable)), []);
+    assert.ok(calls.length - learned <= 10, `${calls.length - learned} checks in 4 hours`);
+    assert.deepEqual(taken.slice(30).filter((syllable) => gone.has(syllable)), []);
   });
 
   it("doesn't queue again what it dealt in the last 200, it only counts it as still there", async () => {
@@ -1160,7 +1193,7 @@ describe("bot.words.pool", () => {
       assert.ok(pool.take("en-US"));
       await turns(2);
     }
-    clock.advance(31 * 60_000);
+    clock.advance(FORGET_MS + MINUTE_MS);
     says = true;
     const before = calls.length;
     const later = new Set<string>();
@@ -1208,13 +1241,13 @@ describe("bot.words.pool", () => {
     const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed, clock, xorshift(25));
     await pool.ready("en-US");
     pool.take("en-US");
-    clock.stepBack(60 * 60_000);
-    for (let minute = 1; minute <= 21; minute++) {
+    clock.stepBack(3 * HOUR_MS);
+    for (let minute = 1; minute <= 91; minute++) {
       clock.advance(60_000);
       assert.ok(pool.take("en-US"));
       await turns(2);
     }
-    assert.equal(calls.length, 2, "a check 20 minutes later by the pool's own clock");
+    assert.equal(calls.length, 2, "a check 90 minutes later by the pool's own clock");
   });
 
   it("deals the only syllable of an older Words once, then null until the window grows", async () => {
@@ -1430,7 +1463,7 @@ async function fuzz(seed: number): Promise<string[]> {
     if (generation === ears.generation) {
       const excluded = new Set(query.exclude);
       const told = hasAll && batch.all;
-      if (batch.rolls.length || told) for (const syllable of ears.rolled.keys()) if (!excluded.has(syllable)) ears.asked.set(syllable, time());
+      for (const syllable of ears.rolled.keys()) if (!excluded.has(syllable)) ears.asked.set(syllable, time());
       for (const roll of batch.rolls) {
         ears.rolled.set(roll.syllable, time());
         ears.asked.set(roll.syllable, time());
@@ -1634,7 +1667,7 @@ async function fuzz(seed: number): Promise<string[]> {
   for (const kind of seed % 2 ? (["quota", "down"] as const) : (["down", "quota"] as const)) {
     phase = kind === "quota" ? "quota spent" : "outage";
     await play(10 * MINUTE_MS, [5_000, 5_000, 5_000]);
-    const outageMs = (65 + Math.floor(random() * 30)) * MINUTE_MS;
+    const outageMs = FORGET_MS + (5 + Math.floor(random() * 30)) * MINUTE_MS;
     const before = asked();
     outage = kind;
     quotaMs = outageMs;
@@ -1651,7 +1684,7 @@ async function fuzz(seed: number): Promise<string[]> {
     const rate = rates[i] ?? HOUR_MS;
     if (rate < 30_000 || sparse()) return;
     const perHour = ((calls.get(language) ?? 0) - (slowBefore[i] ?? 0)) / (SLOW_MS / HOUR_MS);
-    const allowed = HOUR_MS / rate / (size / 2) + 6 + 3 * Math.ceil(Math.min(fitting(), 231) / 31) + 2;
+    const allowed = HOUR_MS / rate / 16 + 4 + Math.ceil(Math.min(fitting(), 231) / 31);
     if (perHour > allowed) problem(`${language} asked Words ${perHour} times an hour taking every ${rate / 1000} seconds, more than ${allowed}`);
   });
 

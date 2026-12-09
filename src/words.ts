@@ -309,11 +309,10 @@ const POOL_CALL = 32;
 const POOL_LEAVE_OUT = POOL_CALL - 1;
 const POOL_KNOWN = 400;
 const POOL_RECENT = SYLLABLES_EXCLUDE;
-const POOL_RECHECK = 250;
 const POOL_SHORT_TAKES = POOL_CALL / 2;
 const POOL_SPREAD = 8;
-const POOL_RECHECK_MS = 20 * 60_000;
-const POOL_FORGET_MS = 30 * 60_000;
+const POOL_RECHECK_MS = 90 * 60_000;
+const POOL_FORGET_MS = 120 * 60_000;
 const POOL_BACKOFF_MS = 1000;
 const POOL_BACKOFF_MAX = 30_000;
 const DAY_MS = 86_400_000;
@@ -487,7 +486,6 @@ interface PoolLane {
   language: string;
   mode: LaneMode;
   lone: boolean;
-  fresh: number;
   known: Map<string, Known>;
   queue: string[];
   recent: string[];
@@ -506,7 +504,6 @@ interface PoolLane {
 const blankLane = () => ({
   mode: "rolling" as LaneMode,
   lone: false,
-  fresh: 0,
   known: new Map<string, Known>(),
   queue: [] as string[],
   recent: [] as string[],
@@ -641,8 +638,8 @@ export class RollPool implements SyllablePool {
   private due(lane: PoolLane, now: number): boolean {
     if (!lane.known.size) return lane.waiting !== null || lane.takes > 0;
     if (now >= lane.checkAt) return true;
-    if (lane.mode === "whole") return lane.takes >= (lane.known.size > 1 ? Math.max(POOL_RECHECK, lane.known.size) : POOL_CALL);
-    return lane.queue.length <= this.low && (lane.mode === "rolling" || lane.takes >= Math.max(lane.fresh, POOL_SHORT_TAKES));
+    if (lane.mode === "whole") return lane.known.size === 1 && lane.takes >= POOL_CALL;
+    return lane.queue.length <= this.low && (lane.mode === "rolling" || lane.takes >= (lane.queue.length ? POOL_CALL : POOL_SHORT_TAKES));
   }
 
   private fill(lane: PoolLane): void {
@@ -666,7 +663,7 @@ export class RollPool implements SyllablePool {
       }
       return;
     }
-    const call = lane.known.size && (lane.mode !== "rolling" || now >= lane.checkAt) ? this.check(lane, now) : this.refill(lane);
+    const call = lane.known.size && (lane.mode === "whole" || now >= lane.checkAt || (lane.mode === "short" && !lane.queue.length)) ? this.check(lane, now) : this.refill(lane);
     lane.calling = true;
     Promise.resolve()
       .then(() => this.roll({ ...this.query, language: lane.language, n: POOL_CALL, exclude: call.exclude }))
@@ -710,7 +707,6 @@ export class RollPool implements SyllablePool {
     const told = whole && !call.exclude.length;
     lane.mode = told && !rolls.length ? "empty" : whole ? "whole" : short ? "short" : "rolling";
     lane.lone = told && rolls.length === 1;
-    lane.fresh = added;
     lane.takes = 0;
     if (!lane.known.size && !call.exclude.length && !told) {
       this.missed(lane, this.nothingFits(lane));
@@ -731,7 +727,6 @@ export class RollPool implements SyllablePool {
   }
 
   private forget(lane: PoolLane, call: PoolCall, rolls: readonly SyllableRoll[], whole: boolean, now: number): void {
-    if (!whole && !rolls.length) return;
     const spared = new Set([...call.exclude, ...rolls.map((roll) => roll.syllable)]);
     for (const [syllable, entry] of lane.known) if (!spared.has(syllable) && (whole || now - entry.at >= POOL_FORGET_MS)) lane.known.delete(syllable);
     if (whole) for (const syllable of this.handedOut(lane)) if (!spared.has(syllable)) lane.handedAt.delete(syllable);
@@ -744,9 +739,16 @@ export class RollPool implements SyllablePool {
     let oldest = now;
     for (const { at } of lane.known.values()) oldest = Math.min(oldest, at);
     const next = oldest + POOL_RECHECK_MS;
-    if (whole && (next <= now || this.handedOut(lane).some((syllable) => !lane.known.has(syllable)))) lane.checkAt = now;
-    else if (!check) lane.checkAt = Math.max(lane.checkAt, next);
-    else lane.checkAt = next > now ? next : now + POOL_FORGET_MS - POOL_RECHECK_MS;
+    if (whole && (next <= now || this.handedOut(lane).some((syllable) => !lane.known.has(syllable)))) {
+      lane.checkAt = now;
+      return;
+    }
+    if (!check) {
+      lane.checkAt = Math.max(lane.checkAt, next);
+      return;
+    }
+    const after = next > now ? next : now + POOL_FORGET_MS - POOL_RECHECK_MS;
+    lane.checkAt = now < lane.checkAt ? Math.min(lane.checkAt, after) : after;
   }
 
   private current(lane: PoolLane, call: PoolCall): boolean {
