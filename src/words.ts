@@ -705,7 +705,9 @@ export class RollPool implements SyllablePool {
     lane.queue = lane.queue.filter((syllable) => lane.known.has(syllable));
     const short = (call.check ? rolls.length : added) < POOL_CALL;
     const told = whole && !call.exclude.length;
-    lane.mode = told && !rolls.length ? "empty" : whole ? "whole" : short ? "short" : "rolling";
+    if (told && !rolls.length) lane.mode = "empty";
+    else if (whole) lane.mode = "whole";
+    else lane.mode = short ? "short" : "rolling";
     lane.lone = told && rolls.length === 1;
     lane.takes = 0;
     if (!lane.known.size && !call.exclude.length && !told) {
