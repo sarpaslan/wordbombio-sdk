@@ -485,6 +485,7 @@ interface PoolCall {
 interface PoolLane {
   language: string;
   mode: LaneMode;
+  lone: boolean;
   known: Map<string, Known>;
   queue: string[];
   recent: string[];
@@ -502,6 +503,7 @@ interface PoolLane {
 
 const blankLane = () => ({
   mode: "rolling" as LaneMode,
+  lone: false,
   known: new Map<string, Known>(),
   queue: [] as string[],
   recent: [] as string[],
@@ -536,7 +538,7 @@ export class RollPool implements SyllablePool {
     const skipped: ReadonlySet<string> = avoid === undefined ? new Set() : avoid instanceof Set ? avoid : new Set(avoid);
     const last = lane.recent.at(-1);
     const usable = (syllable: string) => syllable !== last && !skipped.has(syllable);
-    const alone = lane.mode === "whole" && lane.known.size === 1 && last !== undefined && !skipped.has(last) ? last : undefined;
+    const alone = lane.lone && last !== undefined && lane.known.has(last) && !skipped.has(last) ? last : undefined;
     const syllable = lane.queue.find(usable) ?? this.reuse(lane, usable) ?? alone;
     const entry = syllable === undefined ? undefined : lane.known.get(syllable);
     if (entry) this.handOut(lane, entry.roll.syllable);
@@ -687,7 +689,6 @@ export class RollPool implements SyllablePool {
     if (!this.current(lane, call)) return;
     const now = this.now();
     const whole = all && rolls.length < POOL_CALL;
-    if (whole) this.prune(lane, call.exclude, rolls);
     const room = this.capacity - lane.queue.length;
     let added = 0;
     for (const roll of rolls) {
@@ -696,10 +697,11 @@ export class RollPool implements SyllablePool {
       added++;
       if (lane.queue.length < this.capacity) lane.queue.push(roll.syllable);
     }
-    if (rolls.length) this.forget(lane, now);
+    this.forget(lane, call, rolls, whole, now);
     lane.queue = lane.queue.filter((syllable) => lane.known.has(syllable));
     const short = call.check ? rolls.length < POOL_CALL : added < Math.min(POOL_CALL, room);
     lane.mode = whole ? "whole" : short ? "short" : "rolling";
+    lane.lone = whole && !call.exclude.length && rolls.length === 1;
     lane.takes = 0;
     if (!lane.known.size && !call.exclude.length) {
       this.missed(lane, new WordBombError("NOT_FOUND", `bot.words.pool: no syllable in ${lane.language} fits the pool's query right now`));
@@ -714,14 +716,11 @@ export class RollPool implements SyllablePool {
     this.fill(lane);
   }
 
-  private prune(lane: PoolLane, exclude: readonly string[], rolls: readonly SyllableRoll[]): void {
-    const kept = new Set([...exclude, ...rolls.map((roll) => roll.syllable)]);
-    for (const syllable of lane.known.keys()) if (!kept.has(syllable)) lane.known.delete(syllable);
-    for (const syllable of this.handedOut(lane)) if (!kept.has(syllable)) lane.handedAt.delete(syllable);
-  }
-
-  private forget(lane: PoolLane, now: number): void {
-    for (const [syllable, entry] of lane.known) if (now - entry.at >= POOL_FORGET_MS) lane.known.delete(syllable);
+  private forget(lane: PoolLane, call: PoolCall, rolls: readonly SyllableRoll[], whole: boolean, now: number): void {
+    if (!whole && !rolls.length) return;
+    const spared = new Set([...call.exclude, ...rolls.map((roll) => roll.syllable)]);
+    for (const [syllable, entry] of lane.known) if (!spared.has(syllable) && (whole || now - entry.at >= POOL_FORGET_MS)) lane.known.delete(syllable);
+    if (whole) for (const syllable of this.handedOut(lane)) if (!spared.has(syllable)) lane.handedAt.delete(syllable);
     const over = lane.known.size - POOL_KNOWN;
     if (over <= 0) return;
     for (const [syllable] of [...lane.known].sort((a, b) => a[1].at - b[1].at).slice(0, over)) lane.known.delete(syllable);

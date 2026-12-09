@@ -336,6 +336,10 @@ function xorshift(seed: number): () => number {
   };
 }
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const FORGET_MS = 30 * MINUTE_MS;
+
 class StepClock {
   at = 1_000_000;
   private timers: Array<{ due: number; fn: () => void; dead: boolean }> = [];
@@ -964,6 +968,76 @@ describe("bot.words.pool", () => {
     assert.ok(later.every((syllable) => syllable?.startsWith("N")), later.join(" "));
   });
 
+  it("keeps what a check left out of exclude however long nobody took, and repeats a syllable only when Words says it's the whole window", async () => {
+    const clock = new StepClock();
+    const first = Array.from({ length: 601 }, (_, i) => `X${i}`);
+    const later = ["X5", ...Array.from({ length: 63 }, (_, i) => `Y${i}`)];
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { calls, words, failed } = rolling(async (query, call) => {
+      if (call >= 5) throw new WordBombError("QUOTA_SPENT", "bot.words.syllables: spent", undefined, 3 * HOUR_MS);
+      if (call === 2) await held;
+      return windowOf(() => (call === 1 ? first : later))(query);
+    });
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 128 }, failed, clock, xorshift(41));
+    await pool.ready("en-US");
+    clock.advance(MINUTE_MS);
+    release();
+    await turns(6);
+    const lane = lanesOf(pool).get("en-US");
+    assert.equal(lane?.known.size, 95, "32 from the wide window, then the 63 new ones of the window of 64");
+    assert.equal(calls.length, 3);
+    clock.advance(FORGET_MS + MINUTE_MS);
+    assert.equal(pool.take("en-US")?.syllable, "X0");
+    await turns(4);
+    assert.equal([...(calls[3]?.exclude ?? [])].length, 64, "the check leaves out the 31 confirmed longest ago");
+    assert.equal(calls.length, 5, "then checks the next 31, and finds the quota spent");
+    assert.equal(lane?.known.size, 65, "it drops the 30 the check didn't find and keeps the 64 it left out");
+    const taken: string[] = [];
+    for (let i = 0; i < 48; i++) {
+      clock.advance(150_000);
+      const syllable = pool.take("en-US")?.syllable;
+      assert.ok(syllable, `take ${i}`);
+      assert.notEqual(syllable, taken.at(-1), `take ${i} repeats ${syllable}`);
+      taken.push(syllable);
+      await turns(2);
+    }
+    assert.ok(taken.every((syllable) => later.includes(syllable)), taken.join(" "));
+  });
+
+  it("keeps what a refill left out of exclude when the clock jumps while it is out", async () => {
+    const clock = new StepClock();
+    let window = Array.from({ length: 1_000 }, (_, i) => `X${i}`);
+    let release = () => {};
+    const { calls, words, failed } = rolling(async (query, call) => {
+      if (call === 2) await new Promise<void>((resolve) => (release = resolve));
+      if (call >= 3) throw new WordBombError("QUOTA_SPENT", "bot.words.syllables: spent", undefined, 3 * HOUR_MS);
+      return windowOf(() => window)(query);
+    });
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 32 }, failed, clock, xorshift(42));
+    await pool.ready("en-US");
+    const taken: string[] = [];
+    for (let i = 0; i < 16; i++) taken.push(pool.take("en-US")?.syllable ?? "");
+    await turns(2);
+    assert.equal(calls.length, 2, "the refill is out");
+    clock.advance(FORGET_MS + MINUTE_MS);
+    window = [...Array.from({ length: 16 }, (_, i) => `X${16 + i}`), "N0"];
+    release();
+    await turns(8);
+    assert.equal([...(calls[1]?.exclude ?? [])].length, 32);
+    assert.equal(calls.length, 3, "the check after it finds the quota spent");
+    assert.equal(lanesOf(pool).get("en-US")?.known.size, 33, "it keeps the 32 the refill left out");
+    for (let i = 0; i < 17; i++) {
+      clock.advance(60_000);
+      const syllable = pool.take("en-US")?.syllable;
+      assert.ok(syllable, `take ${i}`);
+      assert.notEqual(syllable, taken.at(-1), `take ${i} repeats ${syllable}`);
+      taken.push(syllable);
+      await turns(3);
+    }
+    assert.deepEqual(taken.slice(16).sort(), [...window].sort());
+  });
+
   it("rechecks a whole window every 20 minutes at any pace", async () => {
     const clock = new StepClock();
     let window = Array.from({ length: 20 }, (_, i) => `W${i}`);
@@ -1191,10 +1265,8 @@ const FUZZ_CASES = FUZZ_WIDTHS.length * FUZZ_SIZES.length;
 const FUZZ_STEPS = 2_000;
 const FUZZ_LANGUAGES = ["en-US", "fr-FR", "tr-TR"];
 const FUZZ_RATES = [1_000, 10_000, 30_000, 60_000, 120_000];
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
-const FRESH_MS = 30 * MINUTE_MS;
 const SLOW_MS = 2 * HOUR_MS;
+const IDLES_MS = [30 * MINUTE_MS, HOUR_MS, 2 * HOUR_MS, 3 * HOUR_MS];
 
 interface LaneView {
   known: Map<string, unknown>;
@@ -1205,7 +1277,8 @@ interface LaneView {
 interface Heard {
   generation: number;
   rolled: Map<string, number>;
-  replied: number;
+  asked: Map<string, number>;
+  one: string | null;
   last: string;
 }
 
@@ -1248,18 +1321,20 @@ async function fuzz(seed: number): Promise<string[]> {
   const clock = new StepClock();
   let skew = 0;
   const time = () => clock.at + skew;
-  const heard = new Map<string, Heard>(FUZZ_LANGUAGES.map((language) => [language, { generation: 0, rolled: new Map(), replied: Number.NEGATIVE_INFINITY, last: "" }]));
+  const heard = new Map<string, Heard>(FUZZ_LANGUAGES.map((language) => [language, { generation: 0, rolled: new Map(), asked: new Map(), one: null, last: "" }]));
   const ear = (language: string) => heard.get(language) as Heard;
   const forget = (language: string) => {
     const ears = ear(language);
     ears.generation++;
     ears.rolled.clear();
-    ears.replied = Number.NEGATIVE_INFINITY;
+    ears.asked.clear();
+    ears.one = null;
     ears.last = "";
   };
+  const unconfirmed = (ears: Heard, syllable: string, at: number) => (ears.asked.get(syllable) ?? at) - at;
   const known = (language: string) => {
     const ears = ear(language);
-    return [...ears.rolled].filter(([syllable, at]) => present.has(syllable) && ears.replied - at < FRESH_MS).map(([syllable]) => syllable);
+    return [...ears.rolled].filter(([syllable, at]) => present.has(syllable) && unconfirmed(ears, syllable, at) < FORGET_MS).map(([syllable]) => syllable);
   };
   const compute = (query: SyllableQuery): SyllableBatch => {
     const skip = new Set(query.exclude ?? []);
@@ -1298,9 +1373,10 @@ async function fuzz(seed: number): Promise<string[]> {
     }
     return { rolls, all };
   };
+  const asking = new Map<string, number>();
   const syllableBatch = async (query: SyllableQuery): Promise<SyllableBatch> => {
     const language = query.language ?? "";
-    const generation = ear(language).generation;
+    const generation = asking.get(language) ?? ear(language).generation;
     calls.set(language, (calls.get(language) ?? 0) + 1);
     maxExclude = Math.max(maxExclude, [...(query.exclude ?? [])].length);
     const r = random();
@@ -1323,9 +1399,15 @@ async function fuzz(seed: number): Promise<string[]> {
     if (lag > 0) await new Promise<void>((resolve) => pending.push({ resolve, age: 0 }));
     const batch = answer();
     const ears = ear(language);
-    if (batch.rolls.length && generation === ears.generation) {
-      for (const roll of batch.rolls) ears.rolled.set(roll.syllable, time());
-      ears.replied = time();
+    if (generation === ears.generation) {
+      const excluded = new Set(query.exclude);
+      const told = hasAll && batch.all;
+      if (batch.rolls.length || told) for (const syllable of ears.rolled.keys()) if (!excluded.has(syllable)) ears.asked.set(syllable, time());
+      for (const roll of batch.rolls) {
+        ears.rolled.set(roll.syllable, time());
+        ears.asked.set(roll.syllable, time());
+      }
+      ears.one = told && !excluded.size && batch.rolls.length === 1 ? (batch.rolls[0]?.syllable ?? null) : null;
     }
     return batch;
   };
@@ -1344,12 +1426,28 @@ async function fuzz(seed: number): Promise<string[]> {
     pending = [];
   };
   const pool = syllablePool(hasAll ? { syllables, syllableBatch } : { syllables }, { difficulty: [0, 1], size }, () => {}, clock, xorshift(seed + 99));
+  const inner = pool as unknown as Record<"check" | "refill", (lane: { language: string }, now: number) => unknown>;
+  for (const name of ["check", "refill"] as const) {
+    const call = inner[name].bind(pool);
+    inner[name] = (lane, now) => {
+      asking.set(lane.language, ear(lane.language).generation);
+      return call(lane, now);
+    };
+  }
   const lane = (language: string) => lanesOf(pool).get(language);
   const takers = new Map<string, string[]>();
   const readies = new Set<Promise<void>>();
   const leave = (syllables: string[]) => {
     for (const syllable of syllables) present.delete(syllable);
     window = window.filter((syllable) => present.has(syllable));
+  };
+  let born = width;
+  const reshape = () => {
+    const kept = pick([0, 0.02, 0.5, 0.9]);
+    leave(window.filter(() => random() >= kept));
+    const grown = Array.from({ length: Math.floor(random() * Math.min(width, 300)) + pick([0, 1, 2]) }, () => `S${born++}`);
+    window.push(...grown);
+    for (const syllable of grown) present.add(syllable);
   };
   const ready = (language: string) => {
     const settled = pool.ready(language).then(
@@ -1374,9 +1472,9 @@ async function fuzz(seed: number): Promise<string[]> {
     const syllable = got.syllable;
     const at = ears.rolled.get(syllable);
     if (avoided.has(syllable)) problem(`take(${language}) dealt ${syllable}, which was in avoid`);
-    if (syllable === ears.last && !(hasAll && fitting() === 1)) problem(`take(${language}) dealt ${syllable} twice in a row`);
+    if (syllable === ears.last && ears.one !== syllable) problem(`take(${language}) dealt ${syllable} twice in a row while the window has ${fitting()}`);
     if (at === undefined) problem(`take(${language}) dealt ${syllable}, which Words never rolled for it`);
-    else if (!present.has(syllable) && ears.replied - at >= FRESH_MS) problem(`take(${language}) dealt ${syllable} after it left the window and a roll came back ${FRESH_MS / MINUTE_MS} minutes after Words last rolled it`);
+    else if (!present.has(syllable) && unconfirmed(ears, syllable, at) >= FORGET_MS) problem(`take(${language}) dealt ${syllable} after it left the window and a roll that could have had it came back ${FORGET_MS / MINUTE_MS} minutes after Words last rolled it`);
     ears.last = syllable;
     return syllable;
   };
@@ -1385,6 +1483,11 @@ async function fuzz(seed: number): Promise<string[]> {
       const view = lane(language);
       if (!view) continue;
       if (view.known.size > 400) problem(`${language} knows ${view.known.size} syllables`);
+      const ears = ear(language);
+      const missing = known(language).filter((syllable) => !view.known.has(syllable));
+      const capped = missing.length ? ([...ears.rolled.values()].sort((a, b) => b - a)[400] ?? Number.NEGATIVE_INFINITY) : 0;
+      const lost = missing.find((syllable) => (ears.rolled.get(syllable) ?? 0) > capped);
+      if (lost !== undefined) problem(`${language} forgot ${lost}, which no roll that could have had it left out for ${FORGET_MS / MINUTE_MS} minutes`);
       if (view.queue.length > size || new Set(view.queue).size !== view.queue.length || view.queue.some((syllable) => !view.known.has(syllable) || view.handedAt.has(syllable))) problem(`${language} has a bad queue`);
     }
   };
@@ -1436,11 +1539,15 @@ async function fuzz(seed: number): Promise<string[]> {
       ready(pick(FUZZ_LANGUAGES));
     } else if (a < 0.7015) {
       const language = pick(FUZZ_LANGUAGES);
-      pool.clear(language);
       forget(language);
+      pool.clear(language);
     } else if (a < 0.702) {
-      pool.clear();
       for (const language of FUZZ_LANGUAGES) forget(language);
+      pool.clear();
+    } else if (a < 0.7035) {
+      clock.advance(pick(IDLES_MS) + Math.floor(random() * 10 * MINUTE_MS));
+    } else if (a < 0.7055) {
+      reshape();
     } else if (a < 0.85) {
       tick();
     } else if (a < 0.95) {
