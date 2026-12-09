@@ -2,29 +2,38 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { WordBombError } from "../src/errors.js";
 import { AppLink } from "../src/link.js";
-import { PromptFeed, type FedPrompt, type PromptAsk, type PromptFeeder } from "../src/prompts.js";
+import type { OptionDefs } from "../src/options.js";
+import { PromptFeed, type FedPrompt, type PromptAsk, type PromptFeeder, type PromptsDef } from "../src/prompts.js";
 import { FakeNet, fakeSession, LIMITS } from "./fakes.js";
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const NO_LANGUAGE = { shape: () => null, fits: () => true };
 
-async function setup(t: TestContext, feeder: PromptFeeder) {
+async function setup<O extends OptionDefs = {}>(t: TestContext, feeder: PromptFeeder<O>, def?: PromptsDef<O>) {
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
   const net = new FakeNet(t);
   const session = fakeSession();
   const errors: unknown[] = [];
   const link = new AppLink({ session, failed: (e) => errors.push(e) });
   const feed = new PromptFeed({ link, failed: (e) => errors.push(e), language: NO_LANGUAGE });
-  feed.define(feeder);
+  feed.define(feeder, def);
   net.open();
   await settle();
+  const hellos = net.frames("hello");
   net.clear();
   let seq = 0;
-  const need = (n: number, languages: string[] = ["en-US"], k = "K1") => net.push("need", { k, i: ++seq, n, languages });
-  return { net, link, session, errors, feed, need };
+  const need = (n: number, languages: string[] = ["en-US"], k = "K1", o?: unknown) => net.push("need", { k, i: ++seq, n, languages, ...(o === undefined ? {} : { o }) });
+  return { net, link, session, errors, feed, need, hellos };
 }
 
+const OPTIONS = {
+  length: { type: "number", label: "Letters", min: 3, max: 6, default: 5 },
+  kind: { type: "choice", label: "Prompts", choices: ["contains", "starts"] },
+  hard: { type: "toggle", label: "Hard words" },
+} as const;
+
 const codes = (errors: unknown[]) => errors.map((e) => (e instanceof WordBombError ? e.code : "?"));
+const isInvalid = (e: unknown) => e instanceof WordBombError && e.code === "INVALID";
 
 describe("bot.prompts", () => {
   it("answers each need with prompts in the wire shape, at most the asked count", async (t) => {
@@ -41,7 +50,7 @@ describe("bot.prompts", () => {
     });
     need(4, ["en-US", "tr-TR"]);
     await settle();
-    assert.deepEqual(asks, [{ room: "K1", count: 4, languages: ["en-US", "tr-TR"] }]);
+    assert.deepEqual(asks, [{ room: "K1", count: 4, languages: ["en-US", "tr-TR"], options: {} }]);
     assert.ok(Object.isFrozen(asks[0]));
     assert.deepEqual(net.frames("prompts"), [{
       k: "K1",
@@ -164,6 +173,70 @@ describe("bot.prompts", () => {
     assert.match((errors[1] as Error).message, /at 0, 2/);
     assert.match((errors[2] as Error).message, /wasn't waiting for/);
     assert.match((errors[3] as Error).message, /past the count the room asked for at 3/);
+  });
+
+  it("declares its options in hello and hands the feeder the room's values, the defaults where o is missing or doesn't fit", async (t) => {
+    const asks: Array<{ length: number; kind: "contains" | "starts"; hard: boolean }> = [];
+    const { need, hellos } = await setup(
+      t,
+      ({ options }) => {
+        asks.push(options);
+        return null;
+      },
+      { options: OPTIONS },
+    );
+    assert.deepEqual(hellos, [{
+      options: [
+        { k: "length", type: "number", label: "Letters", min: 3, max: 6, step: 1, def: 5 },
+        { k: "kind", type: "choice", label: "Prompts", choices: [{ v: "contains", label: "contains" }, { v: "starts", label: "starts" }], def: "contains" },
+        { k: "hard", type: "toggle", label: "Hard words", def: false },
+      ],
+    }]);
+    need(3, ["en-US"], "A", { length: 4, kind: "starts", hard: true });
+    need(3, ["en-US"], "B", { length: 7, kind: "ends", hard: 1, other: true });
+    need(3, ["en-US"], "C");
+    await settle();
+    assert.deepEqual(asks, [
+      { length: 4, kind: "starts", hard: true },
+      { length: 5, kind: "contains", hard: false },
+      { length: 5, kind: "contains", hard: false },
+    ]);
+    assert.ok(asks.every((options) => Object.isFrozen(options)));
+  });
+
+  it("says hello without options when it declares none, and checks the ones it declares before anything is sent", async (t) => {
+    const { hellos } = await setup(t, () => null, {});
+    assert.deepEqual(hellos, [{}]);
+    const link = new AppLink({ session: fakeSession(), failed: () => {} });
+    const bad = [{ options: { Bad: { type: "toggle", label: "x" } } }, { options: { a: { type: "number", label: "x", min: 2, max: 1 } } }, { options: { a: { type: "choice", label: "x", choices: ["one"] } } }];
+    for (const def of bad) assert.throws(() => new PromptFeed({ link, failed: () => {}, language: NO_LANGUAGE }).define(() => null, def as PromptsDef), isInvalid, JSON.stringify(def));
+  });
+
+  it("stops saying hello when Word Bomb refuses an option label, and names it", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
+    const net = new FakeNet(t);
+    net.reply = (t) => (t === "hello" ? { ok: false, reason: "options", at: "hard.label" } : { ok: true });
+    const errors: unknown[] = [];
+    const link = new AppLink({ session: fakeSession(), failed: (e) => errors.push(e) });
+    new PromptFeed({ link, failed: (e) => errors.push(e), language: NO_LANGUAGE }).define(() => null, { options: OPTIONS });
+    net.open();
+    await settle();
+    assert.deepEqual(codes(errors), ["INVALID"]);
+    assert.match(String(errors[0]), /options\.hard\.label \("Hard words"\)/);
+    link.hello();
+    await settle();
+    assert.equal(net.frames("hello").length, 1);
+  });
+
+  it("declares options in one place, so a feed's options throw once bot.mode greets", (t) => {
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
+    const net = new FakeNet(t);
+    const link = new AppLink({ session: fakeSession(), failed: () => {} });
+    link.greet(() => ({ client: "a".repeat(32) }));
+    const feed = new PromptFeed({ link, failed: () => {}, language: NO_LANGUAGE });
+    assert.throws(() => feed.define(() => null, { options: OPTIONS }), isInvalid);
+    assert.equal(net.sockets.length, 0, "nothing was sent");
+    assert.doesNotThrow(() => feed.define(() => null));
   });
 
   it("is defined once and reports MODE_OFF without Game mode", async (t) => {

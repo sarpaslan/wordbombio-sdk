@@ -201,6 +201,7 @@ export interface HostedHandle {
   offline(): void;
   receive(t: string, frame: Record<string, unknown>): void;
   close(reason: HostedGameClosed["reason"]): void;
+  options(): Readonly<Record<string, unknown>>;
 }
 
 const flag = (value: unknown) => value === 1 || value === true;
@@ -309,6 +310,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       offline: () => game.offline(),
       receive: (t, next) => game.receive(t, next),
       close: (reason) => game.close(reason),
+      options: () => game.options,
     };
     return { game, handle };
   }
@@ -940,19 +942,18 @@ export class HostedGames {
     return this.games.size;
   }
 
+  optionsOf(key: string): Readonly<Record<string, unknown>> | null {
+    if (!this.opener) return null;
+    return this.games.get(key)?.options() ?? this.options.defaults;
+  }
+
   define<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}>(def: ModeDef<O>, handler: ModeHandler<S, V, O>): void {
     if (this.opener) throw new WordBombError("INVALID", "bot.mode was already called: an application hosts one game mode");
     const dir = clientDir(def?.client);
     if (!dir) throw invalid("client", "is the folder with your mode's index.html, as a path or a file URL");
     if (typeof handler !== "function") throw invalid("handler", "must be a function");
-    this.syncMs = wholeNumber(def.syncMs, "syncMs", SYNC_MIN, SYNC_MAX) ?? SYNC_MS;
+    const syncMs = wholeNumber(def.syncMs, "syncMs", SYNC_MIN, SYNC_MAX) ?? SYNC_MS;
     const options = ModeOptions.of(def.options);
-    this.options = options;
-    this.dir = dir;
-    this.opener = (key, frame, ctx) => {
-      const { game, handle } = HostedGame.open<S, V, O>(key, frame, ctx);
-      return { handle, start: () => handler(game) };
-    };
     this.ctx.link.greet(
       () => (this.client && !this.refusedOptions ? { client: this.client, ...(options.wire ? { options: options.wire } : {}), ...(this.games.size ? {} : { resume: true as const }) } : null),
       (reply) => {
@@ -961,6 +962,13 @@ export class HostedGames {
         return options.refused(str(reply.at));
       },
     );
+    this.syncMs = syncMs;
+    this.options = options;
+    this.dir = dir;
+    this.opener = (key, frame, ctx) => {
+      const { game, handle } = HostedGame.open<S, V, O>(key, frame, ctx);
+      return { handle, start: () => handler(game) };
+    };
     this.ctx.link.use("bot.mode hosts games");
     this.publish();
     if (def.watch === true) this.unwatch = this.ctx.watch(dir, () => this.publish(), (e) => this.ctx.failed(e));

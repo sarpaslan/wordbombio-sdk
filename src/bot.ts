@@ -17,7 +17,7 @@ import { bundlePublisher, watchBundle } from "./bundle.js";
 import { HostedGames, type ModeDef, type ModeHandler } from "./modes.js";
 import { NotificationFeed, Notifications } from "./notifications.js";
 import type { OptionDefs } from "./options.js";
-import { PromptFeed, type PromptFeeder } from "./prompts.js";
+import { PromptFeed, type PromptFeeder, type PromptsDef } from "./prompts.js";
 import { Clans, Leaderboards, Matches } from "./reads.js";
 import { Realtime } from "./realtime.js";
 import type { GameRoom, SeatedEvents } from "./room.js";
@@ -201,7 +201,7 @@ export class WordBomb extends Emitter<BotEvents> {
     this.words = new WordsClient(this.realtime, this.session, this.defaultLanguage, (e) => this.fail(e));
     this.link = new AppLink({ session: this.session, cid, failed: (e) => this.fail(e) });
     this.modes = new HostedGames({ link: this.link, failed: (e) => this.fail(e), publish: bundlePublisher(this.session), watch: watchBundle });
-    this.appLanguage = new AppLanguage({ link: this.link, failed: (e) => this.fail(e) });
+    this.appLanguage = new AppLanguage({ link: this.link, failed: (e) => this.fail(e), options: (room, raw) => this.modes.optionsOf(room) ?? this.promptFeed.values(raw) });
     this.promptFeed = new PromptFeed({ link: this.link, failed: (e) => this.fail(e), language: this.appLanguage });
     this.chatGames = new ChatGames({ http: this.http, users: this.users, session: this.session, realtime: this.realtime, language: () => this.defaultLanguage, hub: this.hub });
     this.avatar = new ImageSlot(this.http, "avatar");
@@ -226,11 +226,11 @@ export class WordBomb extends Emitter<BotEvents> {
     this.modes.define(def, handler);
   }
 
-  prompts(feeder: PromptFeeder): void {
-    this.promptFeed.define(feeder);
+  prompts<const O extends OptionDefs = {}>(feeder: PromptFeeder<O>, def?: PromptsDef<O>): void {
+    this.promptFeed.define(feeder, def);
   }
 
-  language(def: LanguageDef): void {
+  language<const O extends OptionDefs = {}>(def: LanguageDef<O>): void {
     this.appLanguage.define(def);
   }
 

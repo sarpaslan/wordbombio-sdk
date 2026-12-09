@@ -1,5 +1,6 @@
 import { invalid, WordBombError } from "./errors.js";
 import type { AppLink } from "./link.js";
+import type { OptionDefs, OptionValues } from "./options.js";
 import { MATCHES, type FeedMatch } from "./prompts.js";
 import { oncePerText, str, wholeNumber } from "./util.js";
 
@@ -17,29 +18,33 @@ const UNTYPABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}]/u;
 
 export type LetterCase = (typeof CASES)[number];
 
-export interface WordCheck {
+export interface WordCheck<O extends OptionDefs = {}> {
   readonly room: string;
   readonly sid: string;
   readonly word: string;
   readonly prompt?: string;
   readonly match?: FeedMatch;
+  readonly options: OptionValues<O>;
 }
 
-export type WordChecker = (check: WordCheck) => boolean | Promise<boolean>;
+export type WordChecker<O extends OptionDefs = {}> = (check: WordCheck<O>) => boolean | Promise<boolean>;
 
-export interface LanguageDef {
+export interface LanguageDef<O extends OptionDefs = {}> {
   letters: string;
   bar?: string;
   case?: LetterCase;
   map?: Readonly<Record<string, string>>;
   max?: number;
-  check: WordChecker;
+  check: WordChecker<O>;
 }
 
 interface AppLanguageContext {
   link: AppLink;
   failed(e: unknown): void;
+  options(room: string, raw: unknown): Readonly<Record<string, unknown>>;
 }
+
+type Checked = Omit<WordCheck, "options">;
 
 interface Rules {
   letters: ReadonlySet<string>;
@@ -47,7 +52,7 @@ interface Rules {
   map: ReadonlyMap<string, string>;
   max: number;
   wire: Record<string, unknown>;
-  check: WordChecker;
+  check(check: Checked, options: Readonly<Record<string, unknown>>): boolean | Promise<boolean>;
 }
 
 const quote = (text: string) => JSON.stringify(text);
@@ -100,7 +105,7 @@ function mapOf(value: unknown, letters: ReadonlySet<string>, upper: boolean): Ma
   return out;
 }
 
-function rulesOf(def: LanguageDef): Rules {
+function rulesOf<O extends OptionDefs>(def: LanguageDef<O>): Rules {
   if (typeof def?.check !== "function") throw invalid("check", "must be a function");
   const letters = charactersOf(def.letters, "letters", LETTERS_MAX);
   if (def.case !== undefined && !CASES.includes(def.case)) throw invalid("case", `is one of ${CASES.join(", ")}`);
@@ -118,7 +123,8 @@ function rulesOf(def: LanguageDef): Rules {
     ...(def.map !== undefined ? { map: { ...def.map } } : {}),
     ...(def.max !== undefined ? { max } : {}),
   };
-  return { letters: set, upper, map, max, wire, check: def.check };
+  const check = def.check;
+  return { letters: set, upper, map, max, wire, check: (checked, options) => check(Object.freeze({ ...checked, options: options as OptionValues<O> })) };
 }
 
 const matchOf = (value: unknown): FeedMatch => MATCHES.find((m) => m === value) ?? "contains";
@@ -134,7 +140,7 @@ export class AppLanguage {
     ctx.link.on("closed", () => this.cancelAll());
   }
 
-  define(def: LanguageDef): void {
+  define<O extends OptionDefs>(def: LanguageDef<O>): void {
     if (this.rules) throw new WordBombError("INVALID", "bot.language was already called: an application has one language");
     const rules = rulesOf(def);
     this.rules = rules;
@@ -193,9 +199,9 @@ export class AppLanguage {
     this.pending.set(id, cancel);
     const prompt = str(frame.prompt);
     const base = { room, sid: str(frame.s), word: str(frame.word) };
-    const check: WordCheck = Object.freeze(prompt ? { ...base, prompt, match: matchOf(frame.match) } : base);
+    const checked: Checked = prompt ? { ...base, prompt, match: matchOf(frame.match) } : base;
     Promise.resolve()
-      .then(() => rules.check(check))
+      .then(() => rules.check(checked, this.ctx.options(room, frame.o)))
       .then(
         (ok) => {
           if (typeof ok !== "boolean") this.report("INVALID", "check returns true or false (or a promise of one), and anything else counts as false");

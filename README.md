@@ -152,7 +152,7 @@ bot.prompts(async ({ count, languages }) => {
 });
 ```
 
-A room asks for `count` prompts and takes at most that many. Prompts are syllables (`match` of `contains`, `starts` or `ends`, and the `count` of words that solve it, shown to players) or questions with accepted answers, for any of the room's languages. [5 Letter Prompts](https://github.com/sarpaslan/wordbombio-five-letter-prompts) is a complete feed built from `bot.words.pick` words.
+A room asks for `count` prompts and takes at most that many. Prompts are syllables (`match` of `contains`, `starts` or `ends`, and the `count` of words that solve it, shown to players) or questions with accepted answers, for any of the room's languages. `bot.prompts(feeder, { options })` declares options hosts pick in room settings, like a drawn mode's, and every ask and check carries the room's values as `options`, typed from your definitions. [5 Letter Prompts](https://github.com/sarpaslan/wordbombio-five-letter-prompts) is a complete feed built from `bot.words.pick` words.
 
 With `bot.language` the rooms play your own dictionary: you set the letters players can type (digits, spaces and punctuation too), the regen bar, the case rule and the longest word, and Word Bomb asks your `check` about every word. In a drawn mode it judges submits instead.
 

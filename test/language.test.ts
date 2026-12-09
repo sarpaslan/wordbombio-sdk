@@ -3,12 +3,14 @@ import { describe, it, type TestContext } from "node:test";
 import { WordBombError } from "../src/errors.js";
 import { AppLanguage, type LanguageDef, type WordCheck, type WordChecker } from "../src/language.js";
 import { AppLink } from "../src/link.js";
+import type { OptionDefs } from "../src/options.js";
 import { PromptFeed, type FedPrompt } from "../src/prompts.js";
 import { FakeNet, fakeSession } from "./fakes.js";
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const codes = (errors: unknown[]) => errors.map((e) => (e instanceof WordBombError ? e.code : "?"));
 const isCode = (code: string) => (e: unknown) => e instanceof WordBombError && e.code === code;
+const NO_OPTIONS = () => ({});
 
 function setup(t: TestContext, mode = true) {
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
@@ -16,14 +18,18 @@ function setup(t: TestContext, mode = true) {
   const session = fakeSession({ mode });
   const errors: unknown[] = [];
   const link = new AppLink({ session, failed: (e) => errors.push(e) });
-  const language = new AppLanguage({ link, failed: (e) => errors.push(e) });
+  let values: (room: string, raw: unknown) => Readonly<Record<string, unknown>> = NO_OPTIONS;
+  const language = new AppLanguage({ link, failed: (e) => errors.push(e), options: (room, raw) => values(room, raw) });
+  const setValues = (fn: typeof values) => {
+    values = fn;
+  };
   const check = (frame: Record<string, unknown>) => net.push("check", { k: "K1", s: "s1", prompt: "KA", ...frame });
-  const define = async (def: LanguageDef) => {
+  const define = async <O extends OptionDefs>(def: LanguageDef<O>) => {
     language.define(def);
     net.open();
     await settle();
   };
-  return { net, link, errors, language, define, check, session };
+  return { net, link, errors, language, define, check, session, setValues };
 }
 
 const rules = (check: WordChecker = () => true): LanguageDef => ({ letters: "AEIKLMNOSTU'", check });
@@ -78,7 +84,7 @@ describe("bot.language", () => {
       { letters: "AB" },
       { letters: ["A", "B"], check },
     ];
-    const fresh = () => new AppLanguage({ link, failed: () => {} });
+    const fresh = () => new AppLanguage({ link, failed: () => {}, options: NO_OPTIONS });
     for (const def of bad) assert.throws(() => fresh().define(def as LanguageDef), isCode("INVALID"), JSON.stringify(def));
     assert.equal(net.sockets.length, 0, "nothing was sent");
     assert.doesNotThrow(() => fresh().define({ letters: "abc", case: "keep", map: { x: "ab" }, check }));
@@ -119,9 +125,9 @@ describe("bot.language", () => {
     await settle();
     assert.equal(calls, 3);
     assert.deepEqual(seen, [
-      { room: "K1", sid: "s1", word: "KALE", prompt: "KA", match: "starts" },
-      { room: "K1", sid: "s1", word: "SOKA", prompt: "KA", match: "contains" },
-      { room: "K1", sid: "s1", word: "MAKO", prompt: "KA", match: "contains" },
+      { room: "K1", sid: "s1", word: "KALE", prompt: "KA", match: "starts", options: {} },
+      { room: "K1", sid: "s1", word: "SOKA", prompt: "KA", match: "contains", options: {} },
+      { room: "K1", sid: "s1", word: "MAKO", prompt: "KA", match: "contains", options: {} },
     ]);
     assert.ok(Object.isFrozen(seen[0]));
     assert.deepEqual(net.frames("checked"), [
@@ -146,8 +152,36 @@ describe("bot.language", () => {
     );
     net.push("check", { k: "K2", i: 7, s: "s2", word: "MALI" });
     await settle();
-    assert.deepEqual(seen, [{ room: "K2", sid: "s2", word: "MALI" }]);
+    assert.deepEqual(seen, [{ room: "K2", sid: "s2", word: "MALI", options: {} }]);
     assert.deepEqual(net.frames("checked"), [{ k: "K2", i: 7, ok: true }]);
+  });
+
+  it("hands check the room's option values, read from the check's o for the room it came from", async (t) => {
+    const options = { rounds: { type: "number", label: "Rounds", min: 1, max: 9, default: 3 }, hard: { type: "toggle", label: "Hard" } } as const;
+    const seen: Array<{ rounds: number; hard: boolean }> = [];
+    const asked: Array<[string, unknown]> = [];
+    const { net, define, check, setValues, link, language } = setup(t);
+    const feed = new PromptFeed({ link, failed: () => {}, language });
+    feed.define(() => null, { options });
+    setValues((room, raw) => {
+      asked.push([room, raw]);
+      return feed.values(raw);
+    });
+    await define<typeof options>({
+      letters: "AEIKLMNOSTU'",
+      check: ({ options: { rounds, hard } }) => {
+        seen.push({ rounds, hard });
+        return hard;
+      },
+    });
+    check({ i: 1, word: "KALE", o: { rounds: 5, hard: true } });
+    check({ i: 2, word: "KALE", o: { rounds: 50, hard: "yes" } });
+    check({ i: 3, word: "KALE" });
+    net.push("check", { k: "K2", i: 4, s: "s1", word: "KALE", o: { rounds: 2 } });
+    await settle();
+    assert.deepEqual(asked, [["K1", { rounds: 5, hard: true }], ["K1", { rounds: 50, hard: "yes" }], ["K1", undefined], ["K2", { rounds: 2 }]]);
+    assert.deepEqual(seen, [{ rounds: 5, hard: true }, { rounds: 3, hard: false }, { rounds: 3, hard: false }, { rounds: 2, hard: false }]);
+    assert.deepEqual(net.frames("checked").map((f) => f.ok), [true, false, false, false]);
   });
 
   it("answers false when check throws, returns something else or takes too long", async (t) => {
@@ -229,6 +263,6 @@ describe("bot.language", () => {
     assert.deepEqual(codes(errors), ["INVALID", "INVALID", "INVALID"]);
     assert.equal(language.shape("qué’"), "KUUÉ’");
     assert.equal(language.fits(language.shape("kalé") ?? ""), false);
-    assert.equal(new AppLanguage({ link, failed: () => {} }).shape("anything at all"), null);
+    assert.equal(new AppLanguage({ link, failed: () => {}, options: NO_OPTIONS }).shape("anything at all"), null);
   });
 });

@@ -1,5 +1,7 @@
 import { invalid, WordBombError } from "./errors.js";
 import type { AppLink } from "./link.js";
+import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
+import { reasonOf } from "./realtime.js";
 import { list, num, oncePerText, record, str } from "./util.js";
 
 const PROMPTS_MAX = 32;
@@ -31,15 +33,22 @@ export interface FedQuestion {
 
 export type FedPrompt = FedSyllable | FedQuestion;
 
-export interface PromptAsk {
+export interface PromptAsk<O extends OptionDefs = {}> {
   readonly room: string;
   readonly count: number;
   readonly languages: readonly string[];
+  readonly options: OptionValues<O>;
+}
+
+export interface PromptsDef<O extends OptionDefs = {}> {
+  options?: O;
 }
 
 type Fed = Iterable<FedPrompt> | null | undefined;
 
-export type PromptFeeder = (ask: PromptAsk) => Fed | Promise<Fed>;
+export type PromptFeeder<O extends OptionDefs = {}> = (ask: PromptAsk<O>) => Fed | Promise<Fed>;
+
+type Asked = Omit<PromptAsk, "options">;
 
 interface PromptLanguage {
   shape(text: string): string | null;
@@ -74,7 +83,9 @@ function isIterable(value: unknown): value is Iterable<unknown> {
 }
 
 export class PromptFeed {
-  private feeder: PromptFeeder | null = null;
+  private feeder: ((ask: Asked, values: unknown) => Fed | Promise<Fed>) | null = null;
+  private options = ModeOptions.of(undefined);
+  private refusedOptions = false;
   private readonly busy = new Set<string>();
   private readonly firstTime = oncePerText();
 
@@ -82,11 +93,28 @@ export class PromptFeed {
     ctx.link.on("frame", (frame) => this.receive(frame));
   }
 
-  define(feeder: PromptFeeder): void {
+  define<O extends OptionDefs>(feeder: PromptFeeder<O>, def: PromptsDef<O> = {}): void {
     if (this.feeder) throw new WordBombError("INVALID", "bot.prompts was already called: an application has one prompt feed");
     if (typeof feeder !== "function") throw invalid("feeder", "must be a function");
-    this.feeder = feeder;
+    const options = ModeOptions.of(def?.options);
+    const wire = options.wire;
+    if (wire) {
+      this.ctx.link.greet(
+        () => (this.refusedOptions ? null : { options: wire }),
+        (reply) => {
+          if (reasonOf(reply) !== "options") return null;
+          this.refusedOptions = true;
+          return options.refused(str(reply.at));
+        },
+      );
+    }
+    this.options = options;
+    this.feeder = (ask, values) => feeder(Object.freeze({ ...ask, options: options.read(values) as OptionValues<O> }));
     this.ctx.link.use("bot.prompts feeds rooms");
+  }
+
+  values(raw: unknown): Readonly<Record<string, unknown>> {
+    return this.options.read(raw);
   }
 
   private receive(frame: Record<string, unknown>): void {
@@ -103,10 +131,10 @@ export class PromptFeed {
     const id = frame.i;
     if (!feeder || count < 1 || !Number.isSafeInteger(id) || this.busy.has(room)) return;
     const languages = Object.freeze(list(frame.languages).filter((l): l is string => typeof l === "string" && l.length > 0));
-    const ask: PromptAsk = Object.freeze({ room, count, languages });
+    const ask: Asked = { room, count, languages };
     this.busy.add(room);
     Promise.resolve()
-      .then(() => feeder(ask))
+      .then(() => feeder(ask, frame.o))
       .then(
         (fed) => {
           this.busy.delete(room);
@@ -119,7 +147,7 @@ export class PromptFeed {
       );
   }
 
-  private send(ask: PromptAsk, id: unknown, fed: unknown): void {
+  private send(ask: Asked, id: unknown, fed: unknown): void {
     const limits = this.ctx.link.limits;
     if (!limits || fed === null || fed === undefined) return;
     if (!isIterable(fed) || typeof fed === "string") {
@@ -155,7 +183,7 @@ export class PromptFeed {
     if (count) this.ctx.link.queue(head + body + tail, Date.now() + BUDGET_WAIT_MS, () => this.report("RATE_LIMITED", "prompts waited too long for the application's frame and byte budget and were dropped"));
   }
 
-  private wire(prompt: unknown, ask: PromptAsk): Wire | null {
+  private wire(prompt: unknown, ask: Asked): Wire | null {
     const r = record(prompt);
     const out: Wire = {};
     if (r.language !== undefined) {

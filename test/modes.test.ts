@@ -1943,6 +1943,29 @@ describe("mode options", () => {
     assert.equal(errors.length, 1);
   });
 
+  it("gives the language check a room's values: the open game's, the defaults before it opens, and none without bot.mode", async (t) => {
+    const { net, games } = host(t);
+    assert.equal(games.optionsOf("K1"), null);
+    games.define({ client: "client", options: OPTIONS }, () => {});
+    net.open();
+    await settle();
+    await settle();
+    assert.deepEqual(games.optionsOf("K1"), { difficulty: "hard", rounds: 1, hints: false });
+    net.push("open", { k: "K1", locale: "en-US", started: false, players: [ANN], o: { difficulty: "easy", rounds: 3, hints: true } });
+    assert.deepEqual(games.optionsOf("K1"), { difficulty: "easy", rounds: 3, hints: true });
+    net.push("options", { k: "K1", o: { difficulty: "easy", rounds: 5, hints: true } });
+    assert.deepEqual(games.optionsOf("K1"), { difficulty: "easy", rounds: 5, hints: true });
+    assert.deepEqual(games.optionsOf("K2"), { difficulty: "hard", rounds: 1, hints: false });
+  });
+
+  it("declares options in one place, so bot.mode throws once a feed greets with its own", (t) => {
+    const { net, link, games } = host(t);
+    link.greet(() => ({ options: [] }));
+    assert.throws(() => games.define({ client: "client" }, () => {}), (e: unknown) => e instanceof WordBombError && e.code === "INVALID" && /declares options in one place/.test(e.message));
+    assert.equal(games.optionsOf("K1"), null, "no mode was defined");
+    assert.equal(net.sockets.length, 0, "nothing was sent");
+  });
+
   it("names the whole options when the refusal doesn't say where", async (t) => {
     const { net, games, errors } = host(t);
     net.reply = (type) => (type === "hello" ? { ok: false, reason: "options" } : { ok: true });

@@ -111,6 +111,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
   private outboxTimer: Timer | null = null;
   private pumping = false;
   private greeting: () => Hello | null = () => ({});
+  private greets = false;
   private explain: (reply: Record<string, unknown>) => Error | null = () => null;
   private lang: Record<string, unknown> | null = null;
   private readonly hellos = new Window(HELLOS, HELLO_WINDOW_MS);
@@ -150,6 +151,8 @@ export class AppLink extends Emitter<AppLinkEvents> {
   }
 
   greet(greeting: () => Hello | null, explain: (reply: Record<string, unknown>) => Error | null = () => null): void {
+    if (this.greets) throw new WordBombError("INVALID", "an application declares options in one place: bot.mode when it ships a client, bot.prompts when it doesn't");
+    this.greets = true;
     this.greeting = greeting;
     this.explain = explain;
   }
