@@ -505,6 +505,21 @@ describe("@wordbombio/sdk/testing", () => {
     assert.equal(pool.take("en-US")?.syllable, "ING");
   });
 
+  it("asks again on a new test game for a language Words said nothing fits", async () => {
+    let rolls: Array<{ syllable: string; count: number }> = [];
+    const words = createTestWords({ syllables: () => ({ rolls, all: true }) });
+    const pool = words.pool({ count: [1, 0] });
+    const first = createTestGame(() => {}, { words });
+    await assert.rejects(pool.ready("en-US"), { code: "NOT_FOUND" });
+    rolls = [{ syllable: "ING", count: 9 }];
+    await assert.rejects(pool.ready("en-US"), { code: "NOT_FOUND" }, "the same game waits for the recheck");
+    first.close();
+    const second = createTestGame(() => {}, { words });
+    await second.settle();
+    await pool.ready("en-US");
+    assert.equal(pool.take("en-US")?.syllable, "ING");
+  });
+
   it("leaves a shared createTestWords on its game when a new test game is refused", async () => {
     let down = true;
     const words = createTestWords({

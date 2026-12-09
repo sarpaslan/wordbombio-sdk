@@ -338,6 +338,7 @@ function xorshift(seed: number): () => number {
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
+const RECHECK_MS = 20 * MINUTE_MS;
 const FORGET_MS = 30 * MINUTE_MS;
 
 class StepClock {
@@ -752,23 +753,50 @@ describe("bot.words.pool", () => {
 
   it("asks again for a language whose first roll came back empty, after the usual backoff", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
-    for (const all of [false, true]) {
-      let window: string[] = [];
-      const { calls, words, failed } = rolling((query) => ({ ...windowOf(() => window)(query), all: all && !window.length }));
-      const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
+    let window: string[] = [];
+    const { calls, words, failed } = rolling((query) => ({ ...windowOf(() => window)(query), all: false }));
+    const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
+    await assert.rejects(pool.ready("en-US"), { code: "NOT_FOUND" });
+    window = ["AB", "CD"];
+    let state = "waiting";
+    pool.ready("en-US").then(() => (state = "ready"));
+    await settle();
+    assert.equal(calls.length, 1);
+    t.mock.timers.tick(1_000);
+    await settle();
+    await settle();
+    assert.equal(state, "ready");
+    assert.equal(calls.length, 2);
+    assert.equal(pool.take("en-US")?.syllable, "AB");
+  });
+
+  it("takes Words' word that nothing fits as an answer, and asks again only at the recheck or once the language is cleared", async () => {
+    const clock = new StepClock();
+    let window: string[] = [];
+    const { calls, errors, words, failed } = rolling(windowOf(() => window));
+    const pool = syllablePool(words, { difficulty: [0, 1] }, failed, clock);
+    await assert.rejects(pool.ready("en-US"), isCode("NOT_FOUND", /no syllable in en-US fits/));
+    window = ["AB", "CD"];
+    for (let i = 0; i < 200; i++) {
+      clock.advance(5_000);
+      assert.equal(pool.take("en-US"), null);
       await assert.rejects(pool.ready("en-US"), { code: "NOT_FOUND" });
-      window = ["AB", "CD"];
-      let state = "waiting";
-      pool.ready("en-US").then(() => (state = "ready"));
-      await settle();
-      assert.equal(calls.length, 1);
-      t.mock.timers.tick(1_000);
-      await settle();
-      await settle();
-      assert.equal(state, "ready", `all ${all}`);
-      assert.equal(calls.length, 2);
-      assert.equal(pool.take("en-US")?.syllable, "AB");
     }
+    assert.equal(calls.length, 1, "no call for 1,000 seconds of takes and readies");
+    assert.equal(errors.length, 1, "reported once");
+    clock.advance(RECHECK_MS - 1_000_000);
+    await pool.ready("en-US");
+    assert.equal(calls.length, 2);
+    assert.equal(pool.take("en-US")?.syllable, "AB");
+    window = [];
+    pool.clear("en-US");
+    await assert.rejects(pool.ready("en-US"), { code: "NOT_FOUND" });
+    window = ["EF"];
+    await assert.rejects(pool.ready("en-US"), { code: "NOT_FOUND" });
+    pool.clear("en-US");
+    await pool.ready("en-US");
+    assert.equal(calls.length, 4);
+    assert.equal(pool.take("en-US")?.syllable, "EF");
   });
 
   it("doesn't trust a roll that was out when its language was cleared", async () => {
@@ -1426,7 +1454,8 @@ async function fuzz(seed: number): Promise<string[]> {
     pending = [];
   };
   const pool = syllablePool(hasAll ? { syllables, syllableBatch } : { syllables }, { difficulty: [0, 1], size }, () => {}, clock, xorshift(seed + 99));
-  const inner = pool as unknown as Record<"check" | "refill", (lane: { language: string }, now: number) => unknown>;
+  type Inner = { language: string; waiting: unknown };
+  const inner = pool as unknown as Record<"check" | "refill", (lane: Inner, now: number) => unknown> & { answer(lane: Inner, error: unknown): void };
   for (const name of ["check", "refill"] as const) {
     const call = inner[name].bind(pool);
     inner[name] = (lane, now) => {
@@ -1434,6 +1463,12 @@ async function fuzz(seed: number): Promise<string[]> {
       return call(lane, now);
     };
   }
+  const answer = inner.answer.bind(pool);
+  inner.answer = (lane, error) => {
+    const free = lane.waiting && error !== null ? known(lane.language) : [];
+    if (free.length) problem(`ready(${lane.language}) rejected ${(error as WordBombError).code} though Words rolled ${free.length} it still knows, like ${free[0]}`);
+    answer(lane, error);
+  };
   const lane = (language: string) => lanesOf(pool).get(language);
   const takers = new Map<string, string[]>();
   const readies = new Set<Promise<void>>();
@@ -1452,10 +1487,7 @@ async function fuzz(seed: number): Promise<string[]> {
   const ready = (language: string) => {
     const settled = pool.ready(language).then(
       () => {},
-      (e: unknown) => {
-        const free = known(language);
-        if (free.length) problem(`ready(${language}) rejected ${(e as WordBombError).code} though Words rolled ${free.length} it still knows, like ${free[0]}`);
-      },
+      () => {},
     );
     readies.add(settled);
     settled.finally(() => readies.delete(settled));
@@ -1590,7 +1622,12 @@ async function fuzz(seed: number): Promise<string[]> {
       clock.advance(100);
       await turns(2);
     }
-    if ((calls.get(language) ?? 0) === before) problem(`${language} didn't ask Words in 401 takes or 40 seconds`);
+    if ((calls.get(language) ?? 0) === before) {
+      clock.advance(RECHECK_MS);
+      take(language);
+      await turns(2);
+    }
+    if ((calls.get(language) ?? 0) === before) problem(`${language} didn't ask Words in 401 takes, nor at the first take after the recheck`);
   }
 
   const asked = () => [...calls.values()].reduce((sum, n) => sum + n, 0);

@@ -463,7 +463,7 @@ export interface SyllableBatch {
 
 export type PoolWords = Pick<Words, "syllables"> & { syllableBatch?(query: SyllableQuery): Promise<SyllableBatch> };
 
-type LaneMode = "rolling" | "short" | "whole";
+type LaneMode = "rolling" | "short" | "whole" | "empty";
 
 interface Known {
   roll: SyllableRoll;
@@ -586,6 +586,7 @@ export class RollPool implements SyllablePool {
       lane.timer = null;
       lane.backoff = 0;
       lane.retryAt = 0;
+      if (lane.mode === "empty") lane.checkAt = 0;
       if (lane.waiting) this.fill(lane);
     }
   }
@@ -644,7 +645,12 @@ export class RollPool implements SyllablePool {
 
   private fill(lane: PoolLane): void {
     const now = this.now();
-    if (lane.calling || !this.due(lane, now)) return;
+    if (lane.calling) return;
+    if (lane.mode === "empty" && now < lane.checkAt) {
+      this.answer(lane, this.nothingFits(lane));
+      return;
+    }
+    if (!this.due(lane, now)) return;
     if (now < this.stopUntil) {
       this.answer(lane, new WordBombError("QUOTA_SPENT", this.stopError?.message ?? "bot.words.pool: the daily syllables quota is spent", this.stopError?.status, this.stopUntil - now));
       return;
@@ -700,15 +706,21 @@ export class RollPool implements SyllablePool {
     this.forget(lane, call, rolls, whole, now);
     lane.queue = lane.queue.filter((syllable) => lane.known.has(syllable));
     const short = call.check ? rolls.length < POOL_CALL : added < Math.min(POOL_CALL, room);
-    lane.mode = whole ? "whole" : short ? "short" : "rolling";
-    lane.lone = whole && !call.exclude.length && rolls.length === 1;
+    const told = whole && !call.exclude.length;
+    lane.mode = told && !rolls.length ? "empty" : whole ? "whole" : short ? "short" : "rolling";
+    lane.lone = told && rolls.length === 1;
     lane.takes = 0;
-    if (!lane.known.size && !call.exclude.length) {
-      this.missed(lane, new WordBombError("NOT_FOUND", `bot.words.pool: no syllable in ${lane.language} fits the pool's query right now`));
+    if (!lane.known.size && !call.exclude.length && !told) {
+      this.missed(lane, this.nothingFits(lane));
       return;
     }
     lane.backoff = 0;
     lane.retryAt = 0;
+    if (lane.mode === "empty") {
+      lane.checkAt = now + POOL_RECHECK_MS;
+      this.report(lane, this.nothingFits(lane));
+      return;
+    }
     if (lane.known.size) {
       this.answer(lane, null);
       this.schedule(lane, call.check, whole, now);
@@ -756,8 +768,16 @@ export class RollPool implements SyllablePool {
       lane.backoff = Math.min(lane.backoff ? lane.backoff * 2 : POOL_BACKOFF_MS, POOL_BACKOFF_MAX);
       lane.retryAt = this.now() + lane.backoff;
     }
-    if (this.firstTime(e instanceof Error ? e.message : String(e))) this.failed(e);
-    this.answer(lane, e);
+    this.report(lane, e);
+  }
+
+  private nothingFits(lane: PoolLane): WordBombError {
+    return new WordBombError("NOT_FOUND", `bot.words.pool: no syllable in ${lane.language} fits the pool's query right now`);
+  }
+
+  private report(lane: PoolLane, error: unknown): void {
+    if (this.firstTime(error instanceof Error ? error.message : String(error))) this.failed(error);
+    this.answer(lane, error);
   }
 
   private answer(lane: PoolLane, error: unknown): void {
