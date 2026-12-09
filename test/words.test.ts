@@ -722,6 +722,57 @@ describe("bot.words.pool", () => {
     }
   });
 
+  it("deals every fresh syllable of a short roll before it asks again", async () => {
+    const window = Array.from({ length: 20 }, (_, i) => `W${i}`);
+    const { calls, words, failed } = rolling((query) => ({ ...windowOf(() => window)(query), all: false }));
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 32 }, failed);
+    await pool.ready("en-US");
+    for (let i = 0; i < 19; i++) {
+      assert.ok(pool.take("en-US"));
+      await turns(3);
+    }
+    assert.equal(calls.length, 1, "one fresh syllable is still queued");
+    assert.ok(pool.take("en-US"));
+    await turns(3);
+    assert.equal(calls.length, 2);
+  });
+
+  it("goes back to rolling after a check that comes back full even when nothing in it is new", async () => {
+    const clock = new StepClock();
+    const window = Array.from({ length: 100 }, (_, i) => `W${i}`);
+    const { calls, words, failed } = rolling((query) => ({ ...windowOf(() => window)(query), all: false }));
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 32 }, failed, clock);
+    await pool.ready("en-US");
+    clock.advance(RECHECK_MS);
+    assert.ok(pool.take("en-US"));
+    await turns(3);
+    assert.equal(calls.length, 2, "the recheck");
+    assert.deepEqual(calls[1]?.exclude, [], "a check of 32 it already had");
+    for (let i = 0; i < 15; i++) {
+      assert.ok(pool.take("en-US"));
+      await turns(3);
+    }
+    assert.equal(calls.length, 3, "refills once half of size are left, like any wide window");
+  });
+
+  it("keeps its 90 minute recheck when a short roll checks early", async () => {
+    const clock = new StepClock();
+    const window = Array.from({ length: 20 }, (_, i) => `W${i}`);
+    const older = { calls: 0, syllables: async (query: SyllableQuery) => (older.calls++, windowOf(() => window)(query).rolls) };
+    const pool = syllablePool(older, { difficulty: [0, 1], size: 32 }, () => {}, clock);
+    await pool.ready("en-US");
+    for (let i = 0; i < 20; i++) {
+      clock.advance(3 * MINUTE_MS);
+      assert.ok(pool.take("en-US"));
+      await turns(3);
+    }
+    assert.equal(older.calls, 2, "the queue ran out an hour in");
+    clock.advance(RECHECK_MS - 60 * MINUTE_MS);
+    assert.ok(pool.take("en-US"));
+    await turns(3);
+    assert.equal(older.calls, 3, "the recheck 90 minutes after the first call");
+  });
+
   it("spends about as many calls on a wide window that rolls short by chance as on any wide window, and hands out what it finds first", async () => {
     const total = 5_000;
     for (const every of [1, 10, 25, 40]) {
@@ -1159,6 +1210,14 @@ describe("bot.words.pool", () => {
     assert.deepEqual(taken.slice(0, 10), Array.from({ length: 10 }, () => "AB"), "the only syllable, again and again");
     assert.equal(taken.indexOf("CD"), 32, taken.join(" "));
     assert.equal(calls.length, 2, "a check every 32 takes while it knows one, as often as a wide window refills");
+    const still = rolling(windowOf(() => ["EF"]));
+    const one = syllablePool(still.words, { difficulty: [0, 1], size: 8 }, still.failed);
+    await one.ready("en-US");
+    for (let i = 0; i < 70; i++) {
+      assert.equal(one.take("en-US")?.syllable, "EF", `take ${i}`);
+      await turns(3);
+    }
+    assert.deepEqual(still.calls.map((call) => call.exclude), [[], [], []], "each call checks the whole window");
   });
 
   it("chains checks on a whole window until every syllable it knows was confirmed in the last 90 minutes", async () => {
