@@ -709,12 +709,11 @@ export class RollPool implements SyllablePool {
     }
     lane.backoff = 0;
     lane.retryAt = 0;
-    if (!lane.known.size) {
-      this.fill(lane);
-      return;
+    if (lane.known.size) {
+      this.answer(lane, null);
+      this.schedule(lane, call.check, whole, now);
     }
-    this.answer(lane, null);
-    if (this.schedule(lane, call.check, whole, now) || lane.mode === "rolling") this.fill(lane);
+    this.fill(lane);
   }
 
   private prune(lane: PoolLane, exclude: readonly string[], rolls: readonly SyllableRoll[]): void {
@@ -730,16 +729,12 @@ export class RollPool implements SyllablePool {
     for (const [syllable] of [...lane.known].sort((a, b) => a[1].at - b[1].at).slice(0, over)) lane.known.delete(syllable);
   }
 
-  private schedule(lane: PoolLane, check: boolean, whole: boolean, now: number): boolean {
+  private schedule(lane: PoolLane, check: boolean, whole: boolean, now: number): void {
     let oldest = now;
     for (const { at } of lane.known.values()) oldest = Math.min(oldest, at);
     const next = oldest + POOL_STALE_MS;
-    if (whole && (next <= now || this.handedOut(lane).some((syllable) => !lane.known.has(syllable)))) {
-      lane.checkAt = now;
-      return true;
-    }
-    lane.checkAt = !check ? Math.max(lane.checkAt, next) : next > now ? next : now + POOL_FRESH_MS - POOL_STALE_MS;
-    return false;
+    if (whole && (next <= now || this.handedOut(lane).some((syllable) => !lane.known.has(syllable)))) lane.checkAt = now;
+    else lane.checkAt = !check ? Math.max(lane.checkAt, next) : next > now ? next : now + POOL_FRESH_MS - POOL_STALE_MS;
   }
 
   private current(lane: PoolLane, call: PoolCall): boolean {
