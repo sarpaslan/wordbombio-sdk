@@ -1,11 +1,13 @@
 import { invalid, WordBombError } from "./errors.js";
 import { upperFor } from "./feed.js";
+import type { LanguageDef } from "./language.js";
 import type { AppLimits } from "./link.js";
 import { attempt, HostedGame, type GameLink, type HostedHandle, type HostedPlayer, type ModeHandler } from "./modes.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
 import { AppBudget } from "./pace.js";
 import { applyPatch, Differ, type Patch } from "./patch.js";
-import { list, REAL_CLOCK, record, str, type GameClock } from "./util.js";
+import { MATCHES, type FedPrompt, type FeedMatch, type PromptFeeder } from "./prompts.js";
+import { list, REAL_CLOCK, record, str, wholeNumber, type GameClock } from "./util.js";
 import {
   anchorArgs,
   countArgs,
@@ -32,6 +34,8 @@ import {
 type Shape = Record<string, unknown>;
 
 const KEY = "TEST";
+const ASK_COUNT = 24;
+const ASK_MAX = 32;
 const SYNC_MS = 100;
 const EVENT_WAIT_MS = 1000;
 const START = 1_000_000;
@@ -374,6 +378,61 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
 
 export function createTestGame<S extends object = Shape, V extends object = Shape, const O extends OptionDefs = {}>(handler: ModeHandler<S, V, O>, options: TestGameOptions<O> = {}): TestGame<S, V, O> {
   return new TestHost<S, V, O>(handler, options);
+}
+
+export interface TestFeedOptions<O extends OptionDefs = {}> {
+  options?: { defs?: O; values?: Partial<OptionValues<O>> };
+  language?: LanguageDef<O>;
+}
+
+export interface TestFeed<O extends OptionDefs = {}> {
+  readonly options: OptionValues<O>;
+  setOptions(values: Partial<OptionValues<O>>): void;
+  ask(count?: number, languages?: readonly string[]): Promise<FedPrompt[]>;
+  check(word: string, prompt: string, match?: FeedMatch): Promise<boolean>;
+}
+
+class TestFeedHost<O extends OptionDefs> implements TestFeed<O> {
+  private readonly defs: ModeOptions;
+  private values: OptionValues<O>;
+
+  constructor(
+    private readonly feeder: PromptFeeder<O>,
+    private readonly language: LanguageDef<O> | undefined,
+    options: TestFeedOptions<O>["options"],
+  ) {
+    if (typeof feeder !== "function") throw invalid("feeder", "must be a function");
+    if (language !== undefined && typeof language?.check !== "function") throw invalid("language.check", "must be a function");
+    this.defs = ModeOptions.of(options?.defs);
+    this.values = this.defs.merge(this.defs.defaults, options?.values ?? {}) as OptionValues<O>;
+  }
+
+  get options(): OptionValues<O> {
+    return this.values;
+  }
+
+  setOptions(values: Partial<OptionValues<O>>): void {
+    this.values = this.defs.merge(this.values, values) as OptionValues<O>;
+  }
+
+  async ask(count = ASK_COUNT, languages: readonly string[] = ["en-US"]): Promise<FedPrompt[]> {
+    wholeNumber(count, "count", 1, ASK_MAX);
+    const asked = list(languages);
+    if (!asked.length || asked.some((l) => typeof l !== "string" || !l.trim())) throw invalid("languages", "is a list of one or more languages like en-US");
+    const fed = await this.feeder(Object.freeze({ room: KEY, count, languages: Object.freeze(asked.map(String)), options: this.values }));
+    return fed === null || fed === undefined ? [] : [...fed];
+  }
+
+  async check(word: string, prompt: string, match: FeedMatch = "contains"): Promise<boolean> {
+    const language = this.language;
+    if (!language) throw new WordBombError("INVALID", "pass language to createTestFeed to check words");
+    if (!MATCHES.includes(match)) throw invalid("match", `is one of ${MATCHES.join(", ")}`);
+    return (await language.check(Object.freeze({ room: KEY, sid: "s1", word, prompt, match, options: this.values }))) === true;
+  }
+}
+
+export function createTestFeed<const O extends OptionDefs = {}>(feeder: PromptFeeder<O>, options: TestFeedOptions<O> = {}): TestFeed<O> {
+  return new TestFeedHost<O>(feeder, options.language, options.options);
 }
 
 type Answer<T> = T | Promise<T>;

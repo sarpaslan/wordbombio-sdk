@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { solves, WordBombError, type HostedGame, type SyllablePool, type SyllableQuery } from "@wordbombio/sdk";
-import { createTestGame, createTestWords } from "@wordbombio/sdk/testing";
+import { solves, WordBombError, type FedPrompt, type HostedGame, type LanguageDef, type PromptFeeder, type SyllablePool, type SyllableQuery } from "@wordbombio/sdk";
+import { createTestFeed, createTestGame, createTestWords } from "@wordbombio/sdk/testing";
 
 const options = {
   rounds: { type: "number", label: "Rounds", min: 1, max: 5, default: 2 },
@@ -567,5 +567,50 @@ describe("@wordbombio/sdk/testing", () => {
     });
     await assert.rejects(failing.pool({ count: [1, 0] }).ready("en-US"), { code: "WORDS_DOWN" });
     assert.equal(failing.errors.length, 1);
+  });
+});
+
+describe("createTestFeed", () => {
+  const fedOptions = {
+    length: { type: "number", label: "Letters", min: 2, max: 4, default: 3 },
+    edge: { type: "choice", label: "Prompts", choices: ["contains", "starts"] },
+  } as const;
+  const words = ["LIMA", "LIME", "MILE", "SLIM"];
+  const feeder: PromptFeeder<typeof fedOptions> = ({ count, languages, options: { length, edge } }) =>
+    words.slice(0, count).map((word): FedPrompt => ({ syllable: word.slice(0, length), match: edge, language: languages[0] }));
+  const language: LanguageDef<typeof fedOptions> = {
+    letters: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    check: ({ word, prompt, match, options }) => words.includes(word) && word.length > options.length && solves(word, prompt ?? "", match),
+  };
+
+  it("hands the feeder and the check the room's values, the defaults for the rest, and changes them like a host", async () => {
+    const t = createTestFeed(feeder, { options: { defs: fedOptions, values: { length: 2 } }, language });
+    assert.deepEqual(t.options, { length: 2, edge: "contains" });
+    assert.deepEqual(await t.ask(2, ["fr-FR"]), [
+      { syllable: "LI", match: "contains", language: "fr-FR" },
+      { syllable: "LI", match: "contains", language: "fr-FR" },
+    ]);
+    assert.equal(await t.check("SLIM", "LI"), true);
+    t.setOptions({ edge: "starts", length: 4 });
+    assert.deepEqual(t.options, { length: 4, edge: "starts" });
+    assert.deepEqual(await t.ask(1), [{ syllable: "LIMA", match: "starts", language: "en-US" }]);
+    assert.equal(await t.check("SLIM", "LI", "starts"), false);
+    assert.equal(await t.check("LIMA", "LI", "starts"), false, "the check sees length 4 now");
+  });
+
+  it("checks values, counts and languages like a room, and needs a language to check words", async () => {
+    assert.throws(() => createTestFeed(feeder, { options: { defs: fedOptions, values: { length: 9 } } }), { code: "INVALID" });
+    const t = createTestFeed(feeder, { options: { defs: fedOptions } });
+    assert.throws(() => t.setOptions({ length: 5 }), { code: "INVALID" });
+    assert.deepEqual(t.options, { length: 3, edge: "contains" });
+    await assert.rejects(t.ask(0), { code: "INVALID" });
+    await assert.rejects(t.ask(33), { code: "INVALID" });
+    await assert.rejects(t.ask(1, []), { code: "INVALID" });
+    await assert.rejects(t.check("LIMA", "LI"), { code: "INVALID" });
+    assert.equal((await t.ask()).length, 4, "a room asks for 24 by default, and gets what the feeder has");
+    const plain = createTestFeed(({ count, options }) => (Object.keys(options).length ? null : Array.from({ length: count }, () => ({ syllable: "AN" }))));
+    assert.deepEqual(plain.options, {});
+    assert.equal((await plain.ask(3)).length, 3);
+    assert.deepEqual(await createTestFeed(() => null).ask(), []);
   });
 });
