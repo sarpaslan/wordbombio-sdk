@@ -52,7 +52,7 @@ await bot.close();      // leave rooms and chat games, close the connection, sto
 | `realtime` | `true` | `false` skips the live connection: no DMs, presence, invites, live notifications, watched rooms, commands, chat games, answers, word counts or Words API. For one-off scripts. Game mode has a connection of its own (see Game modes). |
 | `keepRoomsAlive` | `true` | Answers the idle warning in rooms for you. |
 | `rejoinRooms` | `true` | Rejoins a room 2 seconds after the connection to it drops, and follows a room through a server restart. |
-| `clientId` | `"bot"` | Tells this connection apart in logs. |
+| `clientId` | `"bot"` | Tells this process apart in logs. Each process adds a random part of its own, so Word Bomb can tell a second process on the key from this one reconnecting. |
 
 `connect` logs in and fetches the startup state (notifications, and with Bot, your friends and waiting friend requests), then opens the live connection and resolves without waiting for it.
 
@@ -113,7 +113,7 @@ Everything fires on `bot`: `bot.on(name, fn)` returns an unsubscribe function, a
 | `chatgame.invite` | `{ id, chatId, game, from, join() }`, see Chat games |
 | `chatgame.state` / `chatgame.frame` / `chatgame.closed` | `{ game }` / `{ game, frame }` / `{ game, reason }` |
 | `capabilities` | `{ seat, events, mode }`: a toggle changed |
-| `realtime.up` / `realtime.down` | `void` / `{ code, retryInMs }`: code 4429 means the server closed the connection for a minute because the application sent too much, 4503 that bots are switched off site-wide, and 4001 or 4009 that another process opened the live connection with the same key. All of them retry every minute and fire `error` too (4503 once until the connection is back, 4001 and 4009 as `REPLACED`) |
+| `realtime.up` / `realtime.down` | `void` / `{ code, retryInMs }`: code 4429 means the server closed the connection for a minute because the application sent too much, 4503 that bots are switched off site-wide, and 4409 that another process is already running with the same key. All of them retry every minute and fire `error` too (4503 and 4409 once until the connection is back, 4409 as `ALREADY_RUNNING`) |
 | `error` | `Error` |
 | `banned` | `void`: the application was banned |
 
@@ -401,7 +401,7 @@ With **Game mode** on, hosts can pick your application to run a room's game: App
 
 To run one:
 1. Turn on Game mode on the application's Settings page in the Applications tab. Its Game mode page also sets **Minimum to start** and **Maximum seats** (1 to 32): a room can't start with fewer or more players seated, and seats past the maximum spectate. A host picks the application again to get later edits.
-2. Start your process and keep it running while rooms play. It runs anywhere, your own machine included, because it connects out to Word Bomb. Run one process per key.
+2. Start your process and keep it running while rooms play. It runs anywhere, your own machine included, because it connects out to Word Bomb. Run one process per key: a second one waits with `ALREADY_RUNNING` until the first stops.
 3. In a room, pick App mode and your application in room settings, and start.
 
 An application runs up to 16 rooms at once, and its games give players no rewards (see Rules and limits).
@@ -418,7 +418,8 @@ The connection tells the server which client the application runs once the uploa
 | 4403 | the application may not run games right now (Game mode off, deleted, banned, or its owner can't run applications): stops, `error` with `FORBIDDEN`, and tries again when the application's toggles change |
 | 4429 | the application sent too much, or too many of its frames were dropped: waits a minute, `error` with `RATE_LIMITED` (`retryAfterMs` 60000) |
 | 4503 | bots are switched off site-wide: tries again every minute, `error` with `BOTS_DISABLED` once until it's back |
-| 4001 | another process opened the game connection with the same key: waits a minute and takes it back, `error` with `REPLACED` (`retryAfterMs` 60000) each time |
+| 4409 | another process is already running with the same key: tries again every minute and takes over once that one has stopped, `error` with `ALREADY_RUNNING` (`retryAfterMs` 60000) once until it's in |
+| 4001 | another process opened the game connection with the same key, which a game server older than the 4409 refusal allows: waits a minute and takes it back, `error` with `REPLACED` (`retryAfterMs` 60000) each time |
 | any other close (a dropped network, a server restart, an unanswered ping) | reconnects after a second, then twice as long each time up to 30 seconds |
 
 The `error` for a close has the close code as its `status`.
@@ -939,7 +940,8 @@ In these rooms:
 - **`end` throws.** `INVALID` means no match is running (it already ended), or the result breaks a rule, which the message names. `GAME_SERVER_DOWN`, `RATE_LIMITED` and `TIMEOUT` clear up by themselves, so try again a few seconds later.
 - **`INVALID` about `options` when the process starts.** `bot.mode` names the option and the rule it breaks (see Options), and a set of options over 16,384 bytes says how big it is: shorten labels or translate fewer of them.
 - **No game opens, and `error` says an option label was refused.** Word Bomb's chat filter would change that label. Reword it, or drop that translation, and restart the process.
-- **`REPLACED`.** Another process connected with the same key. This one takes the connection back a minute later, so two processes on one key keep taking it from each other. Run one process per key.
+- **`ALREADY_RUNNING`.** Another process is running with the same key, maybe one you forgot on another machine or the MCP server. This one tries again every minute and takes over once that one has stopped. Stop one of them.
+- **`REPLACED`.** Another process took the game connection with the same key, on a game server that still allows that. This one takes it back a minute later. Run one process per key.
 
 ## People and profile
 
@@ -1073,7 +1075,8 @@ Everything throws `WordBombError` with a `code` (and `status` and `retryAfterMs`
 | `BOTS_DISABLED` | An admin switched bots off for the whole site (login answered 503, or a connection closed with 4503). Token refreshes keep retrying every 30 seconds and the connections every minute by themselves. |
 | `ALREADY_IN_ROOM` | The server still holds your seat in that room. |
 | `ROOM_NOT_FOUND` / `JOIN_FAILED` / `KICKED` / `NOT_IN_ROOM` | Room problems. `NOT_IN_ROOM` also means a closed room, chat game or hosted game, or a room whose key hasn't arrived yet. |
-| `REPLACED` | Another process connected with the same key. When it took the live connection, this one gets no DMs, invites, commands, chat games, watched rooms or `bot.words`, and picks its chat games and watched rooms back up like after any reconnect. When it took the game connection (`status` 4001), this one stopped hosting games, feeding prompts and checking words. Either way it takes the connection back a minute later (`retryAfterMs` 60000), so two processes on one key keep taking it from each other. Run one process per key. |
+| `ALREADY_RUNNING` | Another process is already running with the same key, so Word Bomb refused this one (close code 4409). Refused on the live connection, it gets no DMs, invites, commands, chat games, watched rooms or `bot.words`. Refused on the game connection (`status` 4409), it hosts no games, feeds no prompts and checks no words. Either way it tries again every minute (`retryAfterMs` 60000), says so once until it's in, and takes over once the other process has stopped. A process that died without closing its connections holds the key for up to about two minutes more, until Word Bomb drops them. Run one process per key. |
+| `REPLACED` | Another process took the game connection with the same key (`status` 4001), on a game server that still allows that, so this one stopped hosting games, feeding prompts and checking words. It takes the connection back a minute later (`retryAfterMs` 60000). Run one process per key. |
 | `REALTIME_DOWN` / `TIMEOUT` | The live connection is reconnecting; try again shortly. Calls made while it connects wait up to 8 seconds first. `TIMEOUT` also means an interaction's answer window passed, a language `check` took over 1.5 seconds, or `game.end` or `game.abort` got no answer within 8 seconds. |
 | `LINK_DROPPED` | DMs can't contain links. |
 | `HTTP` | Anything else. `status` is set. |
@@ -1084,7 +1087,7 @@ Everything throws `WordBombError` with a `code` (and `status` and `retryAfterMs`
 claude mcp add wordbomb -e WORDBOMB_KEY=wbb_... -- npx -y @wordbombio/sdk mcp
 ```
 
-Or use the `.mcp.json` that `init` writes. The server loads `.env` from the folder it starts in, so it uses the same key, target and language as your application. Run one of them at a time: a second process on the same key takes over the live connection, and the first gets `REPLACED` and takes it back a minute later.
+Or use the `.mcp.json` that `init` writes. The server loads `.env` from the folder it starts in, so it uses the same key, target and language as your application. Run one of them at a time: whichever starts second gets `ALREADY_RUNNING` and waits until the first stops.
 
 - Autoplay is on in every room from the start, so turns get answered while the agent thinks.
 - `autoplay` takes `on` and a `typing` object (see Typing) that `submit_word` and `answer_turn` use too. Both of those also take a `typing` override for one answer.

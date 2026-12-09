@@ -46,7 +46,6 @@ export interface RealtimeEvents {
   up: void;
   down: { code: number; retryInMs: number };
   banned: void;
-  replaced: { retryInMs: number };
   closed: void;
 }
 
@@ -69,7 +68,7 @@ export class Realtime extends Emitter<RealtimeEvents> {
 
   constructor(
     private readonly session: Session,
-    private readonly clientId: string,
+    private readonly cid: string,
   ) {
     super();
   }
@@ -80,7 +79,7 @@ export class Realtime extends Emitter<RealtimeEvents> {
 
   connect(): void {
     if (this.closed) return;
-    const url = `${this.session.target.ws2}/?token=${encodeURIComponent(this.session.token)}&cid=${encodeURIComponent(this.clientId)}`;
+    const url = `${this.session.target.ws2}/?token=${encodeURIComponent(this.session.token)}&cid=${encodeURIComponent(this.cid)}`;
     const ws = new WebSocket(url);
     this.ws = ws;
     this.ready = false;
@@ -100,10 +99,8 @@ export class Realtime extends Emitter<RealtimeEvents> {
       this.emit("banned", undefined);
       return;
     }
-    const replaced = code === REALTIME_CLOSE.REPLACED || code === REALTIME_CLOSE.REPLACED_ELSEWHERE;
-    if (replaced) this.emit("replaced", { retryInMs: PAUSED_RETRY });
     const expired = code === REALTIME_CLOSE.TOKEN_EXPIRED;
-    const paused = replaced || code === REALTIME_CLOSE.BENCHED || code === REALTIME_CLOSE.BOTS_OFF;
+    const paused = code === REALTIME_CLOSE.RUNNING_ELSEWHERE || code === REALTIME_CLOSE.BENCHED || code === REALTIME_CLOSE.BOTS_OFF;
     let delay = paused ? PAUSED_RETRY : this.backoff;
     if (!paused) this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF);
     if (expired && !this.fastRetryUsed) {

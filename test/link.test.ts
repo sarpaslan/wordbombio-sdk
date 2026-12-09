@@ -12,7 +12,7 @@ function setup(t: TestContext, mode = true) {
   const net = new FakeNet(t);
   const session = fakeSession({ mode });
   const errors: unknown[] = [];
-  const link = new AppLink({ session, failed: (e) => errors.push(e) });
+  const link = new AppLink({ session, cid: "bot.t1", failed: (e) => errors.push(e) });
   const frames: Array<Record<string, unknown>> = [];
   let readies = 0;
   let downs = 0;
@@ -34,7 +34,7 @@ describe("app link", () => {
     link.use("bot.prompts feeds rooms");
     link.connect();
     assert.equal(net.sockets.length, 1);
-    assert.equal(net.socket.url, "ws://localhost:2567/app?token=a.b.c");
+    assert.equal(net.socket.url, "ws://localhost:2567/app?token=a.b.c&cid=bot.t1");
   });
 
   it("waits for Game mode before connecting, and says so", (t) => {
@@ -281,12 +281,14 @@ describe("app link", () => {
     await settle();
     assert.equal(refreshed, 1);
     assert.equal(net.sockets.length, 2);
-    assert.equal(net.socket.url, "ws://localhost:2567/app?token=fresh");
+    assert.equal(net.socket.url, "ws://localhost:2567/app?token=fresh&cid=bot.t1");
   });
 
-  it("waits a minute after 4429 and 4503, warning about bots being off once until it's back", (t) => {
+  it("waits a minute after 4429 and 4503, warning about bots being off once until it's back", async (t) => {
     const { net, link, downs, errors } = setup(t);
     link.use("bot.mode hosts games");
+    const accept = net.reply;
+    net.reply = () => null;
     net.open();
     for (const code of [4429, 4503, 4503]) {
       net.drop(code);
@@ -295,6 +297,8 @@ describe("app link", () => {
       assert.equal(net.sockets.length, count);
       t.mock.timers.tick(1);
       assert.equal(net.sockets.length, count + 1);
+      net.open();
+      await settle();
     }
     assert.equal(downs(), 3);
     assert.deepEqual(codes(errors), ["RATE_LIMITED", "BOTS_DISABLED"]);
@@ -305,7 +309,11 @@ describe("app link", () => {
         [4503, 60_000],
       ],
     );
+    net.reply = accept;
+    net.drop(1006);
+    t.mock.timers.tick(30_000);
     net.open();
+    await settle();
     net.drop(4503);
     assert.deepEqual(codes(errors), ["RATE_LIMITED", "BOTS_DISABLED", "BOTS_DISABLED"]);
   });
@@ -333,6 +341,35 @@ describe("app link", () => {
         [4001, 60_000],
       ],
     );
+  });
+
+  it("waits a minute at a time while another process runs on the key (4409), saying ALREADY_RUNNING once until it gets in", async (t) => {
+    const { net, link, errors, downs, closes } = setup(t);
+    link.use("bot.mode hosts games");
+    const accept = net.reply;
+    net.reply = () => null;
+    for (const round of [1, 2]) {
+      net.open();
+      await settle();
+      net.drop(4409);
+      assert.equal(downs(), round);
+      assert.equal(closes(), 0);
+      const count = net.sockets.length;
+      t.mock.timers.tick(59_999);
+      assert.equal(net.sockets.length, count);
+      t.mock.timers.tick(1);
+      assert.equal(net.sockets.length, count + 1);
+    }
+    assert.deepEqual(codes(errors), ["ALREADY_RUNNING"]);
+    assert.deepEqual(
+      errors.map((e) => (e instanceof WordBombError ? [e.status, e.retryAfterMs] : [])),
+      [[4409, 60_000]],
+    );
+    net.reply = accept;
+    net.open();
+    await settle();
+    net.drop(4409);
+    assert.deepEqual(codes(errors), ["ALREADY_RUNNING", "ALREADY_RUNNING"]);
   });
 
   it("stops with FORBIDDEN when the server refuses the link (4403), and tries again once the toggles change", async (t) => {
