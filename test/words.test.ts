@@ -1150,6 +1150,9 @@ describe("bot.words.pool", () => {
     const asked = calls.length;
     await turns(3);
     assert.equal(calls.length, asked, "nobody waits, so it doesn't ask");
+    assert.equal(pool.size("de-DE"), 0);
+    pool.clear("de-DE");
+    assert.equal(lanesOf(pool).has("de-DE"), false, "size and clear don't start a language");
   });
 
   it("asks at once for a cleared language someone waits on, even during a backoff", async () => {
