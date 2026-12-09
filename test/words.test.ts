@@ -1040,6 +1040,35 @@ describe("bot.words.pool", () => {
     assert.ok(taken.every((syllable) => later.includes(syllable)), taken.join(" "));
   });
 
+  it("deals the one syllable it can still deal twice in a row only once Words says the window holds just that one", async () => {
+    for (const found of [[], ["Y"]]) {
+      const clock = new StepClock();
+      const { calls, words, failed } = rolling((query, call) => {
+        if (call === 1) return Array.from({ length: 32 }, (_, i) => ({ syllable: `S${i}`, count: 1 }));
+        if (call === 2) return { rolls: [], all: true };
+        if (call === 3) return { rolls: found.map((syllable) => ({ syllable, count: 1 })), all: true };
+        throw new WordBombError("QUOTA_SPENT", "bot.words.syllables: spent", undefined, 3 * HOUR_MS);
+      });
+      const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed, clock, xorshift(47));
+      await pool.ready("en-US");
+      for (let i = 0; i < 32; i++) {
+        pool.take("en-US");
+        clock.advance(1000);
+        await turns(2);
+      }
+      clock.advance(RECHECK_MS);
+      const dealt = [pool.take("en-US")?.syllable];
+      await turns(6);
+      assert.equal(calls.length, 4, "a refill, a check, and the next check finds the quota spent");
+      assert.equal([...(calls[2]?.exclude ?? [])].length, 1, "the check left out the one Words confirmed last");
+      const known = [...(lanesOf(pool).get("en-US")?.known.keys() ?? [])];
+      assert.equal(known.length, found.length + 1);
+      const avoid = known.filter((syllable) => !found.includes(syllable));
+      for (let i = 0; i < 4; i++) dealt.push(pool.take("en-US", found.length ? avoid : undefined)?.syllable);
+      for (let i = 1; i < dealt.length; i++) assert.ok(dealt[i] === undefined || dealt[i] !== dealt[i - 1], `${found.length} found: ${dealt.join(" ")}`);
+    }
+  });
+
   it("keeps what a refill left out of exclude when the clock jumps while it is out", async () => {
     const clock = new StepClock();
     let window = Array.from({ length: 1_000 }, (_, i) => `X${i}`);
