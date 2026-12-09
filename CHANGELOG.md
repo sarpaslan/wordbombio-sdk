@@ -2,6 +2,16 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 4.0.2 - 2026-12-09
+
+### Changed
+
+- A second process on a key no longer takes the live connection from the one already running, so the two stop taking it from each other every minute. Word Bomb refuses the second one with close code 4409: it fires `error` with `ALREADY_RUNNING` once, tries again every minute, and takes over once the first one has stopped. Each process connects with an id of its own, `clientId` plus a random part, so a process reconnecting is never taken for another one. The game connection refuses a second process the same way once the game server is updated; until then the second one takes it over, and the first gets `REPLACED` and takes it back a minute later. The live connection no longer emits `REPLACED`.
+
+### Fixed
+
+- The game connection says `BOTS_DISABLED` once until the server accepts it again, instead of once per try, since the server opens a connection before refusing it.
+
 ## 4.0.1 - 2026-12-08
 
 ### Fixed
