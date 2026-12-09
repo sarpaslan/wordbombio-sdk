@@ -107,6 +107,7 @@ export class PromptFeed {
           return options.refused(str(reply.at));
         },
       );
+      this.ctx.link.hello();
     }
     this.options = options;
     this.feeder = (ask, values) => feeder(Object.freeze({ ...ask, options: options.read(values) as OptionValues<O> }));

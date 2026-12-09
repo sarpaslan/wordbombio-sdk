@@ -1958,10 +1958,10 @@ describe("mode options", () => {
     assert.deepEqual(games.optionsOf("K2"), { difficulty: "hard", rounds: 1, hints: false });
   });
 
-  it("declares options in one place, so bot.mode throws once a feed greets with its own", (t) => {
+  it("throws for bot.mode in an application whose bot.prompts declared options", (t) => {
     const { net, link, games } = host(t);
     link.greet(() => ({ options: [] }));
-    assert.throws(() => games.define({ client: "client" }, () => {}), (e: unknown) => e instanceof WordBombError && e.code === "INVALID" && /declares options in one place/.test(e.message));
+    assert.throws(() => games.define({ client: "client" }, () => {}), (e: unknown) => e instanceof WordBombError && e.code === "INVALID" && /bot\.prompts takes options only in an application without a client/.test(e.message));
     assert.equal(games.optionsOf("K1"), null, "no mode was defined");
     assert.equal(net.sockets.length, 0, "nothing was sent");
   });

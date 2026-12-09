@@ -212,6 +212,25 @@ describe("bot.prompts", () => {
     for (const def of bad) assert.throws(() => new PromptFeed({ link, failed: () => {}, language: NO_LANGUAGE }).define(() => null, def as PromptsDef), isInvalid, JSON.stringify(def));
   });
 
+  it("says hello again with its options when the feed is declared after the game connection opened", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
+    const net = new FakeNet(t);
+    const link = new AppLink({ session: fakeSession(), failed: () => {} });
+    link.use("bot.language applies to rooms");
+    net.open();
+    await settle();
+    const asks: unknown[] = [];
+    new PromptFeed({ link, failed: () => {}, language: NO_LANGUAGE }).define(({ options }) => {
+      asks.push(options);
+      return null;
+    }, { options: OPTIONS });
+    await settle();
+    assert.deepEqual(net.frames("hello").map((hello) => Object.keys(hello)), [[], ["options"]]);
+    net.push("need", { k: "K1", i: 1, n: 3, languages: ["en-US"], o: { length: 6, kind: "starts", hard: true } });
+    await settle();
+    assert.deepEqual(asks, [{ length: 6, kind: "starts", hard: true }]);
+  });
+
   it("stops saying hello when Word Bomb refuses an option label, and names it", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
     const net = new FakeNet(t);
@@ -228,7 +247,7 @@ describe("bot.prompts", () => {
     assert.equal(net.frames("hello").length, 1);
   });
 
-  it("declares options in one place, so a feed's options throw once bot.mode greets", (t) => {
+  it("throws for options in bot.prompts in an application that calls bot.mode", (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
     const net = new FakeNet(t);
     const link = new AppLink({ session: fakeSession(), failed: () => {} });

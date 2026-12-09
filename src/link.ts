@@ -151,7 +151,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
   }
 
   greet(greeting: () => Hello | null, explain: (reply: Record<string, unknown>) => Error | null = () => null): void {
-    if (this.greets) throw new WordBombError("INVALID", "an application declares options in one place: bot.mode when it ships a client, bot.prompts when it doesn't");
+    if (this.greets) throw new WordBombError("INVALID", "bot.prompts takes options only in an application without a client, and this one calls bot.mode, so declare them in bot.mode");
     this.greets = true;
     this.greeting = greeting;
     this.explain = explain;
