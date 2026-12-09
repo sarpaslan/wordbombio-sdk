@@ -612,5 +612,28 @@ describe("createTestFeed", () => {
     assert.deepEqual(plain.options, {});
     assert.equal((await plain.ask(3)).length, 3);
     assert.deepEqual(await createTestFeed(() => null).ask(), []);
+    assert.equal((await createTestFeed(() => Array.from({ length: 9 }, () => ({ syllable: "AN" }))).ask(3)).length, 3, "only the first count go out");
+  });
+
+  it("plays a word like a room: case and map applied, and false without asking check when it can't be typed or doesn't solve", async () => {
+    const seen: string[] = [];
+    const t = createTestFeed(() => null, {
+      language: {
+        letters: "ADNOT'",
+        map: { "’": "'" },
+        max: 5,
+        check: ({ word, prompt, match }) => {
+          seen.push(`${word} ${prompt} ${match}`);
+          return true;
+        },
+      },
+    });
+    assert.equal(await t.check(" don’t ", "on"), true);
+    assert.equal(await t.check("donut", "on"), false, "U isn't one of the letters");
+    assert.equal(await t.check("dotdot", "do"), false, "longer than max");
+    assert.equal(await t.check("toad", "on"), false, "doesn't solve the prompt");
+    assert.equal(await t.check("donna", "on", "ends"), false);
+    assert.deepEqual(seen, ["DON'T ON contains"]);
+    assert.throws(() => createTestFeed(() => null, { language: { letters: "", check: () => true } }), { code: "INVALID" });
   });
 });

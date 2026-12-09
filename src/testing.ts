@@ -1,6 +1,6 @@
 import { invalid, WordBombError } from "./errors.js";
 import { upperFor } from "./feed.js";
-import type { LanguageDef } from "./language.js";
+import { fitsText, rulesOf, shapeText, type LanguageDef, type Rules } from "./language.js";
 import type { AppLimits } from "./link.js";
 import { attempt, HostedGame, type GameLink, type HostedHandle, type HostedPlayer, type ModeHandler } from "./modes.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
@@ -26,6 +26,7 @@ import {
   type SyllableBatch,
   type SyllablePool,
   type SyllableQuery,
+  solves,
   type SyllableRoll,
   type Words,
   type WordsInfo,
@@ -394,15 +395,16 @@ export interface TestFeed<O extends OptionDefs = {}> {
 
 class TestFeedHost<O extends OptionDefs> implements TestFeed<O> {
   private readonly defs: ModeOptions;
+  private readonly rules: Rules | null;
   private values: OptionValues<O>;
 
   constructor(
     private readonly feeder: PromptFeeder<O>,
-    private readonly language: LanguageDef<O> | undefined,
+    language: LanguageDef<O> | undefined,
     options: TestFeedOptions<O>["options"],
   ) {
     if (typeof feeder !== "function") throw invalid("feeder", "must be a function");
-    if (language !== undefined && typeof language?.check !== "function") throw invalid("language.check", "must be a function");
+    this.rules = language === undefined ? null : rulesOf(language);
     this.defs = ModeOptions.of(options?.defs);
     this.values = this.defs.merge(this.defs.defaults, options?.values ?? {}) as OptionValues<O>;
   }
@@ -420,14 +422,22 @@ class TestFeedHost<O extends OptionDefs> implements TestFeed<O> {
     const asked = list(languages);
     if (!asked.length || asked.some((l) => typeof l !== "string" || !l.trim())) throw invalid("languages", "is a list of one or more languages like en-US");
     const fed = await this.feeder(Object.freeze({ room: KEY, count, languages: Object.freeze(asked.map(String)), options: this.values }));
-    return fed === null || fed === undefined ? [] : [...fed];
+    const out: FedPrompt[] = [];
+    for (const prompt of fed ?? []) {
+      if (out.length >= count) break;
+      out.push(prompt);
+    }
+    return out;
   }
 
   async check(word: string, prompt: string, match: FeedMatch = "contains"): Promise<boolean> {
-    const language = this.language;
-    if (!language) throw new WordBombError("INVALID", "pass language to createTestFeed to check words");
+    const rules = this.rules;
+    if (!rules) throw new WordBombError("INVALID", "pass language to createTestFeed to check words");
     if (!MATCHES.includes(match)) throw invalid("match", `is one of ${MATCHES.join(", ")}`);
-    return (await language.check(Object.freeze({ room: KEY, sid: "s1", word, prompt, match, options: this.values }))) === true;
+    const typed = shapeText(rules, word.trim());
+    const shown = shapeText(rules, prompt.trim());
+    if (!fitsText(rules, typed) || !solves(typed, shown, match)) return false;
+    return (await rules.check({ room: KEY, sid: "s1", word: typed, prompt: shown, match }, this.values)) === true;
   }
 }
 

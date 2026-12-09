@@ -870,11 +870,11 @@ test("plays the pool's prompts, a new one after each solve", async () => {
 
 ```ts
 const t = createTestFeed(feeder, { options: { defs: options, values: { length: 4 } }, language });
-assert.equal((await t.ask(1))[0]?.syllable, "LIMA");
+assert.deepEqual(await t.ask(1), [{ syllable: "LIMA" }]);
 assert.equal(await t.check("LIMA", "LI"), true);
 ```
 
-`options` is `{ defs, values }` as for `createTestGame`, and `language` is what you pass to `bot.language`. `await ask(count = 24, languages = ["en-US"])` calls `feeder` for room `TEST` with that count, those languages and the room's values, and resolves the prompts it returned (none for null). `await check(word, prompt, match = "contains")` calls `language.check` for player `s1` with the same values, the word as the server sends it (after `case` and `map`), and resolves true only when it answered true. `options` holds the values and `setOptions(values)` changes them like a host. A count outside 1 to 32, no languages, an unknown `match`, values that don't fit and `check` without `language` throw `INVALID`.
+`options` is `{ defs, values }` as for `createTestGame`, and `language` is what you pass to `bot.language`, checked the same way. `await ask(count = 24, languages = ["en-US"])` calls `feeder` for room `TEST` with that count, those languages and the room's values, and resolves the first `count` prompts it returned as they are (none for null): the package checks prompts only before sending them live. `await check(word, prompt, match = "contains")` plays `word` on `prompt` like a room: it applies `case` and `map` to both, resolves false without calling `language.check` when the word doesn't fit `letters` and `max` or doesn't solve the prompt, and otherwise calls it for player `s1` with the room's values and resolves true only when it answered true. `options` holds the values and `setOptions(values)` changes them like a host. A count outside 1 to 32, no languages, an unknown `match`, values that don't fit and `check` without `language` throw `INVALID`.
 
 ### Prompts from an app
 

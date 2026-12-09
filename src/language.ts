@@ -46,7 +46,7 @@ interface AppLanguageContext {
 
 type Checked = Omit<WordCheck, "options">;
 
-interface Rules {
+export interface Rules {
   letters: ReadonlySet<string>;
   upper: boolean;
   map: ReadonlyMap<string, string>;
@@ -105,7 +105,7 @@ function mapOf(value: unknown, letters: ReadonlySet<string>, upper: boolean): Ma
   return out;
 }
 
-function rulesOf<O extends OptionDefs>(def: LanguageDef<O>): Rules {
+export function rulesOf<O extends OptionDefs>(def: LanguageDef<O>): Rules {
   if (typeof def?.check !== "function") throw invalid("check", "must be a function");
   const letters = charactersOf(def.letters, "letters", LETTERS_MAX);
   if (def.case !== undefined && !CASES.includes(def.case)) throw invalid("case", `is one of ${CASES.join(", ")}`);
@@ -129,6 +129,19 @@ function rulesOf<O extends OptionDefs>(def: LanguageDef<O>): Rules {
 
 const matchOf = (value: unknown): FeedMatch => MATCHES.find((m) => m === value) ?? "contains";
 
+export function shapeText(rules: Rules, text: string): string {
+  const nfc = text.normalize("NFC");
+  let out = "";
+  for (const c of rules.upper ? nfc.toUpperCase() : nfc) out += rules.map.get(c) ?? c;
+  return out;
+}
+
+export function fitsText(rules: Rules, shaped: string): boolean {
+  let n = 0;
+  for (const c of shaped) if (!rules.letters.has(c) || ++n > rules.max) return false;
+  return n > 0;
+}
+
 export class AppLanguage {
   private rules: Rules | null = null;
   private readonly pending = new Map<string, () => void>();
@@ -149,20 +162,11 @@ export class AppLanguage {
   }
 
   shape(text: string): string | null {
-    const rules = this.rules;
-    if (!rules) return null;
-    const nfc = text.normalize("NFC");
-    let out = "";
-    for (const c of rules.upper ? nfc.toUpperCase() : nfc) out += rules.map.get(c) ?? c;
-    return out;
+    return this.rules ? shapeText(this.rules, text) : null;
   }
 
   fits(shaped: string): boolean {
-    const rules = this.rules;
-    if (!rules) return true;
-    let n = 0;
-    for (const c of shaped) if (!rules.letters.has(c) || ++n > rules.max) return false;
-    return n > 0;
+    return this.rules ? fitsText(this.rules, shaped) : true;
   }
 
   private cancelAll(): void {
