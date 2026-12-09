@@ -310,6 +310,7 @@ const POOL_LEAVE_OUT = POOL_CALL - 1;
 const POOL_KNOWN = 400;
 const POOL_RECENT = SYLLABLES_EXCLUDE;
 const POOL_RECHECK = 250;
+const POOL_SHORT_TAKES = POOL_CALL / 2;
 const POOL_SPREAD = 8;
 const POOL_RECHECK_MS = 20 * 60_000;
 const POOL_FORGET_MS = 30 * 60_000;
@@ -486,6 +487,7 @@ interface PoolLane {
   language: string;
   mode: LaneMode;
   lone: boolean;
+  fresh: number;
   known: Map<string, Known>;
   queue: string[];
   recent: string[];
@@ -504,6 +506,7 @@ interface PoolLane {
 const blankLane = () => ({
   mode: "rolling" as LaneMode,
   lone: false,
+  fresh: 0,
   known: new Map<string, Known>(),
   queue: [] as string[],
   recent: [] as string[],
@@ -527,7 +530,7 @@ export class RollPool implements SyllablePool {
   constructor(
     private readonly words: PoolWords,
     private readonly query: Omit<SyllableQuery, "language" | "n" | "exclude">,
-    private readonly capacity: number,
+    private readonly low: number,
     private readonly failed: (e: unknown) => void,
     private readonly clock: PoolClock,
     private readonly random: () => number,
@@ -638,9 +641,8 @@ export class RollPool implements SyllablePool {
   private due(lane: PoolLane, now: number): boolean {
     if (!lane.known.size) return lane.waiting !== null || lane.takes > 0;
     if (now >= lane.checkAt) return true;
-    const half = this.capacity / 2;
-    if (lane.mode === "whole") return lane.takes >= (lane.known.size > 1 ? Math.max(POOL_RECHECK, lane.known.size) : half);
-    return lane.queue.length <= half && (lane.mode === "rolling" || lane.takes >= half);
+    if (lane.mode === "whole") return lane.takes >= (lane.known.size > 1 ? Math.max(POOL_RECHECK, lane.known.size) : POOL_CALL);
+    return lane.queue.length <= this.low && (lane.mode === "rolling" || lane.takes >= Math.max(lane.fresh, POOL_SHORT_TAKES));
   }
 
   private fill(lane: PoolLane): void {
@@ -695,20 +697,20 @@ export class RollPool implements SyllablePool {
     if (!this.current(lane, call)) return;
     const now = this.now();
     const whole = all && rolls.length < POOL_CALL;
-    const room = this.capacity - lane.queue.length;
     let added = 0;
     for (const roll of rolls) {
       lane.known.set(roll.syllable, { roll, at: now });
       if (lane.handedAt.has(roll.syllable) || lane.queue.includes(roll.syllable)) continue;
       added++;
-      if (lane.queue.length < this.capacity) lane.queue.push(roll.syllable);
+      lane.queue.push(roll.syllable);
     }
     this.forget(lane, call, rolls, whole, now);
     lane.queue = lane.queue.filter((syllable) => lane.known.has(syllable));
-    const short = call.check ? rolls.length < POOL_CALL : added < Math.min(POOL_CALL, room);
+    const short = (call.check ? rolls.length : added) < POOL_CALL;
     const told = whole && !call.exclude.length;
     lane.mode = told && !rolls.length ? "empty" : whole ? "whole" : short ? "short" : "rolling";
     lane.lone = told && rolls.length === 1;
+    lane.fresh = added;
     lane.takes = 0;
     if (!lane.known.size && !call.exclude.length && !told) {
       this.missed(lane, this.nothingFits(lane));
@@ -801,7 +803,7 @@ export function syllablePool(words: PoolWords, query: PoolQuery, failed: (e: unk
   const size = wholeNumber(query.size, "size", POOL_MIN, POOL_MAX) ?? POOL_SIZE;
   const rolls = { kind: query.kind ?? "contains", count: query.count, difficulty: query.difficulty, length: query.length, real: query.real, common: query.common };
   syllableArgs({ ...rolls, n: 1 }, "en-US");
-  return new RollPool(words, rolls, size, failed, clock, random);
+  return new RollPool(words, rolls, size / 2, failed, clock, random);
 }
 
 function isPlainQuery(value: unknown): value is PoolQuery {

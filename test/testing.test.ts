@@ -375,7 +375,7 @@ describe("@wordbombio/sdk/testing", () => {
     assert.equal((await words.info()).letters.length, 26);
     const pool = words.pool({ difficulty: [0, 1], size: 8 });
     await pool.ready("de-DE");
-    assert.equal(pool.size("de-DE"), 8);
+    assert.equal(pool.size("de-DE"), 32);
     assert.deepEqual([pool.take("de-DE")?.syllable, pool.take("de-DE")?.syllable, pool.take("de-DE")?.syllable], ["AA", "ABD", "ACDE"]);
     assert.deepEqual(
       words.calls.map((c) => c.op),
@@ -430,7 +430,7 @@ describe("@wordbombio/sdk/testing", () => {
     assert.equal(asked(narrow), 2, "the first roll, then one check 250 takes later");
     const wide = createTestWords();
     assert.equal((await play(wide, { difficulty: [0, 1], size: 8 })).size, 100);
-    assert.ok(asked(wide) > 10 && asked(wide) < 25, `rolls until it saw all 100, then deals them: ${asked(wide)} calls`);
+    assert.ok(asked(wide) >= 4 && asked(wide) <= 6, `rolls until it saw all 100, then deals them: ${asked(wide)} calls`);
     const window = ["AB", "CD", "EF"];
     const whole = createTestWords({ syllables: ({ exclude }) => ({ rolls: window.filter((s) => !exclude.includes(s)).map((syllable) => ({ syllable, count: 1 })), all: true }) });
     await play(whole, { difficulty: [0, 1] });

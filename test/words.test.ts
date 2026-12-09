@@ -383,12 +383,12 @@ describe("bot.words.pool", () => {
     await pool.ready("fr-FR");
     assert.deepEqual(rt.frames("am:words")[0], { op: "syllables", l: "fr-FR", kind: "contains", diff: [0.5, 0.75], n: 32, len: [2, 3], common: true });
     assert.deepEqual(pool.take("fr-FR"), { syllable: "AA", count: 300 });
-    for (let i = 0; i < 3; i++) pool.take("fr-FR");
+    for (let i = 0; i < 27; i++) pool.take("fr-FR");
     await settle();
-    assert.deepEqual(rt.frames("am:words")[1]?.x, ["AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH"], "the next roll excludes what it handed out and what is queued");
+    assert.deepEqual(rt.frames("am:words")[1]?.x, [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"].map((letter) => `A${letter}`), "the next roll excludes what it handed out and what is queued");
   });
 
-  it("keeps a queue per language and refills it at half the size, one call of 32 at a time", async () => {
+  it("keeps every fresh syllable a call brings and refills at half the size, one call of 32 at a time per language", async () => {
     let hold: (() => void) | null = null;
     const { calls, words, failed } = rolling(async (query, call) => {
       if (call === 3) await new Promise<void>((resolve) => (hold = resolve));
@@ -397,18 +397,18 @@ describe("bot.words.pool", () => {
     const pool = syllablePool(words, { count: [100, 0], size: 16 }, failed);
     assert.equal(pool.take("en-US"), null, "the first take starts the queue");
     await settle();
-    assert.equal(pool.size("en-US"), 16);
+    assert.equal(pool.size("en-US"), 32);
     assert.deepEqual(calls.map((c) => [c.language, c.kind, c.n]), [["en-US", "contains", 32]]);
-    for (let i = 0; i < 7; i++) assert.equal(pool.take("en-US")?.syllable, `S1-${i}`);
+    for (let i = 0; i < 23; i++) assert.equal(pool.take("en-US")?.syllable, `S1-${i}`);
     await settle();
-    assert.equal(calls.length, 1, "9 left is more than half");
+    assert.equal(calls.length, 1, "9 left is more than half the size");
     pool.take("en-US");
     await settle();
     assert.equal(calls.length, 2);
     assert.equal(calls[1]?.n, 32);
-    assert.deepEqual(calls[1]?.exclude, [...Array.from({ length: 8 }, (_, i) => `S1-${i}`), ...Array.from({ length: 8 }, (_, i) => `S1-${i + 8}`)]);
-    assert.equal(pool.size("en-US"), 16);
-    for (let i = 0; i < 9; i++) pool.take("en-US");
+    assert.deepEqual(calls[1]?.exclude, Array.from({ length: 32 }, (_, i) => `S1-${i}`));
+    assert.equal(pool.size("en-US"), 40);
+    for (let i = 0; i < 32; i++) pool.take("en-US");
     await settle();
     assert.equal(calls.length, 3);
     for (let i = 0; i < 5; i++) pool.take("en-US");
@@ -419,10 +419,10 @@ describe("bot.words.pool", () => {
     assert.deepEqual(calls.map((c) => c.language), ["en-US", "en-US", "en-US", "tr-TR"], "each language rolls on its own");
     hold!();
     await settle();
-    assert.equal(pool.size("en-US"), 16, "keeps what fits in the queue and knows the rest");
+    assert.equal(pool.size("en-US"), 35, "the 3 left and the 32 the call brought");
   });
 
-  it("asks for at most 32 at once and stops at the size", async () => {
+  it("asks for at most 32 at once and stops once more than half its size is queued", async () => {
     const { calls, words, failed } = rolling();
     const pool = syllablePool(words, { difficulty: [0, 1], size: 128 }, failed);
     await pool.ready("en-US");
@@ -695,7 +695,7 @@ describe("bot.words.pool", () => {
     await pool.ready("en-US");
     hold = new Promise<void>((resolve) => (release = resolve));
     const taken: Array<string | null> = [];
-    for (let i = 0; i < 12; i++) taken.push(pool.take("en-US")?.syllable ?? null);
+    for (let i = 0; i < 20; i++) taken.push(pool.take("en-US")?.syllable ?? null);
     assert.ok(taken.every(Boolean), taken.join(" "));
     await settle();
     assert.equal(calls.length, 2, "one call at a time");
@@ -703,7 +703,7 @@ describe("bot.words.pool", () => {
     for (let i = 0; i < 3; i++) await settle();
   });
 
-  it("rolls once per half its size after a short roll that didn't check the whole window, or from an older Words that doesn't say", async () => {
+  it("asks again once a short roll's fresh syllables went out, at most once per 16 takes, when the roll didn't check the whole window or came from an older Words", async () => {
     const window = Array.from({ length: 5 }, (_, i) => `W${i}`);
     const cut = rolling((query) => ({ ...windowOf(() => window)(query), all: false }));
     const older = { calls: 0, syllables: async (query: SyllableQuery) => (older.calls++, windowOf(() => window)(query).rolls) };
@@ -712,11 +712,11 @@ describe("bot.words.pool", () => {
       await pool.ready("en-US");
       for (let i = 0; i < 3; i++) await settle();
       assert.equal(count(), 1, "a short roll doesn't call again by itself");
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 40; i++) {
         assert.ok(pool.take("en-US"));
         await settle();
       }
-      assert.equal(count(), 6, "a call every 4 takes, and what it rolled before in between");
+      assert.equal(count(), 3, "a call every 16 takes, and what it rolled before in between");
     }
   });
 
@@ -839,7 +839,7 @@ describe("bot.words.pool", () => {
       };
       const pool = words.pool({ difficulty: [0, 1], size: 8 });
       await pool.ready("en-US");
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 40; i++) {
         assert.ok(pool.take("en-US"), `all ${all}`);
         await settle();
       }
@@ -921,7 +921,7 @@ describe("bot.words.pool", () => {
     const pool = syllablePool(words, { difficulty: [0.5, 0.75], size: 8 }, failed);
     await pool.ready("en-US");
     const taken: Array<string | null> = [];
-    for (let i = 0; i < 9; i++) taken.push(pool.take("en-US")?.syllable ?? null);
+    for (let i = 0; i < 28; i++) taken.push(pool.take("en-US")?.syllable ?? null);
     await settle();
     assert.ok(taken.every(Boolean), taken.join(" "));
     const waiting = pool.ready("en-US");
@@ -1093,14 +1093,14 @@ describe("bot.words.pool", () => {
     const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed);
     await pool.ready("en-US");
     const taken: string[] = [];
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 40; i++) {
       if (i === 10) window = ["AB", "CD"];
       taken.push(pool.take("en-US")?.syllable ?? "");
       await turns(3);
     }
     assert.deepEqual(taken.slice(0, 10), Array.from({ length: 10 }, () => "AB"), "the only syllable, again and again");
-    assert.ok(taken.indexOf("CD") >= 10 && taken.indexOf("CD") <= 13, taken.join(" "));
-    assert.equal(calls.length, 4, "a check every 4 takes at size 8 while it knows one, then every 250");
+    assert.equal(taken.indexOf("CD"), 32, taken.join(" "));
+    assert.equal(calls.length, 2, "a check every 32 takes while it knows one, as often as a wide window refills");
   });
 
   it("chains checks on a whole window until every syllable it knows was confirmed in the last 20 minutes", async () => {
@@ -1244,7 +1244,7 @@ describe("bot.words.pool", () => {
     await pool.ready("tr-TR");
     pool.take("en-US");
     pool.clear("en-US");
-    assert.deepEqual([pool.size("en-US"), pool.size("tr-TR")], [0, 8]);
+    assert.deepEqual([pool.size("en-US"), pool.size("tr-TR")], [0, 32]);
     await pool.ready("en-US");
     assert.deepEqual(calls.at(-1)?.exclude, [], "a cleared language forgets what it handed out");
     pool.clear();
@@ -1520,7 +1520,7 @@ async function fuzz(seed: number): Promise<string[]> {
       const capped = missing.length ? ([...ears.rolled.values()].sort((a, b) => b - a)[400] ?? Number.NEGATIVE_INFINITY) : 0;
       const lost = missing.find((syllable) => (ears.rolled.get(syllable) ?? 0) > capped);
       if (lost !== undefined) problem(`${language} forgot ${lost}, which no roll that could have had it left out for ${FORGET_MS / MINUTE_MS} minutes`);
-      if (view.queue.length > size || new Set(view.queue).size !== view.queue.length || view.queue.some((syllable) => !view.known.has(syllable) || view.handedAt.has(syllable))) problem(`${language} has a bad queue`);
+      if (new Set(view.queue).size !== view.queue.length || view.queue.some((syllable) => !view.known.has(syllable) || view.handedAt.has(syllable))) problem(`${language} has a bad queue`);
     }
   };
   const play = async (duration: number, rates: readonly number[]) => {
