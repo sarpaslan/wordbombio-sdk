@@ -439,8 +439,9 @@ describe("@wordbombio/sdk/testing", () => {
     await play(unsaid, { difficulty: [0, 1] });
     assert.equal(asked(unsaid), 1 + Math.floor(300 / 16), "a plain list says nothing, like an older Words");
     const batched = createTestWords() as unknown as { syllableBatch(query: SyllableQuery): Promise<{ rolls: unknown[]; all: boolean }> };
-    assert.deepEqual(await batched.syllableBatch({ kind: "contains", count: [1, 1], n: 4, disjoint: true }), { rolls: [], all: true }, "an empty window says so even with disjoint, as Words does");
-    assert.deepEqual(await batched.syllableBatch({ kind: "contains", difficulty: [0.97, 1], n: 4, exclude: ["DTE", "DUEN", "DV"], disjoint: true }), { rolls: [], all: false });
+    assert.deepEqual(await batched.syllableBatch({ kind: "contains", count: [1, 1], n: 4, disjoint: true }), { rolls: [], all: true }, "a roll from an empty window is whole even with disjoint, as on Words");
+    assert.deepEqual(await batched.syllableBatch({ kind: "contains", difficulty: [0.97, 1], n: 4, exclude: ["DTE", "DUEN", "DV"], disjoint: true }), { rolls: [], all: false }, "a roll from a window with syllables in it is never whole with disjoint, even when exclude leaves none");
+    assert.deepEqual(await batched.syllableBatch({ kind: "contains", difficulty: [0.97, 1], n: 4, disjoint: true }), { rolls: ["DTE", "DUEN", "DV"].map((syllable, i) => ({ syllable, count: 100 * (3 - i) })), all: false });
     assert.deepEqual(await batched.syllableBatch({ kind: "contains", difficulty: [0.97, 1], n: 4, exclude: ["DTE", "DUEN", "DV"] }), { rolls: [], all: true });
   });
 
