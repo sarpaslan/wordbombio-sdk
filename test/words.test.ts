@@ -1044,6 +1044,62 @@ describe("bot.words.pool", () => {
     assert.equal(shortest, 15, "from the oldest eighth of the 16 it keeps dealing");
   });
 
+  it("checks again at once the syllables it forgot when a roll first shows the whole window", async () => {
+    const clock = new StepClock();
+    const window = Array.from({ length: 60 }, (_, i) => `W${i}`);
+    let says = false;
+    const { calls, words, failed } = rolling((query) => {
+      const batch = windowOf(() => window)(query);
+      return { rolls: batch.rolls, all: says && batch.all };
+    });
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed, clock, xorshift(26));
+    await pool.ready("en-US");
+    for (let i = 0; i < 60; i++) {
+      assert.ok(pool.take("en-US"));
+      await turns(2);
+    }
+    clock.advance(31 * 60_000);
+    says = true;
+    const before = calls.length;
+    const later = new Set<string>();
+    for (let i = 0; i < 60; i++) {
+      later.add(pool.take("en-US")?.syllable ?? "");
+      await turns(3);
+    }
+    assert.ok(later.size >= 55, `${later.size} of the 60 dealt again`);
+    assert.ok(calls.length - before <= 4, `${calls.length - before} calls`);
+  });
+
+  it("goes back to rolling after a check that comes back full of syllables it dealt lately, so a wide window keeps its gaps at any pace", async () => {
+    const clock = new StepClock();
+    const random = xorshift(27);
+    const total = 1_000;
+    const { words, failed } = rolling((query) => {
+      const skip = new Set(query.exclude);
+      const rolls: SyllableRoll[] = [];
+      for (let k = 0; k < 600 && rolls.length < query.n; k++) {
+        const syllable = `S${Math.floor(random() * total)}`;
+        if (skip.has(syllable) || rolls.some((roll) => roll.syllable === syllable)) continue;
+        rolls.push({ syllable, count: 1 });
+      }
+      return { rolls, all: false };
+    });
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 128 }, failed, clock, xorshift(28));
+    await pool.ready("en-US");
+    const last = new Map<string, number>();
+    let shortest = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < 1_500; i++) {
+      const syllable = pool.take("en-US")?.syllable;
+      assert.ok(syllable, `take ${i}`);
+      const at = last.get(syllable);
+      if (at !== undefined) shortest = Math.min(shortest, i - at);
+      last.set(syllable, i);
+      clock.advance(10_000);
+      await turns(3);
+    }
+    assert.ok(shortest > 200, `a syllable came back after ${shortest} takes`);
+  });
+
   it("keeps its own time when the clock steps back", async () => {
     const clock = new StepClock();
     const { calls, words, failed } = rolling(windowOf(() => ["AB", "CD", "EF"]));
@@ -1094,6 +1150,23 @@ describe("bot.words.pool", () => {
     const asked = calls.length;
     await turns(3);
     assert.equal(calls.length, asked, "nobody waits, so it doesn't ask");
+  });
+
+  it("asks at once for a cleared language someone waits on, even during a backoff", async () => {
+    const { calls, words, failed } = rolling((query, call) => {
+      if (call === 1) throw new WordBombError("WORDS_DOWN", "down");
+      return Array.from({ length: query.n }, (_, i) => ({ syllable: `S${call}-${i}`, count: 1 }));
+    });
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed, new StepClock(), xorshift(29));
+    await assert.rejects(pool.ready("en-US"), { code: "WORDS_DOWN" });
+    let state = "waiting";
+    pool.ready("en-US").then(() => (state = "ready"));
+    await turns(3);
+    assert.equal(calls.length, 1, "a second of backoff first");
+    pool.clear("en-US");
+    await turns(3);
+    assert.equal(state, "ready", "a cleared language starts over without the backoff");
+    assert.equal(calls.length, 2);
   });
 
   it("checks the query and languages", () => {
