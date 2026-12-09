@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { WordBombError } from "../src/errors.js";
+import { REAL_CLOCK } from "../src/util.js";
 import { syllablePool, WordsClient, type SyllableBatch, type SyllablePool, type SyllableQuery, type SyllableRoll } from "../src/words.js";
 import { FakeRealtime, fakeSession } from "./fakes.js";
 
@@ -355,6 +356,10 @@ class StepClock {
     }
     this.timers = this.timers.filter((timer) => !timer.dead);
   }
+  stepBack(ms: number): void {
+    this.at -= ms;
+    for (const timer of this.timers) timer.due -= ms;
+  }
 }
 
 async function turns(n: number): Promise<void> {
@@ -367,18 +372,18 @@ describe("bot.words.pool", () => {
     let call = 0;
     rt.reply = (_, d) => {
       call++;
-      return { r: Array.from({ length: Number(d.n) }, (_, i) => ({ s: `${"AB"[call - 1]}${"ABCDEFGH"[i]}`, c: 300 - i })) };
+      return { r: Array.from({ length: Number(d.n) }, (_, i) => ({ s: `${"AB"[call - 1]}${"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"[i]}`, c: 300 - i })) };
     };
     const pool = words.pool({ difficulty: [0.5, 0.75], length: [2, 3], common: true, size: 8 });
     await pool.ready("fr-FR");
-    assert.deepEqual(rt.frames("am:words")[0], { op: "syllables", l: "fr-FR", kind: "contains", diff: [0.5, 0.75], n: 8, len: [2, 3], common: true });
+    assert.deepEqual(rt.frames("am:words")[0], { op: "syllables", l: "fr-FR", kind: "contains", diff: [0.5, 0.75], n: 32, len: [2, 3], common: true });
     assert.deepEqual(pool.take("fr-FR"), { syllable: "AA", count: 300 });
     for (let i = 0; i < 3; i++) pool.take("fr-FR");
     await settle();
     assert.deepEqual(rt.frames("am:words")[1]?.x, ["AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH"], "the next roll excludes what it handed out and what is queued");
   });
 
-  it("keeps a queue per language and refills it at half the size, one call at a time", async () => {
+  it("keeps a queue per language and refills it at half the size, one call of 32 at a time", async () => {
     let hold: (() => void) | null = null;
     const { calls, words, failed } = rolling(async (query, call) => {
       if (call === 3) await new Promise<void>((resolve) => (hold = resolve));
@@ -388,14 +393,14 @@ describe("bot.words.pool", () => {
     assert.equal(pool.take("en-US"), null, "the first take starts the queue");
     await settle();
     assert.equal(pool.size("en-US"), 16);
-    assert.deepEqual(calls.map((c) => [c.language, c.kind, c.n]), [["en-US", "contains", 16]]);
+    assert.deepEqual(calls.map((c) => [c.language, c.kind, c.n]), [["en-US", "contains", 32]]);
     for (let i = 0; i < 7; i++) assert.equal(pool.take("en-US")?.syllable, `S1-${i}`);
     await settle();
     assert.equal(calls.length, 1, "9 left is more than half");
     pool.take("en-US");
     await settle();
     assert.equal(calls.length, 2);
-    assert.equal(calls[1]?.n, 8);
+    assert.equal(calls[1]?.n, 32);
     assert.deepEqual(calls[1]?.exclude, [...Array.from({ length: 8 }, (_, i) => `S1-${i}`), ...Array.from({ length: 8 }, (_, i) => `S1-${i + 8}`)]);
     assert.equal(pool.size("en-US"), 16);
     for (let i = 0; i < 9; i++) pool.take("en-US");
@@ -407,10 +412,9 @@ describe("bot.words.pool", () => {
     pool.take("tr-TR");
     await settle();
     assert.deepEqual(calls.map((c) => c.language), ["en-US", "en-US", "en-US", "tr-TR"], "each language rolls on its own");
-    assert.equal(calls[2]?.n, 8, "how many it asks for is set when it asks");
     hold!();
     await settle();
-    assert.equal(pool.size("en-US"), 10);
+    assert.equal(pool.size("en-US"), 16, "keeps what fits in the queue and knows the rest");
   });
 
   it("asks for at most 32 at once and stops at the size", async () => {
@@ -711,21 +715,22 @@ describe("bot.words.pool", () => {
     }
   });
 
-  it("spends no more calls on a wide window that rolls short by chance than on any wide window, and hands out what it finds first", async () => {
+  it("spends about as many calls on a wide window that rolls short by chance as on any wide window, and hands out what it finds first", async () => {
     const total = 5_000;
-    for (const every of [10, 25, 40]) {
+    for (const every of [1, 10, 25, 40]) {
+      const random = xorshift(every);
       const fits = Array.from({ length: total / every }, (_, i) => `S${i * every}`);
       const { calls, words, failed } = rolling((query) => {
         const skip = new Set(query.exclude);
         const rolls: SyllableRoll[] = [];
         for (let k = 0; k < 600 && rolls.length < query.n; k++) {
-          const p = Math.floor(Math.random() * total);
+          const p = Math.floor(random() * total);
           if (p % every || skip.has(`S${p}`) || rolls.some((roll) => roll.syllable === `S${p}`)) continue;
           rolls.push({ syllable: `S${p}`, count: 1 });
         }
         return { rolls, all: false };
       });
-      const pool = syllablePool(words, { difficulty: [0, 1] }, failed);
+      const pool = syllablePool(words, { difficulty: [0, 1] }, failed, REAL_CLOCK, xorshift(every + 1));
       await pool.ready("en-US");
       await settle();
       const before = calls.length;
@@ -736,7 +741,7 @@ describe("bot.words.pool", () => {
         if (i < 100) first.add(syllable);
         await settle();
       }
-      assert.ok(calls.length - before <= 63, `1 in ${every}: ${calls.length - before} calls for 1000 takes`);
+      assert.ok(calls.length - before <= 1_000 / 16 + 2, `1 in ${every}: ${calls.length - before} calls for 1000 takes`);
       assert.ok(first.size >= Math.min(90, fits.length * 0.4), `1 in ${every}: ${first.size} different in the first 100 takes`);
     }
   });
@@ -933,6 +938,147 @@ describe("bot.words.pool", () => {
     assert.ok(new Set(late).size >= 60, `${new Set(late).size} of the 62 still in the window`);
   });
 
+  it("forgets what Words hasn't rolled for 30 minutes only when a roll comes back, and takes it out of the queue too", async () => {
+    const clock = new StepClock();
+    let window = Array.from({ length: 2_000 }, (_, i) => `S${i}`);
+    const { calls, words, failed } = rolling((query) => ({ ...windowOf(() => window)(query), all: false }));
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 128 }, failed, clock, xorshift(21));
+    await pool.ready("en-US");
+    await turns(5);
+    assert.equal(pool.size("en-US"), 96);
+    assert.ok(pool.take("en-US")?.syllable.startsWith("S"));
+    await turns(3);
+    const before = calls.length;
+    clock.advance(31 * 60_000);
+    window = Array.from({ length: 2_000 }, (_, i) => `N${i}`);
+    await pool.ready("en-US");
+    assert.equal(calls.length, before, "an hour of nothing forgets nothing");
+    assert.ok(pool.take("en-US")?.syllable.startsWith("S"), "the take that rechecks still deals what it knew");
+    await turns(3);
+    assert.deepEqual(calls[before]?.exclude, [], "nothing it knows was confirmed in the last 20 minutes");
+    const later: Array<string | null> = [];
+    for (let i = 0; i < 40; i++) {
+      later.push(pool.take("en-US")?.syllable ?? null);
+      await turns(2);
+    }
+    assert.ok(later.every((syllable) => syllable?.startsWith("N")), later.join(" "));
+  });
+
+  it("rechecks a whole window every 20 minutes at any pace", async () => {
+    const clock = new StepClock();
+    let window = Array.from({ length: 20 }, (_, i) => `W${i}`);
+    const { calls, words, failed } = rolling(windowOf(() => window));
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed, clock, xorshift(22));
+    await pool.ready("en-US");
+    await turns(3);
+    const taken: string[] = [];
+    for (let minute = 1; minute <= 60; minute++) {
+      clock.advance(60_000);
+      if (minute === 5) window = window.filter((syllable) => syllable !== "W3");
+      const syllable = pool.take("en-US")?.syllable;
+      assert.ok(syllable, `minute ${minute}`);
+      taken.push(syllable);
+      await turns(2);
+    }
+    assert.equal(calls.length, 4, "the first roll, then one check at 20, 40 and 60 minutes");
+    assert.ok(calls.slice(1).every((call) => [...(call.exclude ?? [])].length === 0), "a window under 32 is checked whole");
+    assert.deepEqual(taken.slice(20).filter((syllable) => syllable === "W3"), []);
+  });
+
+  it("notices a whole window of one growing at the usual pace", async () => {
+    let window = ["AB"];
+    const { calls, words, failed } = rolling(windowOf(() => window));
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed);
+    await pool.ready("en-US");
+    const taken: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      if (i === 10) window = ["AB", "CD"];
+      taken.push(pool.take("en-US")?.syllable ?? "");
+      await turns(3);
+    }
+    assert.deepEqual(taken.slice(0, 10), Array.from({ length: 10 }, () => "AB"), "the only syllable, again and again");
+    assert.ok(taken.indexOf("CD") >= 10 && taken.indexOf("CD") <= 13, taken.join(" "));
+    assert.equal(calls.length, 4, "a check every 4 takes at size 8 while it knows one, then every 250");
+  });
+
+  it("chains checks on a whole window until every syllable it knows was confirmed in the last 20 minutes", async () => {
+    const clock = new StepClock();
+    let window = Array.from({ length: 100 }, (_, i) => `W${i}`);
+    const gone = new Set(Array.from({ length: 10 }, (_, i) => `W${i * 10}`));
+    const { calls, words, failed } = rolling(windowOf(() => window));
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 128 }, failed, clock, xorshift(23));
+    await pool.ready("en-US");
+    await turns(6);
+    const learned = calls.length;
+    const taken: string[] = [];
+    for (let half = 1; half <= 80; half++) {
+      clock.advance(30_000);
+      if (half === 20) window = window.filter((syllable) => !gone.has(syllable));
+      const syllable = pool.take("en-US")?.syllable;
+      assert.ok(syllable, `half minute ${half}`);
+      taken.push(syllable);
+      await turns(4);
+      if (half === 40) assert.ok(calls.length - learned >= 3, `${calls.length - learned} checks at 20 minutes`);
+    }
+    assert.ok(calls.length - learned <= 10, `${calls.length - learned} checks in 40 minutes`);
+    assert.deepEqual(taken.slice(40).filter((syllable) => gone.has(syllable)), []);
+  });
+
+  it("doesn't queue again what it dealt in the last 200, it only counts it as still there", async () => {
+    const clock = new StepClock();
+    const window = Array.from({ length: 16 }, (_, i) => `W${i}`);
+    const { words, failed } = rolling(() => window.map((syllable) => ({ syllable, count: 1 })));
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed, clock, xorshift(24));
+    await pool.ready("en-US");
+    const last = new Map<string, number>();
+    let shortest = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < 240; i++) {
+      const syllable = pool.take("en-US")?.syllable;
+      assert.ok(syllable, `take ${i}`);
+      const at = last.get(syllable);
+      if (at !== undefined) shortest = Math.min(shortest, i - at);
+      last.set(syllable, i);
+      clock.advance(30_000);
+      await turns(2);
+    }
+    assert.equal(shortest, 15, "from the oldest eighth of the 16 it keeps dealing");
+  });
+
+  it("keeps its own time when the clock steps back", async () => {
+    const clock = new StepClock();
+    const { calls, words, failed } = rolling(windowOf(() => ["AB", "CD", "EF"]));
+    const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed, clock, xorshift(25));
+    await pool.ready("en-US");
+    pool.take("en-US");
+    clock.stepBack(60 * 60_000);
+    for (let minute = 1; minute <= 21; minute++) {
+      clock.advance(60_000);
+      assert.ok(pool.take("en-US"));
+      await turns(2);
+    }
+    assert.equal(calls.length, 2, "a check 20 minutes later by the pool's own clock");
+  });
+
+  it("deals the only syllable of an older Words once, then null until the window grows", async () => {
+    let window = ["AB"];
+    const older = { calls: 0, syllables: async (query: SyllableQuery) => (older.calls++, windowOf(() => window)(query).rolls) };
+    const pool = syllablePool(older, { difficulty: [0, 1], size: 8 }, () => {});
+    await pool.ready("en-US");
+    assert.equal(pool.take("en-US")?.syllable, "AB");
+    for (let i = 0; i < 12; i++) {
+      assert.equal(pool.take("en-US"), null, "the only syllable it knows is the one it just dealt");
+      await turns(2);
+    }
+    assert.ok(older.calls <= 6, `${older.calls} calls`);
+    window = ["AB", "CD"];
+    const next: Array<string | null> = [];
+    for (let i = 0; i < 5; i++) {
+      next.push(pool.take("en-US")?.syllable ?? null);
+      await turns(2);
+    }
+    assert.ok(next.includes("CD"), next.join(" "));
+  });
+
   it("clears one language or all of them", async () => {
     const { calls, words, failed } = rolling();
     const pool = syllablePool(words, { difficulty: [0, 1], size: 8 }, failed);
@@ -945,6 +1091,9 @@ describe("bot.words.pool", () => {
     assert.deepEqual(calls.at(-1)?.exclude, [], "a cleared language forgets what it handed out");
     pool.clear();
     assert.deepEqual([pool.size("en-US"), pool.size("tr-TR")], [0, 0]);
+    const asked = calls.length;
+    await turns(3);
+    assert.equal(calls.length, asked, "nobody waits, so it doesn't ask");
   });
 
   it("checks the query and languages", () => {
@@ -962,14 +1111,25 @@ describe("bot.words.pool", () => {
 
 const FUZZ_WIDTHS = [1, 2, 3, 17, 31, 127, 220, 1_000, 5_000, 20_000];
 const FUZZ_SIZES = [8, 32, 128];
-const FUZZ_SEEDS = FUZZ_WIDTHS.length * FUZZ_SIZES.length;
-const FUZZ_STEPS = 3_000;
+const FUZZ_CASES = FUZZ_WIDTHS.length * FUZZ_SIZES.length;
+const FUZZ_STEPS = 2_000;
 const FUZZ_LANGUAGES = ["en-US", "fr-FR", "tr-TR"];
-const FRESH_MS = 30 * 60_000;
+const FUZZ_RATES = [1_000, 10_000, 30_000, 60_000, 120_000];
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const FRESH_MS = 30 * MINUTE_MS;
+const SLOW_MS = 2 * HOUR_MS;
 
 interface LaneView {
   known: Map<string, unknown>;
   queue: string[];
+  handedAt: Map<string, number>;
+}
+
+interface Heard {
+  generation: number;
+  rolled: Map<string, number>;
+  replied: number;
   last: string;
 }
 
@@ -977,12 +1137,17 @@ function lanesOf(pool: SyllablePool): Map<string, LaneView> {
   return (pool as unknown as { lanes: Map<string, LaneView> }).lanes;
 }
 
+function gapFloor(width: number): number {
+  return width > 200 ? 201 : width - Math.ceil((width - 1) / 8) + 1;
+}
+
 async function fuzz(seed: number): Promise<string[]> {
   const random = xorshift(seed);
   const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)] as T;
-  const width = FUZZ_WIDTHS[(seed - 1) % FUZZ_WIDTHS.length] ?? 1;
-  const size = FUZZ_SIZES[Math.floor((seed - 1) / FUZZ_WIDTHS.length) % FUZZ_SIZES.length] ?? 8;
-  const hasAll = random() < 0.7;
+  const index = (seed - 1) % FUZZ_CASES;
+  const width = FUZZ_WIDTHS[index % FUZZ_WIDTHS.length] ?? 1;
+  const size = FUZZ_SIZES[Math.floor(index / FUZZ_WIDTHS.length)] ?? 8;
+  const hasAll = seed <= FUZZ_CASES;
   const every = width >= 1_000 && random() < 0.6 ? pick([10, 25, 40, 1_000]) : 1;
   let cut = random() < 0.3 ? 0.2 : 0;
   const lag = pick([0, 0, 1, 2, 5]);
@@ -990,17 +1155,36 @@ async function fuzz(seed: number): Promise<string[]> {
   let emptyRate = pick([0, 0, 0.02, 0.1]);
   const config = `width ${width}${every > 1 ? ` 1/${every}` : ""} size ${size} ${hasAll ? "all" : "older"} lag ${lag} fail ${failRate} empty ${emptyRate} cut ${cut}`;
   const problems: string[] = [];
+  let phase = "chaos";
   const problem = (text: string) => {
-    if (problems.length < 5) problems.push(`seed ${seed} [${config}] ${text}`);
+    if (problems.length < 5) problems.push(`seed ${seed} [${config}] ${phase}: ${text}`);
   };
   let window = Array.from({ length: width }, (_, i) => `S${i}`);
+  const present = new Set(window);
   const fits = (syllable: string) => Number(syllable.slice(1)) % every === 0;
   const fitting = () => window.filter(fits).length;
   const sparse = () => fitting() * Math.min(1, 600 / window.length) < 2;
-  let quota = false;
+  let outage: "quota" | "down" | null = null;
+  let quotaMs = 20_000;
   let maxExclude = 0;
   const calls = new Map<string, number>();
   let pending: Array<{ resolve: () => void; age: number }> = [];
+  const clock = new StepClock();
+  let skew = 0;
+  const time = () => clock.at + skew;
+  const heard = new Map<string, Heard>(FUZZ_LANGUAGES.map((language) => [language, { generation: 0, rolled: new Map(), replied: Number.NEGATIVE_INFINITY, last: "" }]));
+  const ear = (language: string) => heard.get(language) as Heard;
+  const forget = (language: string) => {
+    const ears = ear(language);
+    ears.generation++;
+    ears.rolled.clear();
+    ears.replied = Number.NEGATIVE_INFINITY;
+    ears.last = "";
+  };
+  const known = (language: string) => {
+    const ears = ear(language);
+    return [...ears.rolled].filter(([syllable, at]) => present.has(syllable) && ears.replied - at < FRESH_MS).map(([syllable]) => syllable);
+  };
   const compute = (query: SyllableQuery): SyllableBatch => {
     const skip = new Set(query.exclude ?? []);
     const total = window.length;
@@ -1040,23 +1224,34 @@ async function fuzz(seed: number): Promise<string[]> {
   };
   const syllableBatch = async (query: SyllableQuery): Promise<SyllableBatch> => {
     const language = query.language ?? "";
+    const generation = ear(language).generation;
     calls.set(language, (calls.get(language) ?? 0) + 1);
     maxExclude = Math.max(maxExclude, [...(query.exclude ?? [])].length);
     const r = random();
     let answer: () => SyllableBatch;
-    if (quota) answer = () => {
-      throw new WordBombError("QUOTA_SPENT", "bot.words.syllables: spent", undefined, 20_000);
-    };
-    else if (r < failRate) answer = () => {
-      throw new WordBombError("WORDS_DOWN", "bot.words.syllables: down");
-    };
-    else if (r < failRate + emptyRate) answer = () => ({ rolls: [], all: false });
-    else {
+    if (outage === "quota") {
+      const spent = new WordBombError("QUOTA_SPENT", "bot.words.syllables: spent", undefined, quotaMs);
+      answer = () => {
+        throw spent;
+      };
+    } else if (outage === "down" || r < failRate) {
+      answer = () => {
+        throw new WordBombError("WORDS_DOWN", "bot.words.syllables: down");
+      };
+    } else if (r < failRate + emptyRate) {
+      answer = () => ({ rolls: [], all: false });
+    } else {
       const computed = compute(query);
       answer = () => computed;
     }
     if (lag > 0) await new Promise<void>((resolve) => pending.push({ resolve, age: 0 }));
-    return answer();
+    const batch = answer();
+    const ears = ear(language);
+    if (batch.rolls.length && generation === ears.generation) {
+      for (const roll of batch.rolls) ears.rolled.set(roll.syllable, time());
+      ears.replied = time();
+    }
+    return batch;
   };
   const syllables = async (query: SyllableQuery) => (await syllableBatch(query)).rolls;
   const tick = () => {
@@ -1072,51 +1267,88 @@ async function fuzz(seed: number): Promise<string[]> {
     for (const call of pending) call.resolve();
     pending = [];
   };
-  const clock = new StepClock();
   const pool = syllablePool(hasAll ? { syllables, syllableBatch } : { syllables }, { difficulty: [0, 1], size }, () => {}, clock, xorshift(seed + 99));
   const lane = (language: string) => lanesOf(pool).get(language);
-  const lastBy = new Map<string, string>();
   const takers = new Map<string, string[]>();
   const readies = new Set<Promise<void>>();
-  const gone = new Map<string, number>();
   const leave = (syllables: string[]) => {
-    for (const syllable of syllables) gone.set(syllable, clock.at);
-    window = window.filter((syllable) => !gone.has(syllable));
+    for (const syllable of syllables) present.delete(syllable);
+    window = window.filter((syllable) => present.has(syllable));
   };
-  const quotaStep = Math.floor(FUZZ_STEPS * (0.1 + 0.6 * random()));
-  const dropStep = Math.floor(FUZZ_STEPS * (0.2 + 0.3 * random()));
-  const shrinkStep = Math.floor(FUZZ_STEPS * (0.5 + 0.3 * random()));
   const ready = (language: string) => {
     const settled = pool.ready(language).then(
       () => {},
       (e: unknown) => {
-        const knew = lane(language)?.known.size ?? 0;
-        if (knew) problem(`ready(${language}) rejected ${(e as WordBombError).code} while it knew ${knew} syllables`);
+        const free = known(language);
+        if (free.length) problem(`ready(${language}) rejected ${(e as WordBombError).code} though Words rolled ${free.length} it still knows, like ${free[0]}`);
       },
     );
     readies.add(settled);
     settled.finally(() => readies.delete(settled));
   };
   const take = (language: string, avoid?: string[]) => {
-    const before = lane(language)?.last ?? "";
+    const ears = ear(language);
     const got = pool.take(language, avoid);
-    const after = lane(language);
     const avoided = new Set(avoid);
     if (!got) {
-      const free = [...(after?.known.keys() ?? [])].filter((syllable) => syllable !== before && !avoided.has(syllable));
-      if (free.length) problem(`take(${language}) returned null while it knew ${free.length} syllables it could deal, like ${free[0]}`);
+      const free = known(language).filter((syllable) => syllable !== ears.last && !avoided.has(syllable));
+      if (free.length) problem(`take(${language}) returned null though Words rolled ${free.length} it could deal, like ${free[0]}`);
       return null;
     }
-    if (avoided.has(got.syllable)) problem(`take(${language}) dealt ${got.syllable}, which was in avoid`);
-    if (got.syllable === lastBy.get(language) && fitting() > 1) problem(`take(${language}) dealt ${got.syllable} twice in a row`);
-    lastBy.set(language, got.syllable);
-    return got.syllable;
+    const syllable = got.syllable;
+    const at = ears.rolled.get(syllable);
+    if (avoided.has(syllable)) problem(`take(${language}) dealt ${syllable}, which was in avoid`);
+    if (syllable === ears.last && !(hasAll && fitting() === 1)) problem(`take(${language}) dealt ${syllable} twice in a row`);
+    if (at === undefined) problem(`take(${language}) dealt ${syllable}, which Words never rolled for it`);
+    else if (!present.has(syllable) && ears.replied - at >= FRESH_MS) problem(`take(${language}) dealt ${syllable} after it left the window and a roll came back ${FRESH_MS / MINUTE_MS} minutes after Words last rolled it`);
+    ears.last = syllable;
+    return syllable;
   };
+  const inspect = () => {
+    for (const language of FUZZ_LANGUAGES) {
+      const view = lane(language);
+      if (!view) continue;
+      if (view.known.size > 400) problem(`${language} knows ${view.known.size} syllables`);
+      if (view.queue.length > size || new Set(view.queue).size !== view.queue.length || view.queue.some((syllable) => !view.known.has(syllable) || view.handedAt.has(syllable))) problem(`${language} has a bad queue`);
+    }
+  };
+  const play = async (duration: number, rates: readonly number[]) => {
+    const end = clock.at + duration;
+    const next = rates.map((rate) => clock.at + rate);
+    for (;;) {
+      const soonest = Math.min(...next);
+      if (soonest > end) break;
+      const i = next.indexOf(soonest);
+      clock.advance(soonest - clock.at);
+      flush();
+      await turns(2);
+      take(FUZZ_LANGUAGES[i] ?? "");
+      next[i] = soonest + (rates[i] ?? HOUR_MS);
+      await turns(2);
+      inspect();
+    }
+    clock.advance(end - clock.at);
+    flush();
+    await turns(2);
+  };
+
+  const quotaStep = Math.floor(FUZZ_STEPS * (0.1 + 0.6 * random()));
+  const dropStep = Math.floor(FUZZ_STEPS * (0.2 + 0.3 * random()));
+  const shrinkStep = Math.floor(FUZZ_STEPS * (0.5 + 0.3 * random()));
+  const backStep = Math.floor(FUZZ_STEPS * random());
   for (const language of FUZZ_LANGUAGES) ready(language);
   for (let step = 0; step < FUZZ_STEPS; step++) {
-    if (step === quotaStep || step === quotaStep + 200) quota = step === quotaStep;
+    if (step === quotaStep) outage = "quota";
+    if (step === quotaStep + 200) outage = null;
     if (step === dropStep && width > 2) leave(window.filter((_, i) => i % 7 === 3));
     if (step === shrinkStep && width > 2) leave(window.slice(Math.ceil(window.length * 0.6)));
+    if (step === backStep) {
+      take(pick(FUZZ_LANGUAGES));
+      const back = Math.floor(random() * HOUR_MS);
+      clock.stepBack(back);
+      skew += back;
+      take(pick(FUZZ_LANGUAGES));
+    }
     const a = random();
     if (a < 0.65) {
       const language = pick(FUZZ_LANGUAGES);
@@ -1129,10 +1361,10 @@ async function fuzz(seed: number): Promise<string[]> {
     } else if (a < 0.7015) {
       const language = pick(FUZZ_LANGUAGES);
       pool.clear(language);
-      lastBy.delete(language);
+      forget(language);
     } else if (a < 0.702) {
       pool.clear();
-      lastBy.clear();
+      for (const language of FUZZ_LANGUAGES) forget(language);
     } else if (a < 0.85) {
       tick();
     } else if (a < 0.95) {
@@ -1141,18 +1373,15 @@ async function fuzz(seed: number): Promise<string[]> {
       await turns(1 + Math.floor(random() * 3));
     }
     if (step % 3 === 0) await turns(1);
-    for (const language of FUZZ_LANGUAGES) {
-      const view = lane(language);
-      if (!view) continue;
-      if (view.known.size > 400) problem(`${language} knows ${view.known.size} syllables`);
-      if (view.queue.length > size || new Set(view.queue).size !== view.queue.length || view.queue.some((syllable) => !view.known.has(syllable))) problem(`${language} has a bad queue`);
-    }
+    inspect();
   }
   if (maxExclude > 200) problem(`excluded ${maxExclude} syllables in one call`);
+
+  phase = "recovery";
   failRate = 0;
   emptyRate = 0;
   cut = 0;
-  quota = false;
+  outage = null;
   for (let i = 0; i < 10; i++) {
     flush();
     clock.advance(10_000);
@@ -1180,24 +1409,60 @@ async function fuzz(seed: number): Promise<string[]> {
     }
     if ((calls.get(language) ?? 0) === before) problem(`${language} didn't ask Words in 401 takes or 40 seconds`);
   }
-  for (let minute = 0; minute < 40; minute++) {
+
+  const asked = () => [...calls.values()].reduce((sum, n) => sum + n, 0);
+  for (const kind of seed % 2 ? (["quota", "down"] as const) : (["down", "quota"] as const)) {
+    phase = kind === "quota" ? "quota spent" : "outage";
+    await play(10 * MINUTE_MS, [5_000, 5_000, 5_000]);
+    const outageMs = (65 + Math.floor(random() * 30)) * MINUTE_MS;
+    const before = asked();
+    outage = kind;
+    quotaMs = outageMs;
+    await play(outageMs, [pick([10_000, 30_000]), 60_000, 120_000]);
+    if (kind === "quota" && asked() - before > FUZZ_LANGUAGES.length) problem(`asked Words ${asked() - before} times while its quota was spent`);
+    outage = null;
+  }
+
+  phase = "slow";
+  const rates = [...FUZZ_RATES].sort(() => random() - 0.5).slice(0, FUZZ_LANGUAGES.length);
+  const slowBefore = FUZZ_LANGUAGES.map((language) => calls.get(language) ?? 0);
+  await play(SLOW_MS, rates);
+  FUZZ_LANGUAGES.forEach((language, i) => {
+    const rate = rates[i] ?? HOUR_MS;
+    if (rate < 30_000 || sparse()) return;
+    const perHour = ((calls.get(language) ?? 0) - (slowBefore[i] ?? 0)) / (SLOW_MS / HOUR_MS);
+    const allowed = HOUR_MS / rate / (size / 2) + 6 + 3 * Math.ceil(Math.min(fitting(), 231) / 31) + 2;
+    if (perHour > allowed) problem(`${language} asked Words ${perHour} times an hour taking every ${rate / 1000} seconds, more than ${allowed}`);
+  });
+
+  phase = "steady";
+  const lastAt = new Map(FUZZ_LANGUAGES.map((language) => [language, new Map<string, number>()]));
+  const shortest = new Map(FUZZ_LANGUAGES.map((language) => [language, Number.POSITIVE_INFINITY]));
+  for (let i = 0; i < 700; i++) {
     for (const language of FUZZ_LANGUAGES) {
-      for (let i = 0; i < 20; i++) {
-        const got = take(language);
-        if (!got && fitting() > 1 && !sparse()) problem(`${language} returned null in steady play on a window of ${fitting()}`);
-        flush();
-        await turns(2);
-      }
-      const stale = [...(lane(language)?.known.keys() ?? [])].filter((syllable) => clock.at - (gone.get(syllable) ?? Infinity) > FRESH_MS);
-      if (stale.length) problem(`${language} still knows ${stale[0]} more than ${FRESH_MS / 60_000} minutes after it left the window`);
+      const got = take(language);
+      const seen = lastAt.get(language) ?? new Map<string, number>();
+      if (!got) continue;
+      const at = seen.get(got);
+      if (at !== undefined && i >= 300) shortest.set(language, Math.min(shortest.get(language) ?? 0, i - at));
+      seen.set(got, i);
     }
-    clock.advance(60_000);
+    clock.advance(2_000);
+    flush();
+    await turns(2);
+    inspect();
+  }
+  if (!sparse() && fitting() > 1 && (every === 1 || window.length <= 600)) {
+    for (const language of FUZZ_LANGUAGES) {
+      const gap = shortest.get(language) ?? 0;
+      if (gap < gapFloor(fitting())) problem(`${language} dealt a syllable again after ${gap} takes, where a window of ${fitting()} allows ${gapFloor(fitting())}`);
+    }
   }
   return problems;
 }
 
 describe("bot.words.pool under seeded random load", () => {
-  for (let seed = 1; seed <= FUZZ_SEEDS; seed++) {
+  for (let seed = 1; seed <= 2 * FUZZ_CASES; seed++) {
     it(`keeps its promises with seed ${seed}`, async () => {
       assert.deepEqual(await fuzz(seed), []);
     });

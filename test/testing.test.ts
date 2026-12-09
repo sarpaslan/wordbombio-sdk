@@ -430,7 +430,7 @@ describe("@wordbombio/sdk/testing", () => {
     assert.equal(asked(narrow), 2, "the first roll, then one check 250 takes later");
     const wide = createTestWords();
     assert.equal((await play(wide, { difficulty: [0, 1], size: 8 })).size, 100);
-    assert.ok(asked(wide) > 20 && asked(wide) < 40, `rolls until it saw all 100, then deals them: ${asked(wide)} calls`);
+    assert.ok(asked(wide) > 10 && asked(wide) < 25, `rolls until it saw all 100, then deals them: ${asked(wide)} calls`);
     const window = ["AB", "CD", "EF"];
     const whole = createTestWords({ syllables: ({ exclude }) => ({ rolls: window.filter((s) => !exclude.includes(s)).map((syllable) => ({ syllable, count: 1 })), all: true }) });
     await play(whole, { difficulty: [0, 1] });
