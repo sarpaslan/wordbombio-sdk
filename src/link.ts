@@ -22,10 +22,12 @@ type Timer = ReturnType<typeof setTimeout>;
 type Outcome = "retry" | "refresh" | "wait" | "refused";
 
 const BOTS_OFF = 4503;
+const RUNNING_ELSEWHERE = 4409;
 
 const CLOSES: Record<number, { outcome: Outcome; error?: [code: ErrorCode, text: string] }> = {
   4001: { outcome: "wait", error: ["REPLACED", "another process opened the game connection with this key, so this one stopped hosting games, feeding prompts and checking words until it takes the connection back in a minute. Run one process per key"] },
   4401: { outcome: "refresh" },
+  [RUNNING_ELSEWHERE]: { outcome: "wait", error: ["ALREADY_RUNNING", "another process is already running with this key, so this one isn't hosting games, feeding prompts or checking words, and tries again every minute to take over once that one stops. Run one process per key"] },
   4403: {
     outcome: "refused",
     error: [
@@ -78,6 +80,7 @@ export interface AppLinkEvents {
 
 interface AppLinkContext {
   session: Session;
+  cid?: string;
   failed(e: unknown): void;
 }
 
@@ -155,7 +158,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
 
   connect(): void {
     if (this.closed || this.refused || !this.used || this.ws || this.retry || !this.ctx.session.capabilities.mode) return;
-    const ws = new WebSocket(`${this.ctx.session.target.gameWs}/app?token=${encodeURIComponent(this.ctx.session.token)}`);
+    const ws = new WebSocket(`${this.ctx.session.target.gameWs}/app?token=${encodeURIComponent(this.ctx.session.token)}&cid=${encodeURIComponent(this.ctx.cid ?? "")}`);
     this.ws = ws;
     ws.onopen = () => this.opened(ws);
     ws.onmessage = (ev) => this.receive(ws, ev.data);
@@ -284,7 +287,6 @@ export class AppLink extends Emitter<AppLinkEvents> {
 
   private opened(ws: WebSocket): void {
     if (this.ws !== ws) return;
-    this.told.clear();
     this.heardAt = Date.now();
     this.watch(ws);
     this.hello();
@@ -333,6 +335,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
       this.budget.share(limits.appSends, limits.appEgress);
     }
     this.backoff = MIN_BACKOFF;
+    this.told.clear();
     this.emit("ready", undefined);
   }
 
@@ -370,7 +373,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     const retryInMs = outcome === "wait" ? PAUSED_RETRY : outcome === "retry" || outcome === "refresh" ? this.backoff : null;
     if (outcome === "retry" || outcome === "refresh") this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF);
     this.emit("down", undefined);
-    if (close?.error) this.tell(new WordBombError(close.error[0], close.error[1], code, retryInMs ?? undefined), code === BOTS_OFF);
+    if (close?.error) this.tell(new WordBombError(close.error[0], close.error[1], code, retryInMs ?? undefined), code === BOTS_OFF || code === RUNNING_ELSEWHERE);
     if (outcome === "refused") {
       this.refused = true;
       this.ctx.session.refresh().catch(() => {});

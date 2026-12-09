@@ -9,6 +9,7 @@ export type ErrorCode =
   | "TIMEOUT"
   | "REALTIME_DOWN"
   | "REPLACED"
+  | "ALREADY_RUNNING"
   | "NOT_IN_ROOM"
   | "ROOM_NOT_FOUND"
   | "JOIN_FAILED"
@@ -87,10 +88,9 @@ export const CLOSE = {
 } as const;
 
 export const REALTIME_CLOSE = {
-  REPLACED: 4001,
-  REPLACED_ELSEWHERE: 4009,
   BANNED: 4201,
   TOKEN_EXPIRED: 4401,
+  RUNNING_ELSEWHERE: 4409,
   BENCHED: 4429,
   BOTS_OFF: 4503,
 } as const;

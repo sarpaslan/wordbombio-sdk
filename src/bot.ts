@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Client } from "@colyseus/sdk";
 import type { AutoplayOptions } from "./autoplay.js";
 import { ChatGames, type ChatGame, type ChatGameEvents } from "./chatgames.js";
@@ -124,6 +125,7 @@ export class WordBomb extends Emitter<BotEvents> {
   private listedAt = 0;
   private closed = false;
   private botsOffTold = false;
+  private runningTold = false;
   private readonly hub = (event: PropertyKey, payload: unknown): void => this.emit(event as keyof BotEvents, payload as never);
 
   static async connect(opts: ConnectOptions = {}): Promise<WordBomb> {
@@ -155,7 +157,8 @@ export class WordBomb extends Emitter<BotEvents> {
       this.client.auth.token = token;
     });
     this.http = new Http(this.session);
-    this.realtime = opts.realtime === false ? null : new Realtime(this.session, opts.clientId ?? "bot");
+    const cid = `${opts.clientId ?? "bot"}.${randomUUID().slice(0, 8)}`;
+    this.realtime = opts.realtime === false ? null : new Realtime(this.session, cid);
     this.users = new Users(this.http, this.names);
     this.dm = new Dms(this.http, this.users, this.names, this.session);
     this.friends = new Friends(this.http, this.users, this.names, this.realtime, this.session, (friends) => this.emit("friends.ready", friends));
@@ -195,7 +198,7 @@ export class WordBomb extends Emitter<BotEvents> {
     this.rooms = this.registry;
     this.cosmetics = new Cosmetics(this.session, (type, payload) => this.registry.broadcast(type, payload), lobby);
     this.words = new Words(this.realtime, this.session, this.defaultLanguage);
-    this.link = new AppLink({ session: this.session, failed: (e) => this.fail(e) });
+    this.link = new AppLink({ session: this.session, cid, failed: (e) => this.fail(e) });
     this.modes = new HostedGames({ link: this.link, failed: (e) => this.fail(e), publish: bundlePublisher(this.session), watch: watchBundle });
     this.appLanguage = new AppLanguage({ link: this.link, failed: (e) => this.fail(e) });
     this.promptFeed = new PromptFeed({ link: this.link, failed: (e) => this.fail(e), language: this.appLanguage });
@@ -259,6 +262,7 @@ export class WordBomb extends Emitter<BotEvents> {
     rt.on("event", ({ e, d }) => this.onRealtime(e, d));
     rt.on("up", () => {
       this.botsOffTold = false;
+      this.runningTold = false;
       this.interactions.resubscribe();
       this.watched.recheck();
       this.chatGames.rejoin();
@@ -270,11 +274,13 @@ export class WordBomb extends Emitter<BotEvents> {
       } else if (info.code === REALTIME_CLOSE.BOTS_OFF && !this.botsOffTold) {
         this.botsOffTold = true;
         this.fail(new WordBombError("BOTS_DISABLED", "bots and applications are switched off on Word Bomb right now; the live connection tries again every minute"));
+      } else if (info.code === REALTIME_CLOSE.RUNNING_ELSEWHERE && !this.runningTold) {
+        this.runningTold = true;
+        this.fail(new WordBombError("ALREADY_RUNNING", "another process is already running with this key, so this one gets no DMs, invites, commands, chat games, watched rooms or bot.words, and tries again every minute to take over once that one stops. Run one process per key", undefined, info.retryInMs));
       }
       this.emit("realtime.down", info);
     });
     rt.on("banned", () => this.cutOff());
-    rt.on("replaced", ({ retryInMs }) => this.replaced(retryInMs));
     rt.on("closed", () => this.chatGames.closeAll());
     rt.connect();
   }
@@ -297,10 +303,6 @@ export class WordBomb extends Emitter<BotEvents> {
     this.watched.closeAll();
     this.link.close();
     this.emit("banned", undefined);
-  }
-
-  private replaced(retryInMs: number): void {
-    this.fail(new WordBombError("REPLACED", "another process opened the live connection with this key, so this one gets no DMs, invites, commands, chat games, watched rooms or bot.words until it takes the connection back in a minute. Run one process per key", undefined, retryInMs));
   }
 
   private fail(e: unknown): void {
