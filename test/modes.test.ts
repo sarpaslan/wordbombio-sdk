@@ -797,7 +797,7 @@ describe("HostedGame", () => {
     assert.equal(game.emit("hint", 1, { to: [...others, "s1", "s1"] }), true, "64 distinct players is the most");
   });
 
-  it("paces events to players under each player's own byte budget", async (t) => {
+  it("paces events to players under each player's own byte budget, sending one that waited for its window", async (t) => {
     const { net, errors, open } = await setup(t, { limits: { seatBytes: 10_000 } });
     const game = open();
     const hint = { s: "x".repeat(3000) };
@@ -810,18 +810,34 @@ describe("HostedGame", () => {
     );
     for (let i = 0; i < 10; i++) t.mock.timers.tick(TICK);
     assert.equal(net.frames("event").length, 4);
-    assert.equal(errors.filter(isCode("RATE_LIMITED", /waited over 1000 ms/)).length, 1);
+    for (let i = 0; i < 2; i++) t.mock.timers.tick(TICK);
+    assert.equal(net.frames("event").length, 5);
+    assert.equal(errors.filter(isCode("RATE_LIMITED", /./)).length, 0);
+  });
+
+  it("names each event it drops, once a name", async (t) => {
+    const { errors, open } = await setup(t, { limits: { seatBytes: 10_000 } });
+    const game = open();
+    const piece = { s: "x".repeat(3000) };
+    for (let i = 0; i < 4; i++) for (const name of ["piece", "chunk"]) assert.equal(game.emit(name, piece, { to: "s1" }), true);
+    for (let i = 0; i < 20; i++) t.mock.timers.tick(TICK);
+    const dropped = errors.filter(isCode("RATE_LIMITED", /waited over 1300 ms/)).map(String);
+    assert.equal(dropped.length, 2);
+    assert.ok(dropped.some((m) => m.includes("piece events")) && dropped.some((m) => m.includes("chunk events")), dropped.join(" | "));
   });
 
   it("paces events under the room's rate and drops ones that waited too long, warning once", async (t) => {
     const { net, errors, open } = await setup(t, { limits: { events: 10 } });
     const game = open();
-    for (let i = 0; i < 10; i++) assert.equal(game.emit("tick", { i }), true);
-    assert.equal(game.emit("tick", { i: 10 }), false);
-    for (let i = 0; i < 15; i++) t.mock.timers.tick(TICK);
-    const sent = net.frames("event").length;
-    assert.ok(sent >= 7 && sent < 10, `sent ${sent}`);
-    assert.equal(errors.filter(isCode("RATE_LIMITED", /waited over 1000 ms/)).length, 1);
+    for (let i = 0; i < 10; i++) assert.equal(game.emit("first", { i }), true);
+    assert.equal(game.emit("first", { i: 10 }), false);
+    for (let i = 0; i < 5; i++) t.mock.timers.tick(TICK);
+    for (let i = 0; i < 8; i++) assert.equal(game.emit("second", { i }), true);
+    for (let i = 0; i < 25; i++) t.mock.timers.tick(TICK);
+    const sent = net.frames("event");
+    assert.equal(sent.filter((f) => f.n === "first").length, 10, "the ones that waited for the window went out");
+    assert.ok(sent.length < 18, `sent ${sent.length}`);
+    assert.deepEqual(errors.filter(isCode("RATE_LIMITED", /waited over 1300 ms/)).map((e) => String(e).includes("second events")), [true]);
     assert.ok(windows(net.sent.filter((f) => f.e === "event"), 1000, () => 1) <= 10);
   });
 

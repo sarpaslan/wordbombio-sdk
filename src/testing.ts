@@ -4,7 +4,7 @@ import { fitsText, rulesOf, shapeText, type LanguageDef, type Rules } from "./la
 import type { AppLimits } from "./link.js";
 import { attempt, HostedGame, type GameLink, type HostedHandle, type HostedPlayer, type ModeHandler } from "./modes.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
-import { AppBudget } from "./pace.js";
+import { AppBudget, WINDOW_MS } from "./pace.js";
 import { applyPatch, Differ, type Patch } from "./patch.js";
 import { MATCHES, type FedPrompt, type FeedMatch, type PromptFeeder } from "./prompts.js";
 import { list, REAL_CLOCK, record, str, wholeNumber, type GameClock } from "./util.js";
@@ -38,7 +38,6 @@ const KEY = "TEST";
 const ASK_COUNT = 24;
 const ASK_MAX = 32;
 const SYNC_MS = 100;
-const EVENT_WAIT_MS = 1000;
 const START = 1_000_000;
 const SETTLE_TURNS = 3;
 const nextTurn = globalThis.setImmediate;
@@ -208,7 +207,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
       options: this.options,
       failed: (e) => this.failures.push(e instanceof Error ? e : new Error(String(e))),
       lost: () => this.handle.close("lost"),
-      eventWait: () => EVENT_WAIT_MS,
+      eventWait: () => WINDOW_MS + 2 * SYNC_MS,
     });
     this.game = opened.game;
     this.handle = opened.handle;

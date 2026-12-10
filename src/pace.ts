@@ -1,7 +1,7 @@
 import type { AppLimits } from "./link.js";
 
 const PACE = 0.8;
-const WINDOW_MS = 1100;
+export const WINDOW_MS = 1100;
 
 const paced = (limit: number) => Math.max(1, Math.floor(limit * PACE));
 

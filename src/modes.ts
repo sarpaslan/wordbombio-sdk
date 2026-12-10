@@ -5,7 +5,7 @@ import { invalid, refusal, WordBombError } from "./errors.js";
 import type { AppLimits, AppLink } from "./link.js";
 import type { AppBudget } from "./pace.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
-import { Window } from "./pace.js";
+import { Window, WINDOW_MS } from "./pace.js";
 import { applyPatch, Differ, isObject, type Patch } from "./patch.js";
 import { reasonOf } from "./realtime.js";
 import { list, oncePerText, REAL_CLOCK, record, str, wholeNumber, type GameClock } from "./util.js";
@@ -17,7 +17,6 @@ const SYNC_MAX = 1000;
 const RANKING_MAX = 64;
 const SCORE_MAX = 1_000_000_000;
 const SID = /^[A-Za-z0-9_-]{1,32}$/;
-const EVENT_WAIT_MS = 1000;
 const DROP_STREAK_MS = 2000;
 const DROP_BACKOFF_MS = 250;
 const DROP_BACKOFF_MAX = 5000;
@@ -694,8 +693,8 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     let n = 0;
     while (n < this.queue.length && now - (this.queue[n]?.at ?? now) > wait) n++;
     if (!n) return;
-    this.queue.splice(0, n);
-    this.report("RATE_LIMITED", `events waited over ${wait} ms for the rate limits and were dropped`);
+    const names = new Set(this.queue.splice(0, n).map((e) => e.name));
+    for (const name of names) this.report("RATE_LIMITED", `${name} events waited over ${wait} ms for the rate limits and were dropped`);
   }
 
   private resend(slot: Doc, reason: string, now: number): void {
@@ -1087,7 +1086,7 @@ export class HostedGames {
       options: this.options,
       failed: (e) => this.ctx.failed(e),
       lost: () => this.drop(key, "lost"),
-      eventWait: () => Math.max(EVENT_WAIT_MS, 2 * this.syncMs),
+      eventWait: () => WINDOW_MS + 2 * this.syncMs,
     });
     this.games.set(key, handle);
     this.ticker ??= setInterval(() => this.tick(), this.syncMs);
