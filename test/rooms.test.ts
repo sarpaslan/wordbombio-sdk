@@ -143,7 +143,7 @@ describe("seated rooms", () => {
     assert.deepEqual(errors, []);
   });
 
-  it("leaves a room that a try already out gets into after its rooms were left", async (t) => {
+  it("drops a connection that a try already out gets after its rooms were left", async (t) => {
     const { rooms, raws, plan, errors, seat, step } = setup(t);
     await seat("ABCD");
     const held = new Gate();
@@ -156,6 +156,25 @@ describe("seated rooms", () => {
     await step(3000);
     assert.equal(raws.length, 2);
     assert.equal(rooms.get("ABCD"), null);
+    assert.deepEqual(errors, []);
+  });
+
+  it("gives a join the app makes after leaving its rooms its own seat while an old try is still out", async (t) => {
+    const { rooms, raws, plan, errors, seat, step, joins } = setup(t);
+    await seat("ABCD");
+    const held = new Gate();
+    plan.push(held);
+    raws[0]?.drop(1006);
+    await step(2000);
+    await rooms.leaveAll();
+    const mine = rooms.join("ABCD");
+    held.pass();
+    await step(0);
+    await step(3000);
+    const room = await mine;
+    assert.equal(joins(), 3);
+    assert.equal(room.isOpen, true);
+    assert.equal(rooms.get("ABCD"), room);
     assert.deepEqual(errors, []);
   });
 });

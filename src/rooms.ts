@@ -223,35 +223,39 @@ export class RoomRegistry {
   private recover(info: RestartInfo, opts: JoinOptions, attempt: number, epoch = this.epoch): void {
     this.later(Math.min(RESTART_FIRST_DELAY * 2 ** attempt, RESTART_MAX_DELAY), () => {
       if (this.seats.has(info.roomId)) return;
-      this.serial(async () => this.seats.get(info.roomId)?.room ?? this.adopt(await this.reconnect(info, opts), opts)).then(
-        (room) => this.keep(room, epoch),
-        (e: unknown) => {
-          if (epoch !== this.epoch) return;
-          const code = e instanceof WordBombError ? e.code : null;
-          if (attempt + 1 >= RESTART_ATTEMPTS || (code && RESTART_FATAL.has(code))) this.ctx.failed(e);
-          else this.recover(info, opts, attempt + 1, epoch);
-        },
-      );
+      this.serial(async () => this.seats.get(info.roomId)?.room ?? this.back(epoch, () => this.reconnect(info, opts), opts)).catch((e: unknown) => {
+        if (epoch !== this.epoch) return;
+        const code = e instanceof WordBombError ? e.code : null;
+        if (attempt + 1 >= RESTART_ATTEMPTS || (code && RESTART_FATAL.has(code))) this.ctx.failed(e);
+        else this.recover(info, opts, attempt + 1, epoch);
+      });
     });
   }
 
   private rejoin(id: string, opts: JoinOptions, attempt: number, epoch = this.epoch): void {
     this.later(Math.min(REJOIN_DELAY * 2 ** attempt, RESTART_MAX_DELAY), () => {
       if (this.seats.has(id)) return;
-      this.join(id, opts).then(
-        (room) => this.keep(room, epoch),
-        (e: unknown) => {
+      this.ctx
+        .canSeat()
+        .then((can) => {
+          if (!can) throw new WordBombError("BOT_OFF", BOT_OFF_TEXT);
+          return this.serial(async () => this.seats.get(id)?.room ?? this.back(epoch, () => this.connectById(id, opts), opts));
+        })
+        .catch((e: unknown) => {
           if (epoch !== this.epoch) return;
           const code = e instanceof WordBombError ? e.code : null;
           if (attempt + 1 < RESTART_ATTEMPTS && code && REJOIN_PASSING.has(code)) this.rejoin(id, opts, attempt + 1, epoch);
           else this.ctx.failed(e);
-        },
-      );
+        });
     });
   }
 
-  private keep(room: GameRoom, epoch: number): void {
-    if (epoch !== this.epoch) room.leave().catch(() => {});
+  private async back(epoch: number, connect: () => Promise<ColyseusRoom<RawState>>, opts: JoinOptions): Promise<GameRoom> {
+    if (epoch !== this.epoch) throw new WordBombError("JOIN_FAILED", "the bot left its rooms before this one came back");
+    const raw = await connect();
+    if (epoch === this.epoch) return this.adopt(raw, opts);
+    raw.leave().catch(() => {});
+    throw new WordBombError("JOIN_FAILED", "the bot left its rooms before this one came back");
   }
 
   private async reconnect(info: RestartInfo, opts: JoinOptions): Promise<ColyseusRoom<RawState>> {
