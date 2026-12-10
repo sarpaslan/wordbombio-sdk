@@ -775,6 +775,7 @@ export class GameRoom extends Emitter<GameRoomEvents> {
       });
     });
     r.onMessage("*", () => {});
+    r.reconnection.enabled = false;
     r.onLeave((code: number) => this.onLeave(code));
   }
 

@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { describe, it, type TestContext } from "node:test";
+import type { Client } from "@colyseus/sdk";
+import { WordBombError } from "../src/errors.js";
+import type { Interactions } from "../src/interactions.js";
+import { Lobby, RoomRegistry, type RoomsContext } from "../src/rooms.js";
+import { DEFAULT_TYPING } from "../src/typing.js";
+import type { WatchedRooms } from "../src/watched.js";
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+class FakeRaw {
+  readonly reconnection = { enabled: true };
+  readonly state = {};
+  private left: ((code: number) => void) | null = null;
+
+  constructor(
+    readonly roomId: string,
+    readonly sessionId: string,
+  ) {}
+
+  onMessage(): void {}
+  onStateChange(): void {}
+  onLeave(fn: (code: number) => void): void {
+    this.left = fn;
+  }
+  send(): void {}
+  async leave(): Promise<void> {}
+  drop(code: number): void {
+    this.left?.(code);
+  }
+}
+
+function setup(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const raws: FakeRaw[] = [];
+  const plan: Array<Error | "ok"> = [];
+  const errors: unknown[] = [];
+  const client = {
+    joinById: async (id: string) => {
+      const next = plan.shift() ?? "ok";
+      if (next !== "ok") throw next;
+      const raw = new FakeRaw(id, `s${raws.length}`);
+      raws.push(raw);
+      return raw;
+    },
+  } as unknown as Client;
+  const interactions = { seat() {}, unseat() {} } as unknown as Interactions;
+  const watched = { visible: [], get: () => null } as unknown as WatchedRooms;
+  const ctx: RoomsContext = {
+    keepAlive: false,
+    typing: DEFAULT_TYPING,
+    realtime: null,
+    interactions,
+    myName: () => "bot",
+    hub: () => {},
+    language: "en-US",
+    rejoin: true,
+    watched,
+    canSeat: async () => true,
+    failed: (e) => errors.push(e),
+  };
+  const rooms = new RoomRegistry(client, new Lobby(client, "en-US"), ctx);
+  const seat = async (id: string) => {
+    const joining = rooms.join(id);
+    await settle();
+    t.mock.timers.tick(3000);
+    return joining;
+  };
+  const step = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await settle();
+    await settle();
+  };
+  return { rooms, raws, plan, errors, seat, step };
+}
+
+const codes = (errors: unknown[]) => errors.map((e) => (e instanceof WordBombError ? e.code : "?"));
+
+describe("seated rooms", () => {
+  it("turns off the client's own reconnect, which the server never accepts for an application", async (t) => {
+    const { raws, seat } = setup(t);
+    await seat("ABCD");
+    assert.equal(raws[0]?.reconnection.enabled, false);
+  });
+
+  it("keeps rejoining a dropped room with backoff while the network is down, and gets back in", async (t) => {
+    const { rooms, raws, plan, errors, seat, step } = setup(t);
+    await seat("ABCD");
+    plan.push(new TypeError("fetch failed"), new TypeError("fetch failed"));
+    raws[0]?.drop(1006);
+    assert.equal(rooms.get("ABCD"), null);
+    await step(2000);
+    assert.equal(raws.length, 1);
+    await step(4000);
+    assert.equal(raws.length, 1);
+    await step(8000);
+    assert.equal(raws.length, 2, "the third try gets in once the network is back");
+    await step(3000);
+    assert.notEqual(rooms.get("ABCD"), null);
+    assert.deepEqual(errors, []);
+  });
+
+  it("stops rejoining at once when the room is gone", async (t) => {
+    const { rooms, raws, plan, errors, seat, step } = setup(t);
+    await seat("ABCD");
+    plan.push(Object.assign(new Error("room not found"), { code: 4212 }));
+    raws[0]?.drop(1006);
+    await step(2000);
+    await step(120_000);
+    assert.equal(raws.length, 1);
+    assert.equal(rooms.get("ABCD"), null);
+    assert.deepEqual(codes(errors), ["ROOM_NOT_FOUND"]);
+  });
+});

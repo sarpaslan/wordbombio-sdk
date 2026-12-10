@@ -51,7 +51,7 @@ await bot.close();      // leave rooms and chat games, close the connection, sto
 | `followInvites` | off | Join every room a friend invites you to (needs Bot). `invite.received` still fires. |
 | `realtime` | `true` | `false` skips the live connection: no DMs, presence, invites, live notifications, watched rooms, commands, chat games, answers, word counts or Words API. For one-off scripts. Game mode has a connection of its own (see Game modes). |
 | `keepRoomsAlive` | `true` | Answers the idle warning in rooms for you. |
-| `rejoinRooms` | `true` | Rejoins a room 2 seconds after the connection to it drops, and follows a room through a server restart. |
+| `rejoinRooms` | `true` | Rejoins a room 2 seconds after the connection to it drops, and keeps trying while the network is down (doubling up to 30 seconds, 10 tries, about 3 and a half minutes) until the room is gone. Follows a room through a server restart too. |
 | `clientId` | `"bot"` | Tells this process apart in logs. Each process adds a random part of its own, so Word Bomb can tell a second process on the key from this one reconnecting. |
 
 `connect` logs in and fetches the startup state (notifications, and with Bot, your friends and waiting friend requests), then opens the live connection and resolves without waiting for it.
@@ -117,7 +117,7 @@ Everything fires on `bot`: `bot.on(name, fn)` returns an unsubscribe function, a
 | `error` | `Error` |
 | `banned` | `void`: the application was banned |
 
-`room.closed` reasons for a seated room: `left`, `closed`, `kicked`, `banned`, `joinTooFast`, `botsNotAllowed`, `botOff` (the owner turned Bot off), `disconnected` (rejoined after 2 seconds with `rejoinRooms`) and `restart` (the server is restarting; with `rejoinRooms` the package rejoins or recreates the room and fires `room.joined` again). For a watched room: `unwatched` (no installer is there anymore, Events went off, or the room ended) and `seated` (you took a seat in that room; see Watched rooms).
+`room.closed` reasons for a seated room: `left`, `closed`, `kicked`, `banned`, `joinTooFast`, `botsNotAllowed`, `botOff` (the owner turned Bot off), `disconnected` (rejoined from 2 seconds on with `rejoinRooms`) and `restart` (the server is restarting; with `rejoinRooms` the package rejoins or recreates the room and fires `room.joined` again). For a watched room: `unwatched` (no installer is there anymore, Events went off, or the room ended) and `seated` (you took a seat in that room; see Watched rooms).
 
 A `Player` is `{ sessionId, id, name, avatar, hearts, eliminated, spectating, isHost, isMe, isTurn, isGuest, isBot, language }`. `id` is the user id, and guests have short ids. `language` is the language they play in.
 

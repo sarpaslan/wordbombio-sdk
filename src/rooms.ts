@@ -15,6 +15,7 @@ const RESTART_FIRST_DELAY = 3000;
 const RESTART_MAX_DELAY = 30000;
 const RESTART_ATTEMPTS = 10;
 const RESTART_FATAL = new Set<ErrorCode>(["BANNED", "KICKED", "BOTS_NOT_ALLOWED", "AUTH_FAILED", "BOT_OFF", "BOT_ROOM_LIMIT"]);
+const REJOIN_PASSING = new Set<ErrorCode>(["JOIN_FAILED", "TIMEOUT", "JOIN_TOO_FAST", "ALREADY_IN_ROOM"]);
 
 export interface JoinOptions {
   spectate?: boolean;
@@ -228,6 +229,17 @@ export class RoomRegistry {
     });
   }
 
+  private rejoin(id: string, opts: JoinOptions, attempt: number): void {
+    this.later(Math.min(REJOIN_DELAY * 2 ** attempt, RESTART_MAX_DELAY), () => {
+      if (this.seats.has(id)) return;
+      this.join(id, opts).catch((e: unknown) => {
+        const code = e instanceof WordBombError ? e.code : null;
+        if (attempt + 1 < RESTART_ATTEMPTS && code && REJOIN_PASSING.has(code)) this.rejoin(id, opts, attempt + 1);
+        else this.ctx.failed(e);
+      });
+    });
+  }
+
   private async reconnect(info: RestartInfo, opts: JoinOptions): Promise<ColyseusRoom<RawState>> {
     try {
       return await this.connectById(info.roomId, { ...opts, language: info.language });
@@ -268,11 +280,7 @@ export class RoomRegistry {
       if (this.seats.get(room.id) === seat) this.seats.delete(room.id);
       if (!this.ctx.rejoin) return;
       if (reason === "restart" && restart) this.recover(restart, rejoinWith, 0);
-      else if (reason === "disconnected") {
-        this.later(REJOIN_DELAY, () => {
-          this.join(room.id, rejoinWith).catch((e: unknown) => this.ctx.failed(e));
-        });
-      }
+      else if (reason === "disconnected") this.rejoin(room.id, rejoinWith, 0);
     });
     seat.announce();
     await seat.settled(SETTLE_TIMEOUT);
