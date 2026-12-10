@@ -8,7 +8,7 @@ import type { Interactions } from "./interactions.js";
 import { requireRealtime, type Realtime, type WordEdge, type WordRules } from "./realtime.js";
 import type { Player, RoomConfig } from "./types.js";
 import { KEY_GAP_MIN, planTyping, resolveTyping, TYPING_MARGIN, type KeyEdit, type Typing } from "./typing.js";
-import { num, pause, plain, record, sleep, str } from "./util.js";
+import { epochMs, num, pause, plain, record, sleep, str } from "./util.js";
 import { promptFit, type PromptFit, type PromptMatch } from "./words.js";
 
 interface SchemaMap<T> {
@@ -193,6 +193,7 @@ export interface GameRoomContext {
   myName(): string;
   hub(event: PropertyKey, payload: unknown): void;
   restarting(info: RestartInfo): void;
+  restart(at: number, was: number): void;
 }
 
 export interface SeatHandle {
@@ -773,6 +774,11 @@ export class GameRoom extends Emitter<GameRoomEvents> {
         chainStyle: num(m.cs),
         scenario: num(m.sc),
       });
+    });
+    r.onMessage("restart-countdown", (m: unknown) => {
+      const message = record(m);
+      const at = epochMs(message.time);
+      if (at !== null) this.ctx.restart(at, epochMs(message.was) ?? 0);
     });
     r.onMessage("*", () => {});
     r.reconnection.enabled = false;

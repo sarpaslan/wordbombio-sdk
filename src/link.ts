@@ -3,7 +3,7 @@ import { MODE_OFF_TEXT, refusal, WordBombError, type ErrorCode } from "./errors.
 import { AppBudget, Window } from "./pace.js";
 import { reasonOf } from "./realtime.js";
 import type { Session } from "./session.js";
-import { record, str } from "./util.js";
+import { epochMs, record, str } from "./util.js";
 
 const MIN_BACKOFF = 1000;
 const MAX_BACKOFF = 30000;
@@ -78,12 +78,14 @@ export interface AppLinkEvents {
   ready: void;
   down: void;
   closed: void;
+  restart: { at: number; was: number; asked: number | null };
 }
 
 interface AppLinkContext {
   session: Session;
   cid?: string;
   failed(e: unknown): void;
+  mark(): number;
 }
 
 interface Waiter {
@@ -191,8 +193,9 @@ export class AppLink extends Emitter<AppLinkEvents> {
       return;
     }
     this.hellos.take(1, now);
+    const asked = this.ctx.mark();
     this.request("hello", { ...body }).then(
-      (reply) => this.greeted(reply, now),
+      (reply) => this.greeted(reply, now, asked),
       (e: unknown) => this.unanswered(e),
     );
     const lang = this.lang;
@@ -328,7 +331,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     this.queue(PING);
   }
 
-  private greeted(reply: Record<string, unknown>, sent: number): void {
+  private greeted(reply: Record<string, unknown>, sent: number, asked: number | null): void {
     if (reply.ok !== true) {
       this.ctx.failed(this.explain(reply) ?? refusal("hello", reasonOf(reply)));
       return;
@@ -347,6 +350,8 @@ export class AppLink extends Emitter<AppLinkEvents> {
     }
     this.backoff = MIN_BACKOFF;
     this.told.clear();
+    const restart = epochMs(reply.restart);
+    if (restart !== null) this.emit("restart", { at: restart, was: 0, asked });
     this.emit("ready", undefined);
   }
 
@@ -421,6 +426,11 @@ export class AppLink extends Emitter<AppLinkEvents> {
     if (t === "pong") return;
     if (t === "share") {
       if (positive(frame.sends) && positive(frame.bytes)) this.budget.share(frame.sends, frame.bytes);
+      return;
+    }
+    if (t === "restart") {
+      const at = epochMs(frame.at);
+      if (at !== null) this.emit("restart", { at, was: epochMs(frame.was) ?? 0, asked: null });
       return;
     }
     if (t !== "re") {

@@ -151,6 +151,7 @@ export class FakeNet {
   readonly sent: Frame[] = [];
   limits: Record<string, number> = LIMITS;
   pongs = true;
+  readonly behind: object[] = [];
   reply: (t: string, d: Record<string, unknown>) => Record<string, unknown> | null = (t) => (t === "hello" ? { ok: true, rooms: 0, limits: this.limits, now: Date.now() } : { ok: true });
 
   constructor(t: TestContext) {
@@ -189,7 +190,11 @@ export class FakeNet {
     if (t === "ping" && this.pongs) socket.push({ t: "pong" });
     if (typeof id !== "number") return;
     const reply = this.reply(t, d);
-    if (reply) queueMicrotask(() => socket.push({ ...reply, t: "re", id }));
+    if (!reply) return;
+    queueMicrotask(() => {
+      socket.push({ ...reply, t: "re", id });
+      for (const frame of this.behind.splice(0)) socket.push(frame);
+    });
   }
 
   frames(t: string): Array<Record<string, unknown>> {

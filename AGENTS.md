@@ -114,6 +114,7 @@ Everything fires on `bot`: `bot.on(name, fn)` returns an unsubscribe function, a
 | `chatgame.state` / `chatgame.frame` / `chatgame.closed` | `{ game }` / `{ game, frame }` / `{ game, reason }` |
 | `capabilities` | `{ seat, events, mode }`: a toggle changed |
 | `realtime.up` / `realtime.down` | `void` / `{ code, retryInMs }`: code 4429 means the server closed the connection for a minute because the application sent too much, 4503 that bots are switched off site-wide, and 4409 that another process is already running with the same key. All of them retry every minute and fire `error` too (4503 and 4409 once until the connection is back, 4409 as `ALREADY_RUNNING`) |
+| `server.restart` / `server.restart.canceled` | `{ at }` / `void`: the game server starts updating at `at`, in milliseconds since the epoch by Word Bomb's clock, planned from a minute to a day ahead, usually half an hour. Rooms keep playing until the update is built and the server restarts, which can take several minutes after `at`. Fired once per time, heard in seated rooms and on the game connection, which also tells a planned time right after it connects while `at` is still ahead. At the restart seated rooms close with `restart` and the game connection drops, and both come back on their own (rooms with `rejoinRooms` on). `server.restart.canceled` means the update was called off or failed, or the server still hadn't restarted about 15 minutes after `at` (an update that slow can still restart it later, with no new warning). A cancel that comes while the bot is in no room and its game connection is down (or it has none) is only heard if the game connection comes back before `at`. A game server older than this event tells only the rooms seated when the update is planned and half an hour before `at` |
 | `error` | `Error` |
 | `banned` | `void`: the application was banned |
 
@@ -423,6 +424,8 @@ The connection tells the server which client the application runs once the uploa
 | any other close (a dropped network, a server restart, an unanswered ping) | reconnects after a second, then twice as long each time up to 30 seconds |
 
 The `error` for a close has the close code as its `status`.
+
+Before a planned game server restart the bot hears `server.restart` with the time the update starts, so a hosted mode can wrap up, skip a round or warn its players, and an application can plan its own update for the same window instead of interrupting games at another time.
 
 ### Drawn modes
 

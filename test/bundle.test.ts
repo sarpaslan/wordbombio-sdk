@@ -71,7 +71,7 @@ describe("client bundles", () => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
     const net = new FakeNet(t);
     const session = fakeSession();
-    const link = new AppLink({ session, failed: (e) => assert.fail(String(e)) });
+    const link = new AppLink({ mark: () => 0, session, failed: (e) => assert.fail(String(e)) });
     const hashes = ["a".repeat(32), "b".repeat(32)];
     let changed: () => void = () => {};
     let stopped = false;

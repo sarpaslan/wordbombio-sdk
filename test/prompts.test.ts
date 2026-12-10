@@ -14,7 +14,7 @@ async function setup<O extends OptionDefs = {}>(t: TestContext, feeder: PromptFe
   const net = new FakeNet(t);
   const session = fakeSession();
   const errors: unknown[] = [];
-  const link = new AppLink({ session, failed: (e) => errors.push(e) });
+  const link = new AppLink({ mark: () => 0, session, failed: (e) => errors.push(e) });
   const feed = new PromptFeed({ link, failed: (e) => errors.push(e), language: NO_LANGUAGE });
   feed.define(feeder, def);
   net.open();
@@ -207,7 +207,7 @@ describe("bot.prompts", () => {
   it("says hello without options when it declares none, and checks the ones it declares before anything is sent", async (t) => {
     const { hellos } = await setup(t, () => null, {});
     assert.deepEqual(hellos, [{}]);
-    const link = new AppLink({ session: fakeSession(), failed: () => {} });
+    const link = new AppLink({ mark: () => 0, session: fakeSession(), failed: () => {} });
     const bad = [{ options: { Bad: { type: "toggle", label: "x" } } }, { options: { a: { type: "number", label: "x", min: 2, max: 1 } } }, { options: { a: { type: "choice", label: "x", choices: ["one"] } } }];
     for (const def of bad) assert.throws(() => new PromptFeed({ link, failed: () => {}, language: NO_LANGUAGE }).define(() => null, def as PromptsDef), isInvalid, JSON.stringify(def));
   });
@@ -215,7 +215,7 @@ describe("bot.prompts", () => {
   it("says hello again with its options when the feed is declared after the game connection opened", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
     const net = new FakeNet(t);
-    const link = new AppLink({ session: fakeSession(), failed: () => {} });
+    const link = new AppLink({ mark: () => 0, session: fakeSession(), failed: () => {} });
     link.use("bot.language applies to rooms");
     net.open();
     await settle();
@@ -236,7 +236,7 @@ describe("bot.prompts", () => {
     const net = new FakeNet(t);
     net.reply = (t) => (t === "hello" ? { ok: false, reason: "options", at: "hard.label" } : { ok: true });
     const errors: unknown[] = [];
-    const link = new AppLink({ session: fakeSession(), failed: (e) => errors.push(e) });
+    const link = new AppLink({ mark: () => 0, session: fakeSession(), failed: (e) => errors.push(e) });
     new PromptFeed({ link, failed: (e) => errors.push(e), language: NO_LANGUAGE }).define(() => null, { options: OPTIONS });
     net.open();
     await settle();
@@ -250,7 +250,7 @@ describe("bot.prompts", () => {
   it("throws for options in bot.prompts in an application that calls bot.mode", (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
     const net = new FakeNet(t);
-    const link = new AppLink({ session: fakeSession(), failed: () => {} });
+    const link = new AppLink({ mark: () => 0, session: fakeSession(), failed: () => {} });
     link.greet(() => ({ client: "a".repeat(32) }));
     const feed = new PromptFeed({ link, failed: () => {}, language: NO_LANGUAGE });
     assert.throws(() => feed.define(() => null, { options: OPTIONS }), isInvalid);
@@ -263,7 +263,7 @@ describe("bot.prompts", () => {
     assert.throws(() => feed.define(() => []), (e: unknown) => e instanceof WordBombError && e.code === "INVALID");
     assert.throws(() => new PromptFeed({ link, failed: () => {}, language: NO_LANGUAGE }).define("x" as unknown as PromptFeeder), (e: unknown) => e instanceof WordBombError && e.code === "INVALID");
     const off: unknown[] = [];
-    const offline = new AppLink({ session: fakeSession({ mode: false }), failed: (e) => off.push(e) });
+    const offline = new AppLink({ mark: () => 0, session: fakeSession({ mode: false }), failed: (e) => off.push(e) });
     new PromptFeed({ link: offline, failed: (e) => off.push(e), language: NO_LANGUAGE }).define(() => [{ syllable: "AN" }]);
     assert.deepEqual(codes(off), ["MODE_OFF"]);
   });

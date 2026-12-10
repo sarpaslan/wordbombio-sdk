@@ -20,6 +20,7 @@ import type { OptionDefs } from "./options.js";
 import { PromptFeed, type PromptFeeder, type PromptsDef } from "./prompts.js";
 import { Clans, Leaderboards, Matches } from "./reads.js";
 import { Realtime } from "./realtime.js";
+import { RestartNotice } from "./restart.js";
 import type { GameRoom, SeatedEvents } from "./room.js";
 import { Lobby, RoomRegistry, type Rooms } from "./rooms.js";
 import { Session, type Capabilities } from "./session.js";
@@ -67,6 +68,8 @@ export interface BotEvents extends SharedRoomEvents<Room>, SeatedEvents {
   capabilities: Capabilities;
   "realtime.up": void;
   "realtime.down": { code: number; retryInMs: number };
+  "server.restart": { at: number };
+  "server.restart.canceled": void;
   command: CommandInteraction;
   button: ButtonInteraction;
   "dm.message": DirectMessage;
@@ -113,6 +116,7 @@ export class WordBomb extends Emitter<BotEvents> {
   private readonly interactions: Interactions;
   private readonly watched: WatchedRooms;
   private readonly link: AppLink;
+  private readonly restart: RestartNotice;
   private readonly modes: HostedGames;
   private readonly promptFeed: PromptFeed;
   private readonly appLanguage: AppLanguage;
@@ -193,13 +197,20 @@ export class WordBomb extends Emitter<BotEvents> {
       watched: this.watched,
       hub: this.hub,
       myName: () => this.session.me.name,
+      restart: (at, was) => this.restart.heard(at, was),
       canSeat: () => this.session.allows("seat"),
       failed: (e) => this.fail(e),
     });
     this.rooms = this.registry;
     this.cosmetics = new Cosmetics(this.session, (type, payload) => this.registry.broadcast(type, payload), lobby);
     this.words = new WordsClient(this.realtime, this.session, this.defaultLanguage, (e) => this.fail(e));
-    this.link = new AppLink({ session: this.session, cid, failed: (e) => this.fail(e) });
+    this.link = new AppLink({ session: this.session, cid, failed: (e) => this.fail(e), mark: () => this.restart.mark });
+    this.restart = new RestartNotice(
+      () => this.link.now(),
+      (at) => this.emit("server.restart", { at }),
+      () => this.emit("server.restart.canceled", undefined),
+    );
+    this.link.on("restart", ({ at, was, asked }) => this.restart.heard(at, was, asked));
     this.modes = new HostedGames({ link: this.link, failed: (e) => this.fail(e), publish: bundlePublisher(this.session), watch: watchBundle });
     this.appLanguage = new AppLanguage({ link: this.link, failed: (e) => this.fail(e), options: (room, raw) => this.modes.optionsOf(room) ?? this.promptFeed.values(raw) });
     this.promptFeed = new PromptFeed({ link: this.link, failed: (e) => this.fail(e), language: this.appLanguage });

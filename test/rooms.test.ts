@@ -13,13 +13,19 @@ class FakeRaw {
   readonly reconnection = { enabled: true };
   readonly state = {};
   private left: ((code: number) => void) | null = null;
+  private readonly handlers = new Map<string, (message: unknown) => void>();
 
   constructor(
     readonly roomId: string,
     readonly sessionId: string,
   ) {}
 
-  onMessage(): void {}
+  onMessage(type: string, fn: (message: unknown) => void): void {
+    this.handlers.set(type, fn);
+  }
+  message(type: string, message: unknown): void {
+    this.handlers.get(type)?.(message);
+  }
   onStateChange(): void {}
   onLeave(fn: (code: number) => void): void {
     this.left = fn;
@@ -47,6 +53,7 @@ function setup(t: TestContext) {
   const raws: FakeRaw[] = [];
   const plan: Array<Error | Gate | "ok"> = [];
   const errors: unknown[] = [];
+  const restarts: Array<[number, number]> = [];
   let joins = 0;
   const client = {
     joinById: async (id: string) => {
@@ -68,6 +75,7 @@ function setup(t: TestContext) {
     interactions,
     myName: () => "bot",
     hub: () => {},
+    restart: (at, was) => restarts.push([at, was]),
     language: "en-US",
     rejoin: true,
     watched,
@@ -86,12 +94,30 @@ function setup(t: TestContext) {
     await settle();
     await settle();
   };
-  return { rooms, raws, plan, errors, seat, step, joins: () => joins };
+  return { rooms, raws, plan, errors, restarts, seat, step, joins: () => joins };
 }
 
 const codes = (errors: unknown[]) => errors.map((e) => (e instanceof WordBombError ? e.code : "?"));
 
 describe("seated rooms", () => {
+  it("hands on a seated room's restart time, and the time a cancel calls off, ignoring malformed ones", async (t) => {
+    const { raws, restarts, seat } = setup(t);
+    await seat("ABCD");
+    const raw = raws[0];
+    assert.ok(raw);
+    for (const time of [-1, "soon", 1.5, null]) raw.message("restart-countdown", { time });
+    raw.message("restart-countdown", { time: 2_800_000 });
+    raw.message("restart-countdown", { time: 0, was: 2_800_000 });
+    raw.message("restart-countdown", { time: 0 });
+    raw.message("restart-countdown", { time: 0, was: "2800000" });
+    assert.deepEqual(restarts, [
+      [2_800_000, 0],
+      [0, 2_800_000],
+      [0, 0],
+      [0, 0],
+    ]);
+  });
+
   it("turns off the client's own reconnect, which the server never accepts for an application", async (t) => {
     const { raws, seat } = setup(t);
     await seat("ABCD");

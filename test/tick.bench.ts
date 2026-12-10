@@ -56,7 +56,7 @@ interface View {
   hand: string[];
 }
 
-const link = new AppLink({ session: fakeSession(), failed: (e) => console.error(e) });
+const link = new AppLink({ mark: () => 0, session: fakeSession(), failed: (e) => console.error(e) });
 const games = new HostedGames({ link, failed: (e) => console.error(e), publish: async () => "f".repeat(32), watch: () => () => {} });
 let game: HostedGame<State, View> | null = null;
 games.define<State, View>({ client: "client" }, (g) => {

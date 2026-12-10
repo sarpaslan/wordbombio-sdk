@@ -17,7 +17,7 @@ function setup(t: TestContext, mode = true) {
   const net = new FakeNet(t);
   const session = fakeSession({ mode });
   const errors: unknown[] = [];
-  const link = new AppLink({ session, failed: (e) => errors.push(e) });
+  const link = new AppLink({ mark: () => 0, session, failed: (e) => errors.push(e) });
   let values: (room: string, raw: unknown) => Readonly<Record<string, unknown>> = NO_OPTIONS;
   const language = new AppLanguage({ link, failed: (e) => errors.push(e), options: (room, raw) => values(room, raw) });
   const setValues = (fn: typeof values) => {

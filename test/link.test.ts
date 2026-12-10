@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { WordBombError } from "../src/errors.js";
 import { AppLink, type Hello } from "../src/link.js";
+import { RestartNotice } from "../src/restart.js";
 import { FakeNet, fakeSession, LIMITS, toggle } from "./fakes.js";
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -12,7 +13,7 @@ function setup(t: TestContext, mode = true) {
   const net = new FakeNet(t);
   const session = fakeSession({ mode });
   const errors: unknown[] = [];
-  const link = new AppLink({ session, cid: "bot.t1", failed: (e) => errors.push(e) });
+  const link = new AppLink({ mark: () => 0, session, cid: "bot.t1", failed: (e) => errors.push(e) });
   const frames: Array<Record<string, unknown>> = [];
   let readies = 0;
   let downs = 0;
@@ -153,6 +154,64 @@ describe("app link", () => {
     t.mock.timers.tick(1100);
     assert.equal(link.budget.fits(0, Date.now(), 0, 8), true);
     assert.equal(link.budget.fits(0, Date.now(), 0, 9), false, "the hello's share again");
+  });
+
+  it("hands on a planned restart from restart frames and the hello reply, and nothing from a reply without one", async (t) => {
+    const { net, link, frames } = setup(t);
+    const heard: Array<{ at: number; was: number; asked: number | null }> = [];
+    link.on("restart", (restart) => heard.push(restart));
+    link.use("bot.mode hosts games");
+    net.open();
+    await settle();
+    assert.deepEqual(heard, [], "an older game server's reply");
+    for (const at of [2_000_000, -1, "soon", 1.5]) net.push("restart", { at });
+    net.push("restart", { at: 0, was: 2_000_000 });
+    assert.deepEqual(frames.filter((f) => f.t === "restart"), []);
+    net.reply = (t) => (t === "hello" ? { ok: true, rooms: 0, limits: net.limits, now: Date.now(), restart: 3_000_000 } : { ok: true });
+    net.drop(1006);
+    t.mock.timers.tick(1000);
+    net.open();
+    await settle();
+    assert.deepEqual(heard, [
+      { at: 2_000_000, was: 0, asked: null },
+      { at: 0, was: 2_000_000, asked: null },
+      { at: 3_000_000, was: 0, asked: 0 },
+    ]);
+  });
+
+  it("keeps a planned restart heard after the hello went out when the reply says 0, read right behind it or told by a seated room", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1_000_000 });
+    const net = new FakeNet(t);
+    const heard: Array<number | "canceled"> = [];
+    const link: AppLink = new AppLink({ session: fakeSession({ mode: true }), cid: "bot.t1", failed: () => {}, mark: (): number => restart.mark });
+    const restart = new RestartNotice(() => link.now(), (at) => heard.push(at), () => heard.push("canceled"));
+    link.on("restart", ({ at, was, asked }) => restart.heard(at, was, asked));
+    let room = () => {};
+    net.reply = (t) => {
+      if (t !== "hello") return { ok: true };
+      room();
+      return { ok: true, rooms: 0, limits: net.limits, now: Date.now(), restart: 0 };
+    };
+    const first = 1_000_000 + 30 * 60_000;
+    net.behind.push({ t: "restart", at: first });
+    link.use("bot.mode hosts games");
+    net.open();
+    await settle();
+    assert.deepEqual(heard, [first], "the reply was written before the update was planned");
+    net.push("restart", { at: 0, was: first });
+    const second = first + 60_000;
+    room = () => restart.heard(second);
+    net.drop(1006);
+    t.mock.timers.tick(1000);
+    net.open();
+    await settle();
+    assert.deepEqual(heard, [first, "canceled", second]);
+    room = () => {};
+    net.drop(1006);
+    t.mock.timers.tick(1000);
+    net.open();
+    await settle();
+    assert.deepEqual(heard, [first, "canceled", second, "canceled"], "a reply of 0 with nothing new since the hello still cancels");
   });
 
   it("paces every control frame under the application's control bytes, in order, instead of dropping it", async (t) => {

@@ -33,7 +33,7 @@ function host(t: TestContext, options: HostOptions = {}) {
   const net = new FakeNet(t);
   const session = fakeSession(options.capabilities);
   const errors: unknown[] = [];
-  const link = new AppLink({ session, failed: (e) => errors.push(e) });
+  const link = new AppLink({ mark: () => 0, session, failed: (e) => errors.push(e) });
   const games = new HostedGames({ link, failed: (e) => errors.push(e), publish: options.publish ?? (async () => HASH), watch: options.watch ?? (() => () => {}) });
   return { net, session, link, errors, games };
 }
