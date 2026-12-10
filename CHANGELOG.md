@@ -2,6 +2,17 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.0.1 - 2026-12-10
+
+### Fixed
+
+- A game connection the server refuses with 4403 tries again every 5 minutes, and still at once when the application's toggles change, saying `FORBIDDEN` once until it's back in. It used to stop until the toggles changed, so a refusal that came from a database error on Word Bomb's side while the connection opened, as can happen right after a game server restart, left the application hosting no games and feeding no prompts until its process restarted. The game server will close such a connection with 1011 instead, which the package already retries with backoff.
+- A seated room whose connection drops is rejoined from 2 seconds on, and the package keeps trying while the network is down, doubling up to 30 seconds for 10 tries (about 3 and a half minutes), until it gets in, the room is gone or the server refuses it for good. It used to leave the reconnect to the Colyseus client for up to a minute, which Word Bomb never accepts for an application, then try to rejoin once, so a drop longer than about a minute lost the room until the process restarted. The Colyseus client's reconnect lines no longer show up in your logs.
+
+### Known issues
+
+- The syllable pool issue listed under 5.0.0 is still there.
+
 ## 5.0.0 - 2026-12-09
 
 Game modes get options hosts pick before a match, fed ones included, richer match results, prompts by difficulty and a testing kit. An older game server ignores what's new: rooms play the option defaults, results show the ranking only, and `game.end({ ranking: [], outcome: "loss" })` aborts the match with no results. Syllable pools expect the Words API that says whether a roll checked the whole window; against an older one they still work, but a narrow window costs about a call per 16 takes, like a wide one that rolls short (about 2,700 calls a day for a take every 2 seconds on a window of 127, where the current Words API needs 78), and in a one-syllable window every `take` after the first is null.
@@ -29,7 +40,7 @@ Game modes get options hosts pick before a match, fed ones included, richer matc
 
 ### Known issues
 
-- A pool on a window just above 231 syllables calls Words more often than documented at a fast pace, because a refill excludes only 200 minus the queue's length of the 200 syllables it remembers handing out, so rolls come back short. With a take every 2 seconds, a window of 232 costs about 1,650, 2,700 and 4,000 calls a day at sizes 8, 32 and 128, one of 240 to 250 about 1,500 to 1,850, and from 300 to 450 it settles near a call per 28 to 31 takes. Use a smaller `size`, or keep the window at 231 syllables or fewer or well above 300, until 5.0.1 fixes it.
+- A pool on a window just above 231 syllables calls Words more often than documented at a fast pace, because a refill excludes only 200 minus the queue's length of the 200 syllables it remembers handing out, so rolls come back short. With a take every 2 seconds, a window of 232 costs about 1,650, 2,700 and 4,000 calls a day at sizes 8, 32 and 128, one of 240 to 250 about 1,500 to 1,850, and from 300 to 450 it settles near a call per 28 to 31 takes. Use a smaller `size`, or keep the window at 231 syllables or fewer or well above 300, until a later patch fixes it.
 
 ## 4.0.2 - 2026-12-09
 
