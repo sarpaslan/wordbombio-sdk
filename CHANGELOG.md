@@ -2,6 +2,17 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.2.2 - 2026-12-11
+
+### Changed
+
+- An event dropped after waiting too long for the rate limits fires `error` (`RATE_LIMITED`) once for each event name, and the message names it, instead of once for all events.
+
+### Fixed
+
+- An event that had to wait for budget a send in the same tick had used was always dropped: the package dropped events after a second, but its pacing log keeps a send for 1.1 seconds. Events now wait 1.1 seconds and two ticks (1.3 seconds at the default `syncMs`) before they're dropped, so one held back goes out once the send ahead of it leaves the log.
+- `wb.avatar` always answers. A request Word Bomb dropped for its rate was never answered, so that player's `wb.avatar` waited forever. It answers null now, gives up after 10 seconds, keeps a null for 5 seconds, and sends at most 32 requests a second. This ships with Word Bomb, no update needed.
+
 ## 5.2.1 - 2026-12-11
 
 ### Added
