@@ -63,6 +63,9 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   send(name: string, data?: unknown): void;
   submit(word: string, data?: unknown): void;
   avatar(sid: string): Promise<string | null>;
+  playSound(name: string): void;
+  playLoop(name: string): void;
+  stopLoop(name: string): void;
 }
 
 interface WbTypes {}

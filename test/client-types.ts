@@ -56,6 +56,9 @@ export async function typedClient(): Promise<number> {
   wb.send("aim", { x: 1 });
   wb.submit("WORD");
   wb.submit("WORD", { aim: 2 });
+  wb.playSound("explosion");
+  wb.playLoop("CLOCK");
+  wb.stopLoop("clock");
   const url: string | null = await wb.avatar(ready.me?.sid ?? "");
   offState();
   return (wb.state?.endsAt ?? 0) - wb.now() + wb.volume + (url ? 1 : 0) + (wb.player("s1")?.name.length ?? 0) + (wb.keys[" "]?.length ?? 0) + window.wb.language.length + wb.options.rounds + named.length;
