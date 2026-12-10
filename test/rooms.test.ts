@@ -25,21 +25,35 @@ class FakeRaw {
     this.left = fn;
   }
   send(): void {}
-  async leave(): Promise<void> {}
+  async leave(): Promise<void> {
+    this.left?.(4000);
+  }
   drop(code: number): void {
     this.left?.(code);
   }
 }
 
+class Gate {
+  pass: () => void = () => {};
+  fail: (e: Error) => void = () => {};
+  readonly done = new Promise<void>((resolve, reject) => {
+    this.pass = resolve;
+    this.fail = reject;
+  });
+}
+
 function setup(t: TestContext) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   const raws: FakeRaw[] = [];
-  const plan: Array<Error | "ok"> = [];
+  const plan: Array<Error | Gate | "ok"> = [];
   const errors: unknown[] = [];
+  let joins = 0;
   const client = {
     joinById: async (id: string) => {
+      joins++;
       const next = plan.shift() ?? "ok";
-      if (next !== "ok") throw next;
+      if (next instanceof Gate) await next.done;
+      else if (next !== "ok") throw next;
       const raw = new FakeRaw(id, `s${raws.length}`);
       raws.push(raw);
       return raw;
@@ -72,7 +86,7 @@ function setup(t: TestContext) {
     await settle();
     await settle();
   };
-  return { rooms, raws, plan, errors, seat, step };
+  return { rooms, raws, plan, errors, seat, step, joins: () => joins };
 }
 
 const codes = (errors: unknown[]) => errors.map((e) => (e instanceof WordBombError ? e.code : "?"));
@@ -111,5 +125,37 @@ describe("seated rooms", () => {
     assert.equal(raws.length, 1);
     assert.equal(rooms.get("ABCD"), null);
     assert.deepEqual(codes(errors), ["ROOM_NOT_FOUND"]);
+  });
+
+  it("stops rejoining once its rooms are left, even when a try is out and fails after", async (t) => {
+    const { rooms, raws, plan, errors, seat, step, joins } = setup(t);
+    await seat("ABCD");
+    const held = new Gate();
+    plan.push(held);
+    raws[0]?.drop(1006);
+    await step(2000);
+    assert.equal(joins(), 2);
+    await rooms.leaveAll();
+    held.fail(new TypeError("fetch failed"));
+    await step(0);
+    await step(300_000);
+    assert.equal(joins(), 2, "no try after bot.close()");
+    assert.deepEqual(errors, []);
+  });
+
+  it("leaves a room that a try already out gets into after its rooms were left", async (t) => {
+    const { rooms, raws, plan, errors, seat, step } = setup(t);
+    await seat("ABCD");
+    const held = new Gate();
+    plan.push(held);
+    raws[0]?.drop(1006);
+    await step(2000);
+    await rooms.leaveAll();
+    held.pass();
+    await step(0);
+    await step(3000);
+    assert.equal(raws.length, 2);
+    assert.equal(rooms.get("ABCD"), null);
+    assert.deepEqual(errors, []);
   });
 });

@@ -115,6 +115,7 @@ export class RoomRegistry {
   private readonly seats = new Map<string, SeatHandle>();
   private readonly rejoins = new Set<ReturnType<typeof setTimeout>>();
   private queue: Promise<unknown> = Promise.resolve();
+  private epoch = 0;
 
   constructor(
     private readonly client: Client,
@@ -170,6 +171,7 @@ export class RoomRegistry {
   }
 
   async leaveAll(): Promise<void> {
+    this.epoch++;
     for (const timer of this.rejoins) clearTimeout(timer);
     this.rejoins.clear();
     await Promise.all(this.seated.map((room) => room.leave()));
@@ -218,26 +220,38 @@ export class RoomRegistry {
     this.rejoins.add(timer);
   }
 
-  private recover(info: RestartInfo, opts: JoinOptions, attempt: number): void {
+  private recover(info: RestartInfo, opts: JoinOptions, attempt: number, epoch = this.epoch): void {
     this.later(Math.min(RESTART_FIRST_DELAY * 2 ** attempt, RESTART_MAX_DELAY), () => {
       if (this.seats.has(info.roomId)) return;
-      this.serial(async () => this.seats.get(info.roomId)?.room ?? this.adopt(await this.reconnect(info, opts), opts)).catch((e: unknown) => {
-        const code = e instanceof WordBombError ? e.code : null;
-        if (attempt + 1 >= RESTART_ATTEMPTS || (code && RESTART_FATAL.has(code))) this.ctx.failed(e);
-        else this.recover(info, opts, attempt + 1);
-      });
+      this.serial(async () => this.seats.get(info.roomId)?.room ?? this.adopt(await this.reconnect(info, opts), opts)).then(
+        (room) => this.keep(room, epoch),
+        (e: unknown) => {
+          if (epoch !== this.epoch) return;
+          const code = e instanceof WordBombError ? e.code : null;
+          if (attempt + 1 >= RESTART_ATTEMPTS || (code && RESTART_FATAL.has(code))) this.ctx.failed(e);
+          else this.recover(info, opts, attempt + 1, epoch);
+        },
+      );
     });
   }
 
-  private rejoin(id: string, opts: JoinOptions, attempt: number): void {
+  private rejoin(id: string, opts: JoinOptions, attempt: number, epoch = this.epoch): void {
     this.later(Math.min(REJOIN_DELAY * 2 ** attempt, RESTART_MAX_DELAY), () => {
       if (this.seats.has(id)) return;
-      this.join(id, opts).catch((e: unknown) => {
-        const code = e instanceof WordBombError ? e.code : null;
-        if (attempt + 1 < RESTART_ATTEMPTS && code && REJOIN_PASSING.has(code)) this.rejoin(id, opts, attempt + 1);
-        else this.ctx.failed(e);
-      });
+      this.join(id, opts).then(
+        (room) => this.keep(room, epoch),
+        (e: unknown) => {
+          if (epoch !== this.epoch) return;
+          const code = e instanceof WordBombError ? e.code : null;
+          if (attempt + 1 < RESTART_ATTEMPTS && code && REJOIN_PASSING.has(code)) this.rejoin(id, opts, attempt + 1, epoch);
+          else this.ctx.failed(e);
+        },
+      );
     });
+  }
+
+  private keep(room: GameRoom, epoch: number): void {
+    if (epoch !== this.epoch) room.leave().catch(() => {});
   }
 
   private async reconnect(info: RestartInfo, opts: JoinOptions): Promise<ColyseusRoom<RawState>> {
