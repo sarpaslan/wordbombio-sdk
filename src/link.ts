@@ -8,6 +8,7 @@ import { record, str } from "./util.js";
 const MIN_BACKOFF = 1000;
 const MAX_BACKOFF = 30000;
 const PAUSED_RETRY = 60000;
+const REFUSED_RETRY = 300000;
 const REQUEST_TIMEOUT = 8000;
 const HELLOS = 10;
 const HELLO_WINDOW_MS = 61000;
@@ -32,7 +33,7 @@ const CLOSES: Record<number, { outcome: Outcome; error?: [code: ErrorCode, text:
     outcome: "refused",
     error: [
       "FORBIDDEN",
-      "the game server refused the application's game connection: Game mode is off, the application is deleted or banned, or its owner can't run applications right now. Hosted games, the prompt feed and the language stopped, and the connection tries again when the application's toggles change",
+      "the game server refused the application's game connection: Game mode is off, the application is deleted or banned, or its owner can't run applications right now. Hosted games, the prompt feed and the language stopped, and the connection tries again in 5 minutes, or at once when the application's toggles change",
     ],
   },
   4429: { outcome: "wait", error: ["RATE_LIMITED", "the game server closed the application's game connection for a minute because it sent too much or too many of its frames were dropped. Hosted games pace themselves, so look for flush() or emit() in a tight loop"] },
@@ -127,6 +128,10 @@ export class AppLink extends Emitter<AppLinkEvents> {
   constructor(private readonly ctx: AppLinkContext) {
     super();
     ctx.session.onCapabilities(() => {
+      if (this.refused && this.retry) {
+        clearTimeout(this.retry);
+        this.retry = null;
+      }
       this.refused = false;
       this.connect();
     });
@@ -376,17 +381,17 @@ export class AppLink extends Emitter<AppLinkEvents> {
     this.reset();
     const close = CLOSES[code];
     const outcome = close?.outcome ?? "retry";
-    const retryInMs = outcome === "wait" ? PAUSED_RETRY : outcome === "retry" || outcome === "refresh" ? this.backoff : null;
+    const retryInMs = outcome === "wait" ? PAUSED_RETRY : outcome === "refused" ? REFUSED_RETRY : this.backoff;
     if (outcome === "retry" || outcome === "refresh") this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF);
     this.emit("down", undefined);
-    if (close?.error) this.tell(new WordBombError(close.error[0], close.error[1], code, retryInMs ?? undefined), code === BOTS_OFF || code === RUNNING_ELSEWHERE);
+    if (close?.error) this.tell(new WordBombError(close.error[0], close.error[1], code, retryInMs), outcome === "refused" || code === BOTS_OFF || code === RUNNING_ELSEWHERE);
     if (outcome === "refused") {
       this.refused = true;
       this.ctx.session.refresh().catch(() => {});
     }
-    if (retryInMs === null) return;
     this.retry = setTimeout(() => {
       this.retry = null;
+      this.refused = false;
       if (outcome !== "refresh") {
         this.connect();
         return;

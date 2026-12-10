@@ -415,7 +415,7 @@ The connection tells the server which client the application runs once the uploa
 | Close | What the package does |
 |---|---|
 | 4401 | the token is stale or the toggles changed: logs in again, then reconnects like any other close |
-| 4403 | the application may not run games right now (Game mode off, deleted, banned, or its owner can't run applications): stops, `error` with `FORBIDDEN`, and tries again when the application's toggles change |
+| 4403 | the application may not run games right now (Game mode off, deleted, banned, or its owner can't run applications): stops, `error` with `FORBIDDEN` (once until it's back in), and tries again every 5 minutes, or at once when the application's toggles change |
 | 4429 | the application sent too much, or too many of its frames were dropped: waits a minute, `error` with `RATE_LIMITED` (`retryAfterMs` 60000) |
 | 4503 | bots are switched off site-wide: tries again every minute, `error` with `BOTS_DISABLED` once until it's back |
 | 4409 | another process is already running with the same key: tries again every minute and takes over once that one has stopped, `error` with `ALREADY_RUNNING` (`retryAfterMs` 60000) once until it's in |

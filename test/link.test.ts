@@ -400,6 +400,25 @@ describe("app link", () => {
     assert.equal(net.sockets.length, 3);
   });
 
+  it("tries a refused link again every 5 minutes, saying FORBIDDEN once until it's in", async (t) => {
+    const { net, link, errors } = setup(t);
+    link.use("bot.mode hosts games");
+    net.open();
+    net.drop(4403);
+    await settle();
+    t.mock.timers.tick(299_999);
+    assert.equal(net.sockets.length, 1);
+    t.mock.timers.tick(1);
+    assert.equal(net.sockets.length, 2, "a refusal from a store error on the server doesn't stop the app for good");
+    net.open();
+    net.drop(4403);
+    await settle();
+    t.mock.timers.tick(300_000);
+    assert.equal(net.sockets.length, 3);
+    assert.deepEqual(codes(errors), ["FORBIDDEN"]);
+    assert.equal((errors[0] as WordBombError).retryAfterMs, 300_000);
+  });
+
   it("pings after 15 quiet seconds, and any frame from the server counts as life", (t) => {
     const { net, link, downs, frames } = setup(t);
     link.use("bot.mode hosts games");
