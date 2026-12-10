@@ -2,6 +2,17 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.1.0 - 2026-12-11
+
+### Added
+
+- `server.restart` fires with `{ at }` when a game server update is planned, `at` being when it starts in milliseconds since the epoch by Word Bomb's clock (the server restarts once the update is built, which can take several minutes), and `server.restart.canceled` when the update is called off or fails, or the server still hasn't restarted about 15 minutes after `at`. The package hears both in seated rooms and on the game connection, which also tells a planned time right after connecting while it's still ahead, and fires each once per time. A game server older than this event tells only the rooms seated when the update is planned and half an hour before it.
+
+### Fixed
+
+- A syllable pool on a window just above 231 syllables no longer calls Words more often than a wider one. Words can return syllables the pool dealt more than 200 takes ago, and the pool used to drop them, so rolls came back short and the language asked again sooner. It queues them now when they will be over 200 takes old by their turn. With a take every 2 seconds a window of 232 to 300 costs about 1,350 calls a day at any `size`, down from about 1,650, 2,700 and 4,000 at sizes 8, 32 and 128 for a window of 232, and a syllable still comes back no sooner than 201 takes later.
+- A share the game server sent right behind its answer to the game connection's hello, in the same read, was replaced by the older share in that answer, so the application paced its sends by a share the server no longer held it to until the next one came.
+
 ## 5.0.1 - 2026-12-10
 
 ### Fixed
