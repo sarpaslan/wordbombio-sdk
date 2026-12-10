@@ -1,6 +1,6 @@
 {
   "name": "@wordbombio/sdk",
-  "version": "5.2.0",
+  "version": "5.2.1",
   "description": "Build Word Bomb applications: bots that play, game events and slash commands",
   "keywords": [
     "wordbomb",

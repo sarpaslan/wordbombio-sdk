@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.2.1 - 2026-12-11
+
+### Added
+
+- `wb.playSound("key_sound")` plays the key click the player picked under Key Sound in their settings.
+
 ## 5.2.0 - 2026-12-11
 
 ### Added
