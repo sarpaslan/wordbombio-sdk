@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.2.0 - 2026-12-11
+
+### Added
+
+- A client can play Word Bomb's own sounds: `wb.playSound(name)` once, and `wb.playLoop(name)` on repeat until `wb.stopLoop(name)`, at the player's own effects or music volume. Any Word Bomb sound id works, including ones the game adds later. AGENTS.md (Your client) has the limits.
+
 ## 5.1.0 - 2026-12-11
 
 ### Added
