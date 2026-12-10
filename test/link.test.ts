@@ -214,6 +214,24 @@ describe("app link", () => {
     assert.deepEqual(heard, [first, "canceled", second, "canceled"], "a reply of 0 with nothing new since the hello still cancels");
   });
 
+  it("keeps a share told right behind the hello reply over the reply's own", async (t) => {
+    const { net, link } = setup(t);
+    net.limits = { ...LIMITS, appSends: 10 };
+    net.behind.push({ t: "share", sends: 100, bytes: 1_000_000 });
+    link.use("bot.mode hosts games");
+    net.open();
+    await settle();
+    assert.equal(link.budget.fits(0, Date.now(), 0, 80), true, "new limits, then the newer share");
+    assert.equal(link.budget.fits(0, Date.now(), 0, 81), false);
+    net.behind.push({ t: "share", sends: 50, bytes: 1_000_000 });
+    net.drop(1006);
+    t.mock.timers.tick(1000);
+    net.open();
+    await settle();
+    assert.equal(link.budget.fits(0, Date.now(), 0, 40), true, "the same limits, and the newer share");
+    assert.equal(link.budget.fits(0, Date.now(), 0, 41), false);
+  });
+
   it("paces every control frame under the application's control bytes, in order, instead of dropping it", async (t) => {
     const { net, link, errors } = setup(t);
     const controlBytes = 10_000;

@@ -122,6 +122,8 @@ export class AppLink extends Emitter<AppLinkEvents> {
   private offset = 0;
   private current: AppLimits | null = null;
   private readonly told = new Set<string>();
+  private shares = 0;
+  private share = { sends: 0, bytes: 0 };
   private heardAt = 0;
   private pingAt = 0;
   private quiet: Timer | null = null;
@@ -194,8 +196,9 @@ export class AppLink extends Emitter<AppLinkEvents> {
     }
     this.hellos.take(1, now);
     const asked = this.ctx.mark();
-    this.request("hello", { ...body }).then(
-      (reply) => this.greeted(reply, now, asked),
+    let shares = 0;
+    this.request("hello", { ...body }, () => (shares = this.shares)).then(
+      (reply) => this.greeted(reply, now, asked, shares === this.shares ? null : this.share),
       (e: unknown) => this.unanswered(e),
     );
     const lang = this.lang;
@@ -255,7 +258,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     }
   }
 
-  request(t: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  request(t: string, body: Record<string, unknown>, answered?: () => void): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
       if (!this.isOpen) {
         reject(down());
@@ -268,6 +271,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
       this.waiting.set(id, {
         resolve: (reply) => {
           clearTimeout(timer);
+          answered?.();
           resolve(reply);
         },
         reject: (e) => {
@@ -331,7 +335,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     this.queue(PING);
   }
 
-  private greeted(reply: Record<string, unknown>, sent: number, asked: number | null): void {
+  private greeted(reply: Record<string, unknown>, sent: number, asked: number | null, newer: { sends: number; bytes: number } | null): void {
     if (reply.ok !== true) {
       this.ctx.failed(this.explain(reply) ?? refusal("hello", reasonOf(reply)));
       return;
@@ -345,7 +349,8 @@ export class AppLink extends Emitter<AppLinkEvents> {
     if (!sameLimits(this.current, limits)) {
       this.current = limits;
       this.budget.limit(limits);
-    } else {
+      if (newer) this.budget.share(newer.sends, newer.bytes);
+    } else if (!newer) {
       this.budget.share(limits.appSends, limits.appEgress);
     }
     this.backoff = MIN_BACKOFF;
@@ -425,7 +430,10 @@ export class AppLink extends Emitter<AppLinkEvents> {
     const t = str(frame.t);
     if (t === "pong") return;
     if (t === "share") {
-      if (positive(frame.sends) && positive(frame.bytes)) this.budget.share(frame.sends, frame.bytes);
+      if (!positive(frame.sends) || !positive(frame.bytes)) return;
+      this.shares++;
+      this.share = { sends: frame.sends, bytes: frame.bytes };
+      this.budget.share(frame.sends, frame.bytes);
       return;
     }
     if (t === "restart") {
