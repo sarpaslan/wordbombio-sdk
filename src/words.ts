@@ -539,7 +539,7 @@ export class RollPool implements SyllablePool {
     const last = lane.recent.at(-1);
     const usable = (syllable: string) => syllable !== last && !skipped.has(syllable);
     const alone = lane.lone && last !== undefined && lane.known.has(last) && !skipped.has(last) ? last : undefined;
-    const syllable = lane.queue.find(usable) ?? this.reuse(lane, usable) ?? alone;
+    const syllable = lane.queue.find((queued) => usable(queued) && this.spaced(lane, queued, 0)) ?? this.reuse(lane, usable) ?? alone;
     const entry = syllable === undefined ? undefined : lane.known.get(syllable);
     if (entry) this.handOut(lane, entry.roll.syllable);
     lane.takes++;
@@ -622,6 +622,11 @@ export class RollPool implements SyllablePool {
     if (out !== undefined && lane.handedAt.get(out) === lane.handed - POOL_RECENT - 1) lane.handedAt.delete(out);
   }
 
+  private spaced(lane: PoolLane, syllable: string, ahead: number): boolean {
+    const at = lane.handedAt.get(syllable);
+    return at === undefined || lane.handed - at + ahead > POOL_RECENT;
+  }
+
   private reuse(lane: PoolLane, usable: (syllable: string) => boolean): string | undefined {
     let pick: string | undefined;
     let fresh = 0;
@@ -697,7 +702,7 @@ export class RollPool implements SyllablePool {
     let added = 0;
     for (const roll of rolls) {
       lane.known.set(roll.syllable, { roll, at: now });
-      if (lane.handedAt.has(roll.syllable) || lane.queue.includes(roll.syllable)) continue;
+      if (lane.queue.includes(roll.syllable) || !this.spaced(lane, roll.syllable, lane.queue.length)) continue;
       added++;
       lane.queue.push(roll.syllable);
     }

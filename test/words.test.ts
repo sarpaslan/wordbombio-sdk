@@ -1293,6 +1293,36 @@ describe("bot.words.pool", () => {
     assert.ok(calls.length - before <= 4, `${calls.length - before} calls`);
   });
 
+  it("spends a call per 32 takes on a window just above what Words checks whole, queueing what it dealt over 200 takes ago", async () => {
+    for (const size of [8, 32, 128]) {
+      const clock = new StepClock();
+      const random = xorshift(size);
+      const window = Array.from({ length: 232 }, (_, i) => `W${i}`);
+      const { calls, words, failed } = rolling((query) => {
+        const skip = new Set(query.exclude);
+        const free = window.filter((syllable) => !skip.has(syllable)).sort(() => random() - 0.5);
+        return { rolls: free.slice(0, query.n).map((syllable) => ({ syllable, count: 1 })), all: free.length < query.n };
+      });
+      const pool = syllablePool(words, { difficulty: [0, 1], size }, failed, clock, xorshift(size + 1));
+      await pool.ready("en-US");
+      const last = new Map<string, number>();
+      let shortest = Number.POSITIVE_INFINITY;
+      let before = 0;
+      for (let i = 0; i < 3_000; i++) {
+        if (i === 1_000) before = calls.length;
+        const syllable = pool.take("en-US")?.syllable;
+        assert.ok(syllable, `size ${size}: take ${i}`);
+        const at = last.get(syllable);
+        if (at !== undefined) shortest = Math.min(shortest, i - at);
+        last.set(syllable, i);
+        clock.advance(2_000);
+        await turns(2);
+      }
+      assert.ok(calls.length - before <= 2_000 / 30, `size ${size}: ${calls.length - before} calls for 2000 takes`);
+      assert.ok(shortest > 200, `size ${size}: a syllable came back after ${shortest} takes`);
+    }
+  });
+
   it("goes back to rolling after a check that comes back full of syllables it dealt lately, so a wide window keeps its gaps at any pace", async () => {
     const clock = new StepClock();
     const random = xorshift(27);
@@ -1421,6 +1451,7 @@ interface LaneView {
   known: Map<string, unknown>;
   queue: string[];
   handedAt: Map<string, number>;
+  handed: number;
 }
 
 interface Heard {
@@ -1615,6 +1646,9 @@ async function fuzz(seed: number): Promise<string[]> {
   };
   const take = (language: string, avoid?: string[]) => {
     const ears = ear(language);
+    const view = lane(language);
+    const handed = view?.handed ?? 0;
+    const queued = new Map((view?.queue ?? []).map((syllable) => [syllable, view?.handedAt.get(syllable)]));
     const got = pool.take(language, avoid);
     const avoided = new Set(avoid);
     if (!got) {
@@ -1625,6 +1659,9 @@ async function fuzz(seed: number): Promise<string[]> {
     const syllable = got.syllable;
     const at = ears.rolled.get(syllable);
     if (avoided.has(syllable)) problem(`take(${language}) dealt ${syllable}, which was in avoid`);
+    const before = queued.get(syllable);
+    const spaced = (at: number | undefined) => at === undefined || handed - at > 200;
+    if (!spaced(before) && [...queued].some(([queuedSyllable, queuedAt]) => queuedSyllable !== ears.last && !avoided.has(queuedSyllable) && spaced(queuedAt))) problem(`take(${language}) dealt ${syllable} again ${handed - (before ?? 0)} handouts after the last time while the queue held one it could deal`);
     if (syllable === ears.last && ears.one !== syllable) problem(`take(${language}) dealt ${syllable} twice in a row while the window has ${fitting()}`);
     if (at === undefined) problem(`take(${language}) dealt ${syllable}, which Words never rolled for it`);
     else if (!present.has(syllable) && unconfirmed(ears, syllable, at) >= FORGET_MS) problem(`take(${language}) dealt ${syllable} after it left the window and a roll that could have had it came back ${FORGET_MS / MINUTE_MS} minutes after Words last rolled it`);
@@ -1641,7 +1678,7 @@ async function fuzz(seed: number): Promise<string[]> {
       const capped = missing.length ? ([...ears.rolled.values()].sort((a, b) => b - a)[400] ?? Number.NEGATIVE_INFINITY) : 0;
       const lost = missing.find((syllable) => (ears.rolled.get(syllable) ?? 0) > capped);
       if (lost !== undefined) problem(`${language} forgot ${lost}, which no roll that could have had it left out for ${FORGET_MS / MINUTE_MS} minutes`);
-      if (new Set(view.queue).size !== view.queue.length || view.queue.some((syllable) => !view.known.has(syllable) || view.handedAt.has(syllable))) problem(`${language} has a bad queue`);
+      if (new Set(view.queue).size !== view.queue.length || view.queue.some((syllable) => !view.known.has(syllable))) problem(`${language} has a bad queue`);
     }
   };
   const play = async (duration: number, rates: readonly number[]) => {
