@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.2.3 - 2026-12-13
+
+### Fixed
+
+- In a practice room with a custom prompt list, `turn.match`, `turn.matches` and word lookups keep following the list's rule (contains, starts with or ends with) after the next game server update, which moves that list within the room state. Rooms on the current game server work as before.
+
 ## 5.2.2 - 2026-12-11
 
 ### Changed
