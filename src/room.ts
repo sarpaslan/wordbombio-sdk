@@ -50,6 +50,7 @@ export interface RawState {
   ba?: boolean;
   sc?: number;
   cat?: string;
+  pr?: { cp?: { match?: number } | null } | boolean | null;
   cp?: { match?: number } | null;
   teamMode?: boolean;
   bk?: string;
@@ -670,7 +671,8 @@ export class GameRoom extends Emitter<GameRoomEvents> {
     if (mode === CHAIN_MODE) return STARTS_WITH_CHAIN_STYLES.has(num(s?.cs)) ? "startsWith" : "contains";
     if (mode !== ORIGINAL_MODE) return "contains";
     const scenario = num(s?.sc);
-    return EDGE_SCENARIOS[scenario] ?? (scenario === CUSTOM_SCENARIO && s?.cp ? CUSTOM_PROMPT_MATCHES[num(s.cp.match)] : undefined) ?? "contains";
+    const custom = (typeof s?.pr === "object" ? s.pr?.cp : undefined) ?? s?.cp;
+    return EDGE_SCENARIOS[scenario] ?? (scenario === CUSTOM_SCENARIO && custom ? CUSTOM_PROMPT_MATCHES[num(custom.match)] : undefined) ?? "contains";
   }
 
   private get minLength(): number {
