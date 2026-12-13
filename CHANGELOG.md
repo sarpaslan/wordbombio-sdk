@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.3.0 - 2026-12-13
+
+### Added
+
+- A client can put its own buttons in Word Bomb's bar under the game: `wb.setButtons([{ id, label, icon, onClick }])`. A button can be a toggle (`on`) or open a menu of entries with icons, toggles and `danger` actions, like the settings menu next to it. Buttons that don't fit move into a "..." menu by themselves, on phones too. AGENTS.md (Your client) has the details, and Meteor Shower (toggles) and Letter Planet (a menu) use it.
+
 ## 5.2.3 - 2026-12-13
 
 ### Fixed

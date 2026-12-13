@@ -776,6 +776,7 @@ setInterval(() => {
 - `wb.submit(word, data?)` sends a word to check, with optional `data`: your process gets it as `submit`, already judged, and this player's client gets the verdict as `verdict`. The word is trimmed (an empty one sends nothing) and can be up to 64 characters (JavaScript string length): a longer one throws `RangeError`, and one with control, bidi or unpaired surrogate characters throws `TypeError`. `wb.send(name, data)` sends any other input as `input`; names follow the rule for `emit` (else `TypeError`). Data is JSON up to 2 KB (else `RangeError`), nested at most 8 deep, with keys of up to 64 characters (not `__proto__`) and no control characters (newlines included), bidi or unpaired surrogate characters in strings or keys (else `TypeError`); strings pass the chat filter on the way. A player sends each game at most 60 inputs a second, submits included, and at most 10 submits; the server drops the rest.
 - `wb.avatar(sid)` takes a session id and resolves to a `blob:` URL of that player's avatar, for an `<img>` or a canvas, or null when they have none, aren't in the room, or it didn't load within 10 seconds. Your client can't load avatar URLs from Word Bomb's CDN itself (see The sandbox), so use this. A URL is kept and handed out again. After a null, asking for that player within 5 seconds answers null at once and later asks again, so calling it every frame is fine. Requests go out at most 32 a second, so a big room's avatars take a moment.
 - `wb.playSound(name)` plays one of Word Bomb's own sounds once, and `wb.playLoop(name)` keeps one playing on repeat until `wb.stopLoop(name)`. `name` is a Word Bomb sound id, like `"explosion"`, `"wrong"`, `"success"`, `"countdown"`, `"clock"`, `"fuse"` or `"victory"`: letters, digits, `_` and `-`, starting with a letter, up to 48 characters, else `TypeError`. Case doesn't matter and `-` counts as `_`, so `"countdown-short"` and `"COUNTDOWN_SHORT"` are one sound. `"key_sound"` is the key click the player picked under Key Sound in their settings, the one they hear when typing in Word Bomb. A name the game has no sound for plays nothing, and sounds the game adds later work without a package update. They play at the player's own effects or music volume and follow it when the player changes it, so don't scale them by `wb.volume`. Up to 8 loops play at once, and more are ignored; `playLoop` on a sound that's already looping does nothing. Each of the three takes 20 calls a second. A sound's file loads once and `playSound` and `playLoop` share it. It stays loaded while the mode is hidden, so switching songs back and forth or playing it again next game never loads it again. Only loading a file that isn't loaded yet counts against a budget of 8 a second, and music 2 every 10 seconds; past it the call does nothing. Up to 48 files stay loaded, at most 2 of them music. When that's full, the least recently used one that isn't playing, looping or loading is let go, and if every one is busy the new sound does nothing, so a third music track while two are playing does nothing instead of cutting one off. A `playSound` that comes while its file is loading plays when the load finishes, once even if it was called several times, and a `playLoop` made then starts at the same moment. A one-shot longer than 3 seconds doesn't start over while it's still playing. When a game ends and your mode is hidden, its sounds and loops stop and calls are ignored until it shows again, so start your loops again when the next game starts. Everything stops when the mode closes. On an older Word Bomb page the three do nothing.
+- `wb.setButtons(buttons)` puts your own buttons in Word Bomb's bar under the game, next to the chat button (see Buttons in the bar).
 - Your own sound files play through Web Audio like any other file: scale them by `wb.volume` and follow the `volume` event.
 - `wb.solves(word, prompt, match?)` is the package's `solves` (see Matching), for showing what a word does before your process answers. It throws `TypeError` for a word or prompt that isn't a string, or an unknown `match`.
 - `wb.categoryName(id)` is a word category's name in the player's Word Bomb language (the id when it has none), `wb.languageName(code)` Word Bomb's name for a language (the code when it has none), and `wb.direction(code = wb.language)` is `"ltr"` or `"rtl"`, for laying out text in that language.
@@ -794,6 +795,44 @@ addEventListener("keydown", (e) => {
   if (typed) word += typed;
 });
 ```
+
+**Buttons in the bar.** Instead of drawing controls over your game, put them in Word Bomb's own bar. They look like its other buttons, follow the player's theme, and the ones that don't fit move into a `...` menu by themselves, on a phone or while the Join button is there.
+
+```js
+let size = "medium";
+const pick = (next) => {
+  size = next;
+  document.body.dataset.size = next;
+  showButtons();
+};
+function showButtons() {
+  wb.setButtons([
+    { id: "center", label: "Center the map", icon: "icons/center.svg", onClick: () => map.center() },
+    { id: "hd", label: "High quality", icon: "HD", on: true, onClick: (on) => map.quality(on) },
+    {
+      id: "text",
+      label: "Text size",
+      icon: "Aa",
+      menu: [
+        { id: "small", label: "Small", on: size === "small", onClick: () => pick("small") },
+        { id: "medium", label: "Medium", on: size === "medium", onClick: () => pick("medium") },
+        { id: "reset", label: "Reset", icon: "icons/reset.svg", danger: true, onClick: () => pick("medium") },
+      ],
+    },
+  ]);
+}
+showButtons();
+```
+
+- The list replaces the one before it, in the order you give, and `wb.setButtons([])` takes them all away. Call it any time, before `ready` too. It's only this player's bar: nobody else sees your buttons or their clicks. When a click should reach the game, call `wb.send` in `onClick`.
+- `id` follows the rule for input names and is unique across the whole list, menus included. Keep it the same between calls, so an open menu stays open and updates in place.
+- `label` is 1 to 32 characters. It's the tooltip, the name in the `...` menu and what screen readers say, so write it in the player's language (`wb.language`) if your game is translated.
+- `icon` is an image file of your client, a `data:` or `blob:` URL, or up to 4 characters to draw as text (`"HD"`, `"?"`, an emoji). Buttons need one; menu entries can do without. Images are drawn at 72x72, fitted inside and kept in proportion. An all-dark icon is turned white, so the usual `currentColor` icon sets work as they are, and an all-white one follows the player's theme; icons in color stay as drawn. One that doesn't load shows the label's first letter.
+- `on` makes a button or menu entry a toggle. It flips by itself on a click, and `onClick` gets the new value. Later calls set it again, so pass the current value. Toggles in a menu leave the menu open, other entries close it.
+- `menu` makes the button open a menu. A button with a menu takes no `on` or `onClick`, and entries can't have menus of their own. `danger: true` on an entry makes it red, at the bottom under a line.
+- Clicking them leaves the keyboard focus in your game, so a player can keep typing. A browser doesn't count the click as one in your page, though, so calls that need one (pointer lock, the first `AudioContext.resume()`) still need a click or key in your game.
+- At most 12 buttons, and 12 entries a menu. A bad list throws `TypeError` (`RangeError` for too many) and leaves the buttons as they were. Changes go out at most 4 times a second, the latest list winning, so calling it on every state update is fine; calling it every frame is wasteful.
+- Word Bomb's page gets plain text and 72x72 pixels from your client, never your HTML or files, and the buttons go away when your mode is hidden or closed and come back with it. On an older Word Bomb page they don't show. A mode with no client can't add any.
 
 **Types.** Types for the runtime ship with the package. Put `/// <reference types="@wordbombio/sdk/wordbomb" />` at the top of a client file, or add `"types": ["@wordbombio/sdk/wordbomb"]` to the client's tsconfig (JavaScript clients get them too with `checkJs`). That declares the global `wb`, with `wb.state` and `wb.view` as `Record<string, unknown>`. To type them, declare your shapes once in any `.d.ts` file of the client (in a module file, inside `declare global { ... }`):
 

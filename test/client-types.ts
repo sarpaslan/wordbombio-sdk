@@ -59,6 +59,15 @@ export async function typedClient(): Promise<number> {
   wb.playSound("explosion");
   wb.playLoop("CLOCK");
   wb.stopLoop("clock");
+  wb.setButtons([
+    { id: "sound", label: "Sound", icon: "icons/sound.svg", on: true, onClick: (on) => on === true },
+    { id: "view", label: "View", icon: "HD", menu: [{ id: "grid", label: "Grid", on: false, onClick: (on) => on === false }, { id: "reset", label: "Reset", danger: true, onClick: () => {} }] },
+  ]);
+  // @ts-expect-error
+  wb.setButtons([{ id: "bare", label: "No icon" }]);
+  // @ts-expect-error
+  wb.setButtons([{ id: "both", label: "Both", icon: "B", on: true, menu: [] }]);
+  wb.setButtons([]);
   const url: string | null = await wb.avatar(ready.me?.sid ?? "");
   offState();
   return (wb.state?.endsAt ?? 0) - wb.now() + wb.volume + (url ? 1 : 0) + (wb.player("s1")?.name.length ?? 0) + (wb.keys[" "]?.length ?? 0) + window.wb.language.length + wb.options.rounds + named.length;

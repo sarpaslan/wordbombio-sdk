@@ -20,6 +20,19 @@ interface WbVerdict {
 
 type WbMatch = "contains" | "starts" | "ends";
 
+interface WbMenuItem {
+  readonly id: string;
+  readonly label: string;
+  readonly icon?: string;
+  readonly on?: boolean;
+  readonly danger?: boolean;
+  readonly onClick?: (on: boolean) => void;
+}
+
+type WbButton =
+  | { readonly id: string; readonly label: string; readonly icon: string; readonly on?: boolean; readonly onClick?: (on: boolean) => void; readonly menu?: undefined }
+  | { readonly id: string; readonly label: string; readonly icon: string; readonly menu: readonly WbMenuItem[]; readonly on?: undefined; readonly onClick?: undefined };
+
 type WbOptionValues = Readonly<Record<string, string | number | boolean>>;
 
 interface WbEvents<State, View, Options = WbOptionValues> {
@@ -66,6 +79,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   playSound(name: string): void;
   playLoop(name: string): void;
   stopLoop(name: string): void;
+  setButtons(buttons: readonly WbButton[]): void;
 }
 
 interface WbTypes {}
