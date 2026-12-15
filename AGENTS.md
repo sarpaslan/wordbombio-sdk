@@ -835,7 +835,7 @@ showButtons();
 - At most 12 buttons, and 12 entries a menu. A bad list throws `TypeError` (`RangeError` for too many) and leaves the buttons as they were. Changes go out at most 4 times a second, the latest list winning, so calling it on every state update is fine; calling it every frame is wasteful.
 - Word Bomb's page gets plain text and 72x72 pixels from your client, never your HTML or files, and the buttons go away when your mode is hidden or closed and come back with it. On an older Word Bomb page they don't show. A mode with no client can't add any.
 
-**Popups.** Instead of drawing your own dialogs, open Word Bomb's. They look like its other popups, follow the player's theme, and the buttons say Word Bomb's own words in the player's language unless you name them.
+**Popups.** Instead of drawing your own dialogs, open Word Bomb's. They look like its other popups and follow the player's theme, with a dashed outline that tells the player they come from your game and not from Word Bomb, and the buttons say Word Bomb's own words in the player's language unless you name them.
 
 ```js
 await wb.alert("The bomb went off. Next round in 5 seconds.");
