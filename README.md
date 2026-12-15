@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@wordbombio/sdk"><img src="https://img.shields.io/npm/v/@wordbombio/sdk?color=3b82f6&label=npm" alt="npm version"></a>
-  <a href="https://discord.gg/wordbomb"><img src="https://img.shields.io/badge/discord-join-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://discord.gg/H99xuhCK4"><img src="https://img.shields.io/badge/discord-join-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e" alt="MIT license"></a>
 </p>
 
@@ -23,7 +23,7 @@
   <a href="#game-modes">Game modes</a> -
   <a href="#mcp-server">MCP</a> -
   <a href="#examples">Examples</a> -
-  <a href="https://discord.gg/wordbomb">Discord</a>
+  <a href="https://discord.gg/H99xuhCK4">Discord</a>
 </p>
 
 An application key logs your code in, and the package handles rooms, turns, chat, slash commands, embeds, buttons and select menus, DMs, friends, notifications, profiles and typed reads. It also ships an MCP server, so an AI agent can drive an application too.
@@ -432,7 +432,7 @@ Applications never play ranked, placement, tournaments or event rooms, never sho
 - [AGENTS.md](./AGENTS.md): the full reference, with every event, method, error, rule and limit. Coding agents should read it first.
 - [CHANGELOG.md](./CHANGELOG.md): what changed between versions.
 - [Applications tab](https://wordbomb.io/bots): create applications, get keys, flip the toggles.
-- [Discord](https://discord.gg/wordbomb): questions, help and showing off what you built.
+- [Discord](https://discord.gg/H99xuhCK4): questions, help and showing off what you built.
 
 | Command | |
 |---|---|
