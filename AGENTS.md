@@ -855,7 +855,7 @@ const power = await wb.pick({
 });
 if (power) wb.send("power", { id: power });
 
-const keep = await wb.pick({ text: "Keep which letters?", multiple: true, confirm: "Keep", items: letters.map((l) => ({ id: `l-${l.toLowerCase()}`, label: l, on: true })) });
+const keep = await wb.pick({ text: "Keep which letters?", multiple: true, confirm: "Keep", items: letters.map((l, i) => ({ id: `l-${i}`, label: l, on: true })) });
 ```
 
 - `wb.alert(text)` or `wb.alert({ title?, text, ok? })` shows a message with one button. It resolves (to `undefined`) when the player closes it in any way.
