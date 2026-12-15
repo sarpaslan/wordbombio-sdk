@@ -99,6 +99,10 @@ export class Realtime extends Emitter<RealtimeEvents> {
       this.emit("banned", undefined);
       return;
     }
+    if (code === REALTIME_CLOSE.REPLACED || code === REALTIME_CLOSE.SUPERSEDED) {
+      this.emit("down", { code, retryInMs: -1 });
+      return;
+    }
     const expired = code === REALTIME_CLOSE.TOKEN_EXPIRED;
     const paused = code === REALTIME_CLOSE.RUNNING_ELSEWHERE || code === REALTIME_CLOSE.BENCHED || code === REALTIME_CLOSE.BOTS_OFF;
     let delay = paused ? PAUSED_RETRY : this.backoff;

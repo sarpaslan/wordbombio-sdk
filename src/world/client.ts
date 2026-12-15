@@ -1,0 +1,1701 @@
+import { Bus } from "./bus.js";
+import {
+  A_BY,
+  A_OWNER,
+  A_PARENT,
+  A_ZONE,
+  bytesOf,
+  DOWN_BYTES,
+  DOWN_DELTA,
+  DOWN_FIX,
+  DOWN_PART,
+  DOWN_SYNC,
+  Parts,
+  R_CUES,
+  R_FAR,
+  R_FIELDS,
+  R_PARENT,
+  R_SMALL,
+  Reader,
+  S_ADD,
+  S_DATA,
+  S_DEL,
+  S_FAR,
+  S_REC,
+  S_SMALL,
+  unwrap16,
+  unwrap8,
+  UP_ASK,
+  UP_BYTES,
+  UP_COMMANDS,
+  UP_REPORT,
+  Writer,
+} from "./codec.js";
+import {
+  decodeInput,
+  makeEnt,
+  makeInput,
+  makeSpec,
+  neutral,
+  numValue,
+  loops,
+  positionOf,
+  qpos,
+  readExact as readKey,
+  readField,
+  readValues,
+  RING,
+  sameBytes,
+  sameValues,
+  settle,
+  writeExact as writeKey,
+  writeField,
+  type KindSpec,
+  type Spec,
+} from "./def.js";
+import { InputState } from "./input.js";
+import { atan2, KitState } from "./kit.js";
+import { Clock, Draw, GAP_MS, Trail } from "./trail.js";
+import type { ClientEvents, ClientPort, ClientStats, ClientWorld, Ent, Input, SpawnInit, StepWorld, WorldDef, WorldEntity } from "./types.js";
+
+const MISMATCH = "this world's definition differs from the one the app runs: the game was updated, so reload it";
+
+const CLIENT_TRAIL = 16;
+const MAX_STEP_MS = 250;
+const OWN_SMOOTH_MS = 110;
+const REMOTE_SMOOTH_MS = 50;
+const REMOTE_SNAP = 9;
+const GLIDE_MS = 180;
+const GLIDE_FAR = 6;
+const GLIDE_REST = 0.001;
+const ASK_MS = 1000;
+const OFFLINE_MS = 1000;
+const CLAIM_MS = 1000;
+const MARGIN_RATE = 0.05;
+const MARGIN_GROW = 0.15;
+const LATE_DECAY_MS = 10000;
+const LATE_ROOM = 50;
+const UPLOAD_SPAN = 64;
+const CUE_KEEP = 256;
+
+interface Held {
+  c: number;
+  vals: Float64Array;
+  parent: number | null;
+  ackFrame: number;
+  answer: { stamp: number; frame: number } | null;
+}
+
+interface CEnt {
+  id: number;
+  kind: KindSpec;
+  owner: string | null;
+  zone: number;
+  parent: number | null;
+  pred: boolean;
+  out: WorldEntity;
+  raw: Trail;
+  draw: Draw;
+  clock: Clock;
+  refQ: Int32Array;
+  fields: Float64Array;
+  cues: { at: number; bits: number }[];
+  held: Held | null;
+  disp: Held | null;
+  me: Ent | null;
+  prev: Float64Array;
+  err: Float64Array;
+  glide: Float64Array;
+  shown: Float64Array;
+  hasShown: boolean;
+  source: number;
+  rest: boolean;
+  removeAt: number;
+  local: { c: number; byId: number; k: number; linked: number } | null;
+  hidden: number;
+  veiled: number;
+  report: Float64Array | null;
+  firstStamp: number;
+  calc: Ent | null;
+  heard: number;
+  drawn: number;
+  placing: boolean;
+  wx: number;
+  wy: number;
+  wz: number;
+  ve: ViewEntry | null;
+}
+
+interface ViewEntry {
+  c: CEnt;
+  view: Ent;
+  orig: Float64Array;
+  parent: number | null;
+  serial: number;
+}
+
+interface Call {
+  me: Ent;
+  self: CEnt;
+  tick: number;
+  seen: number;
+  back: number;
+  replay: boolean;
+  serial: number;
+  list: ViewEntry[];
+  count: number;
+  cues: number;
+  spawned: number;
+  touched: boolean;
+  moving: boolean;
+  data: unknown;
+}
+
+class Client<D> implements ClientWorld<D> {
+  readonly spec: Spec;
+  readonly input: InputState;
+  readonly stats: ClientStats = { fixes: 0, corrections: 0, syncs: 0, asks: 0, uploads: 0, upBytes: 0, frames: 0, downBytes: 0 };
+  private readonly bus = new Bus<ClientEvents>();
+  private readonly kit: KitState;
+  private readonly inputObj: Input;
+  private readonly ents = new Map<number, CEnt>();
+  private list: WorldEntity[] = [];
+  private fresh: CEnt[] = [];
+  private placeId = -1;
+  private listDirty = true;
+  private own: CEnt[] = [];
+  private readonly parts = new Parts();
+  private readonly wclock = new Clock();
+  private synced = false;
+  private lastN = 0;
+  private seen = -Infinity;
+  private gen = 0;
+  private ack = -Infinity;
+  private ct = -Infinity;
+  private acc = 0;
+  private lastNow = -1;
+  private readonly ringTick: Float64Array;
+  private readonly ringSeen: Float64Array;
+  private readonly ringBack: Uint8Array;
+  private readonly ringIn: Uint8Array;
+  private readonly ringEff: Uint8Array;
+  private readonly ringAt: Float64Array;
+  private rtt = 0;
+  private readonly scratch: Uint8Array;
+  private readonly neutralBytes: Uint8Array;
+  private lastCmd = -Infinity;
+  private reads = false;
+  private glideKeep = 1;
+  private smooth = 0;
+  private lastEffective = -Infinity;
+  private unackedAt = Infinity;
+  private lastSent = -Infinity;
+  private lastUpAt = -Infinity;
+  private lastClaimAt = -Infinity;
+  private claimDue = false;
+  private lastReportAt = -Infinity;
+  private askAt = -Infinity;
+  private frameAt = -Infinity;
+  private offline = false;
+  private appDown = false;
+  private wantSync = false;
+  private everSynced = false;
+  private lostLink = false;
+  private marginMs: number;
+  private lateMax = 0;
+  private lateAt = 0;
+  private dataVersions: { tick: number; value: D | undefined }[] = [];
+  private nextLocal = -1;
+  private pendingCues: { c: number; bits: number; id: number }[] = [];
+  private hostCues: { stamp: number; bits: number }[] = [];
+  private inbox: { at: number; data: Uint8Array }[] = [];
+  private outbox: { at: number; data: Uint8Array }[] = [];
+  private tokens: number;
+  private tokensAt = 0;
+  private call: Call | null = null;
+  private callObj: Call | null = null;
+  private serial = 0;
+  private refusal: string | null = null;
+  private readonly before: Float64Array;
+  private readonly after: Float64Array;
+  private readonly vals: Float64Array;
+  private readonly pos = new Float64Array(3);
+  private readonly sw: StepWorld<unknown>;
+  private warned = false;
+  private refused = false;
+  private disposed = false;
+  private readonly failures = new Set<string>();
+  private readonly me: string;
+  private readonly lag: number;
+
+  constructor(def: WorldDef<D>, private readonly port: ClientPort, opts: { lag?: number } = {}) {
+    this.spec = makeSpec(def);
+    this.kit = new KitState(this.spec);
+    this.inputObj = makeInput(this.spec);
+    this.input = new InputState(this.spec, () => this.port.now());
+    this.input.onHide = () => this.hide();
+    const size = this.spec.inputSize;
+    this.ringTick = new Float64Array(RING).fill(-Infinity);
+    this.ringSeen = new Float64Array(RING);
+    this.ringBack = new Uint8Array(RING);
+    this.ringIn = new Uint8Array(RING * Math.max(1, size));
+    this.ringEff = new Uint8Array(RING);
+    this.ringAt = new Float64Array(RING);
+    this.scratch = new Uint8Array(Math.max(1, size));
+    this.neutralBytes = new Uint8Array(Math.max(1, size));
+    let width = 3;
+    for (const k of this.spec.kinds) width = Math.max(width, k.size);
+    this.before = new Float64Array(width);
+    this.after = new Float64Array(width);
+    this.vals = new Float64Array(width + 1);
+    this.marginMs = this.baseMargin();
+    this.me = port.me();
+    this.lag = typeof opts.lag === "number" && opts.lag > 0 ? opts.lag : 0;
+    this.tokens = this.limits().frames;
+    this.sw = this.makeStepWorld();
+  }
+
+  private limits(): { frames: number; bytes: number } {
+    const l = this.port.limits();
+    return { frames: Math.max(1, l.frames || 30), bytes: Math.max(16, l.bytes || 128) };
+  }
+
+  private baseMargin(): number {
+    return 1000 / this.spec.up + 1000 / this.spec.rate + 50;
+  }
+
+  get ready(): boolean {
+    return this.synced;
+  }
+
+  get mismatch(): string | null {
+    return this.refusal;
+  }
+
+  get reconnecting(): boolean {
+    return this.lostLink;
+  }
+
+  link(online: boolean): void {
+    if (this.disposed) return;
+    if (!online) {
+      this.appDown = true;
+      this.offline = true;
+      this.lose();
+      return;
+    }
+    this.appDown = false;
+    this.wantSync = true;
+    this.askAt = -Infinity;
+  }
+
+  private lose(): void {
+    this.wantSync = true;
+    if (this.lostLink || !this.everSynced || this.refused) return;
+    this.lostLink = true;
+    this.bus.emit("reconnecting", undefined);
+  }
+
+  get tick(): number {
+    return this.ct;
+  }
+
+  get margin(): number {
+    return this.marginMs;
+  }
+
+  get data(): D | undefined {
+    return this.dataVersions[this.dataVersions.length - 1]?.value;
+  }
+
+  get entities(): readonly WorldEntity[] {
+    if (this.listDirty) this.rebuild();
+    return this.list;
+  }
+
+  get mine(): WorldEntity | null {
+    for (const c of this.own) if (!c.hidden) return c.out;
+    for (const c of this.ents.values()) if (c.out.mine && c.hidden === 0) return c.out;
+    return null;
+  }
+
+  get(id: number): WorldEntity | null {
+    const c = this.ents.get(id);
+    return c && !c.hidden && !c.veiled ? c.out : null;
+  }
+
+  private readonly up = (id: number): number | null => {
+    const c = this.ents.get(id);
+    if (!c) return null;
+    const h = c.held;
+    if (h && h.ackFrame < 0) return h.parent;
+    return c.pred && c.me ? c.me.parent : c.parent;
+  };
+
+  private codeFailed(err: unknown): void {
+    const e = err instanceof Error ? err : new Error(String(err));
+    const key = `${e.name}: ${e.message}`;
+    if (this.failures.has(key)) return;
+    if (this.failures.size >= 32) this.failures.clear();
+    this.failures.add(key);
+    this.bus.emit("error", e);
+  }
+
+  on<K extends keyof ClientEvents>(event: K, fn: (payload: ClientEvents[K]) => void): () => void {
+    return this.bus.on(event, fn);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.synced = false;
+    this.input.unbindAll();
+    this.ents.clear();
+    this.own = [];
+    this.list = [];
+    this.inbox = [];
+    this.outbox = [];
+  }
+
+  private showFresh(now: number): void {
+    if (this.fresh.length === 0) return;
+    const list = this.fresh;
+    this.fresh = [];
+    const frameId = --this.placeId;
+    const live = (c: CEnt): boolean => this.ents.get(c.id) === c && !c.hidden && !c.veiled;
+    for (const c of list) if (live(c)) this.place(c, now, 0, frameId);
+    for (const c of list) if (live(c)) this.bus.emit("add", c.out);
+  }
+
+  private rebuild(): void {
+    this.list = [];
+    for (const c of this.ents.values()) if (!c.hidden && !c.veiled) this.list.push(c.out);
+    this.listDirty = false;
+  }
+
+  private take(): boolean {
+    const now = this.port.now();
+    const l = this.limits();
+    this.tokens = Math.min(l.frames, this.tokens + ((now - this.tokensAt) * l.frames) / 1000);
+    this.tokensAt = now;
+    if (this.tokens < 1) return false;
+    this.tokens -= 1;
+    return true;
+  }
+
+  private out(data: Uint8Array): boolean {
+    if (data.length > this.limits().bytes || !this.take()) return false;
+    if (this.lag > 0) {
+      this.outbox.push({ at: this.port.now() + this.lag / 2, data });
+      return true;
+    }
+    return this.port.send(data);
+  }
+
+  send(data: Uint8Array): boolean {
+    const frame = new Uint8Array(data.length + 1);
+    frame[0] = UP_BYTES;
+    frame.set(data, 1);
+    return this.out(frame);
+  }
+
+  receive(raw: Uint8Array | ArrayBuffer): void {
+    if (this.disposed) return;
+    const data = bytesOf(raw);
+    if (this.lag > 0) {
+      this.inbox.push({ at: this.port.now() + this.lag / 2, data: data.slice() });
+      return;
+    }
+    this.handle(data);
+  }
+
+  private handle(data: Uint8Array): void {
+    if (data.length === 0) return;
+    this.stats.downBytes += data.length;
+    const kind = data[0];
+    try {
+      if (kind === DOWN_PART) {
+        const whole = this.parts.add(data);
+        if (whole) this.handle(whole);
+      } else if (kind === DOWN_DELTA) this.delta(new Reader(data));
+      else if (kind === DOWN_SYNC) this.syncFrame(new Reader(data));
+      else if (kind === DOWN_FIX) this.fix(new Reader(data));
+      else if (kind === DOWN_BYTES) this.bus.emit("bytes", data.slice(1));
+    } catch (e) {
+      if (e instanceof RangeError) this.lost();
+      else this.bus.emit("error", e instanceof Error ? e : new Error(String(e)));
+    }
+  }
+
+  private lost(): void {
+    this.synced = false;
+  }
+
+  private clockTick(now: number): number {
+    const c = this.wclock.now(now);
+    return c === -Infinity ? this.seen : c / this.spec.stepMs;
+  }
+
+  private ref(): number {
+    const t = Math.floor(this.clockTick(this.port.now()));
+    return Number.isFinite(t) ? t : 0;
+  }
+
+  private noteLate(late: number, now: number): void {
+    const decayed = this.lateMax * Math.exp(-(now - this.lateAt) / LATE_DECAY_MS);
+    this.lateMax = Math.max(late, decayed);
+    this.lateAt = now;
+  }
+
+  private delta(r: Reader): void {
+    if (!this.synced) return;
+    r.u8();
+    const n = r.u8();
+    if (n !== ((this.lastN + 1) & 255)) {
+      this.synced = false;
+      this.askAt = -Infinity;
+      return;
+    }
+    const now = this.port.now();
+    const T = unwrap16(r.u16(), this.ref());
+    this.lastN = n;
+    this.stats.frames++;
+    this.frameAt = now;
+    this.offline = false;
+    this.wclock.saw(T * this.spec.stepMs, now);
+    if (T > this.seen) this.seen = T;
+    const touched = new Map<number, { stamp: number; frame: number }>();
+    const dropped: CEnt[] = [];
+    let ack = this.ack;
+    while (r.left() > 0) {
+      const type = r.u8();
+      const count = r.varint();
+      for (let i = 0; i < count; i++) {
+        if (type === S_DEL) this.del(r.id(), now, dropped);
+        else if (type === S_ADD) this.add(r);
+        else if (type === S_SMALL || type === S_FAR) {
+          const id = r.id();
+          const stamp = unwrap8(r.u8(), T);
+          const c = this.need(id);
+          this.readPos(r, c, type === S_FAR);
+          ack = this.sample(c, stamp, T, now, touched, ack);
+        } else if (type === S_REC) {
+          const id = r.id();
+          const stamp = unwrap8(r.u8(), T);
+          const flags = r.u8();
+          const c = this.need(id);
+          if (flags & (R_SMALL | R_FAR)) this.readPos(r, c, (flags & R_FAR) !== 0);
+          if (flags & R_FIELDS) {
+            const mask = this.readMask(r, c.kind);
+            for (let j = 0; j < c.kind.fields.length; j++) {
+              const f = c.kind.fields[j];
+              if (f && mask & (1 << j)) c.fields[j] = readField(r, f.type, this.spec.unit);
+            }
+          }
+          let bits = 0;
+          if (flags & R_CUES) bits = r.varint();
+          if (flags & R_PARENT) {
+            const p = r.id() || null;
+            if (!c.pred) {
+              if (p !== c.parent) this.reframe(c, c.parent, p);
+              c.parent = p;
+              c.out.parent = c.parent;
+              if (c.me) c.me.parent = c.parent;
+            }
+          }
+          ack = this.sample(c, stamp, T, now, touched, ack);
+          if (bits) {
+            if (c.pred) this.hostCues.push({ stamp, bits });
+            else c.cues.push({ at: stamp * this.spec.stepMs, bits });
+          }
+        } else if (type === S_DATA) {
+          const tick = unwrap16(r.u16(), T);
+          const json = r.str();
+          this.dataVersions = this.dataVersions.filter((v) => v.tick >= tick - 120 && v.tick < tick);
+          this.dataVersions.push({ tick, value: json ? JSON.parse(json) : undefined });
+        } else throw new RangeError("unknown world section");
+      }
+    }
+    for (const c of dropped) if (this.ents.get(c.id) === c) this.drop(c);
+    if (ack > this.ack) this.acked(ack, T, touched);
+    this.showFresh(now);
+  }
+
+  private reframe(c: CEnt, from: number | null, to: number | null): void {
+    const a = from !== null ? this.ents.get(from) : undefined;
+    const b = to !== null ? this.ents.get(to) : undefined;
+    const dx = (a ? a.wx : 0) - (b ? b.wx : 0);
+    const dy = (a ? a.wy : 0) - (b ? b.wy : 0);
+    const dz = (a ? a.wz : 0) - (b ? b.wz : 0);
+    c.draw.shift(dx, dy, dz);
+    c.shown[0] = (c.shown[0] ?? 0) + dx;
+    c.shown[1] = (c.shown[1] ?? 0) + dy;
+    c.shown[2] = (c.shown[2] ?? 0) + dz;
+  }
+
+  private need(id: number): CEnt {
+    const c = this.ents.get(id);
+    if (!c) throw new RangeError("world frame names an unknown entity");
+    return c;
+  }
+
+  private readMask(r: Reader, k: KindSpec): number {
+    let mask = 0;
+    for (let i = 0; i < k.maskBytes; i++) mask |= r.u8() << (i * 8);
+    return mask >>> 0;
+  }
+
+  private readPos(r: Reader, c: CEnt, far: boolean): void {
+    for (const d of this.spec.dims) {
+      const i = d === "x" ? 0 : d === "y" ? 1 : 2;
+      if (far) c.refQ[i] = r.i16();
+      else c.refQ[i] = (c.refQ[i] ?? 0) + r.i8();
+    }
+  }
+
+  private sample(c: CEnt, stamp: number, T: number, now: number, touched: Map<number, { stamp: number; frame: number }>, ack: number): number {
+    touched.set(c.id, { stamp, frame: T });
+    const unit = this.spec.unit;
+    const v = this.vals;
+    v[0] = (c.refQ[0] ?? 0) * unit;
+    v[1] = (c.refQ[1] ?? 0) * unit;
+    v[2] = (c.refQ[2] ?? 0) * unit;
+    for (let j = 0; j < c.kind.fields.length; j++) v[3 + j] = c.fields[j] ?? 0;
+    v[3 + c.kind.fields.length] = c.parent ?? 0;
+    c.raw.push(stamp, T, v);
+    if (c.pred) {
+      if (!c.hasShown && c.me) this.seed(c, v);
+      return Math.max(ack, stamp);
+    }
+    const ms = stamp * this.spec.stepMs;
+    if (ms < c.draw.newest()) {
+      c.clock.reset();
+      c.draw.clear();
+    } else if (now - c.heard > GAP_MS) c.clock.reset();
+    c.heard = now;
+    const late = c.clock.saw(ms, now);
+    this.noteLate(late, now);
+    if (c.firstStamp === -Infinity) c.firstStamp = ms;
+    c.draw.add(ms, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, c.shown[0] ?? 0, c.shown[1] ?? 0, c.shown[2] ?? 0, c.hasShown);
+    return ack;
+  }
+
+  private seed(c: CEnt, v: Float64Array): void {
+    const me = c.me;
+    if (!me) return;
+    const n = 3 + c.kind.fields.length;
+    for (let i = 0; i < n; i++) me[c.kind.keys[i] ?? ""] = v[i] ?? 0;
+    settle(me, c.kind);
+    this.keepPrev(c);
+  }
+
+  private acked(ack: number, T: number, touched: Map<number, { stamp: number; frame: number }>): void {
+    const slot = ((ack % RING) + RING) % RING;
+    if (this.ringTick[slot] === ack) this.rtt = Math.max(this.port.now() - (this.ringAt[slot] ?? 0), this.rtt * 0.98);
+    this.ack = ack;
+    if (ack >= this.lastEffective) this.unackedAt = Infinity;
+    for (const c of this.ents.values()) {
+      const h = c.held;
+      if (h && h.ackFrame < 0 && h.c <= ack) {
+        h.ackFrame = T;
+        const s = touched.get(c.id);
+        if (s) h.answer = s;
+        else {
+          c.held = null;
+          if (c.disp === h) c.disp = null;
+        }
+      }
+      if (c.hidden > 0 && c.hidden <= ack) {
+        if (c.removeAt === Infinity) {
+          c.hidden = 0;
+          this.listDirty = true;
+          this.bus.emit("add", c.out);
+        }
+      }
+      if (c.local && c.local.c <= ack && c.local.linked === 0) this.removeLocal(c);
+    }
+    const keep: typeof this.pendingCues = [];
+    for (const pc of this.pendingCues) {
+      if (pc.c > ack) {
+        keep.push(pc);
+        continue;
+      }
+      let got = 0;
+      for (const hc of this.hostCues) if (hc.stamp >= pc.c && hc.stamp <= ack) got |= hc.bits;
+      const missing = pc.bits & ~got;
+      if (!missing) continue;
+      const c = this.ents.get(pc.id);
+      for (let i = 0; i < this.spec.cues.length; i++) {
+        if (missing & (1 << i) && c) this.bus.emit("undo", { entity: c.out, name: this.spec.cues[i] ?? "", mine: true });
+      }
+    }
+    this.pendingCues = keep;
+    if (this.hostCues.length > CUE_KEEP) this.hostCues = this.hostCues.slice(-CUE_KEEP / 2);
+    this.hostCues = this.hostCues.filter((h) => h.stamp > ack - 240);
+  }
+
+  private removeLocal(c: CEnt): void {
+    this.ents.delete(c.id);
+    this.gone(c);
+  }
+
+  private gone(c: CEnt): void {
+    this.listDirty = true;
+    if (!c.hidden && !c.veiled) this.bus.emit("remove", c.out);
+  }
+
+  private del(id: number, now: number, dropped: CEnt[]): void {
+    const c = this.ents.get(id);
+    if (!c) return;
+    if (c.pred) {
+      dropped.push(c);
+      return;
+    }
+    c.removeAt = now + this.marginMs;
+  }
+
+  private drop(c: CEnt, slot = false): void {
+    if (!slot) this.ents.delete(c.id);
+    this.own = this.own.filter((o) => o !== c);
+    this.gone(c);
+  }
+
+  private makeC(id: number, k: KindSpec, owner: string | null, zone: number, parent: number | null): CEnt {
+    const mine = owner !== null && owner === this.me;
+    const pred = mine && k.controlled;
+    const out: WorldEntity = { id, kind: k.name, owner, mine, parent, x: 0, y: 0, z: 0, yaw: 0, speed: 0, fields: {} };
+    for (const f of k.fields) out.fields[f.name] = 0;
+    return {
+      id,
+      kind: k,
+      owner,
+      zone,
+      parent,
+      pred,
+      out,
+      raw: new Trail(CLIENT_TRAIL, k.fields.length),
+      draw: new Draw(),
+      clock: new Clock(),
+      refQ: new Int32Array(3),
+      fields: new Float64Array(k.fields.length),
+      cues: [],
+      held: null,
+      disp: null,
+      me: pred ? makeEnt(k, id, owner, parent) : null,
+      prev: new Float64Array(3),
+      err: new Float64Array(3),
+      glide: new Float64Array(3),
+      shown: new Float64Array(3),
+      hasShown: false,
+      source: 0,
+      rest: true,
+      removeAt: Infinity,
+      local: null,
+      hidden: 0,
+      veiled: 0,
+      report: null,
+      firstStamp: -Infinity,
+      calc: null,
+      heard: -Infinity,
+      drawn: -1,
+      placing: false,
+      wx: 0,
+      wy: 0,
+      wz: 0,
+      ve: null,
+    };
+  }
+
+  private add(r: Reader): CEnt {
+    const id = r.id();
+    const k = this.spec.kinds[r.u8()];
+    if (!k) throw new RangeError("world frame names an unknown kind");
+    const flags = r.u8();
+    const owner = flags & A_OWNER ? r.str() : null;
+    const zone = flags & A_ZONE ? r.u8() : 0;
+    const parent = flags & A_PARENT ? r.id() : null;
+    let by: { id: number; c: number; k: number } | null = null;
+    if (flags & A_BY) by = { id: r.id(), c: r.u16(), k: r.u8() };
+    const old = this.ents.get(id);
+    if (old) this.drop(old, true);
+    const c = this.makeC(id, k, owner, zone, parent);
+    this.ents.set(id, c);
+    if (c.pred) this.addOwn(c);
+    if (by) {
+      const b = by;
+      for (const l of this.ents.values()) {
+        if (!l.local || l.local.linked !== 0 || l.local.byId !== b.id || (l.local.c & 0xffff) !== b.c || l.local.k !== b.k) continue;
+        l.local.linked = id;
+        c.veiled = l.id;
+      }
+    }
+    this.listDirty = true;
+    this.fresh.push(c);
+    return c;
+  }
+
+  private addOwn(c: CEnt): void {
+    this.own.push(c);
+    this.own.sort((a, b) => a.id - b.id);
+  }
+
+  private syncFrame(r: Reader): void {
+    r.u8();
+    const n = r.u8();
+    const now = this.port.now();
+    const T = r.u32();
+    const shape = r.u32();
+    const source = r.u32();
+    if (shape !== this.spec.shape) {
+      if (!this.refused) {
+        this.refused = true;
+        this.refusal = MISMATCH;
+        this.synced = false;
+        this.bus.emit("mismatch", { reason: MISMATCH });
+        this.bus.emit("error", new Error(MISMATCH));
+      }
+      return;
+    }
+    if (source !== this.spec.source && !this.warned) {
+      this.warned = true;
+      console.warn("[wordbomb world] the app runs a different world definition; restart the app to load the new one");
+    }
+    const gen = r.u8();
+    const last = unwrap16(r.u16(), T);
+    let data: { tick: number; value: D | undefined } | null = null;
+    if (r.u8()) {
+      const tick = unwrap16(r.u16(), T);
+      const json = r.str();
+      data = { tick, value: json ? JSON.parse(json) : undefined };
+    }
+    const count = r.varint();
+    const keep = new Set<number>();
+    const listed: CEnt[] = [];
+    const exact: { c: CEnt; vals: Float64Array; parent: number | null }[] = [];
+    for (let i = 0; i < count; i++) {
+      const id = r.id();
+      const k = this.spec.kinds[r.u8()];
+      if (!k) throw new RangeError("world sync names an unknown kind");
+      const flags = r.u8();
+      const owner = flags & A_OWNER ? r.str() : null;
+      const zone = flags & A_ZONE ? r.u8() : 0;
+      const parent = flags & A_PARENT ? r.id() : null;
+      if (flags & A_BY) {
+        r.id();
+        r.u16();
+        r.u8();
+      }
+      const stamp = unwrap16(r.u16(), T);
+      const frame = unwrap16(r.u16(), T);
+      let c = this.ents.get(id);
+      if (!c || c.kind !== k || c.owner !== owner) {
+        if (c) this.drop(c, true);
+        c = this.makeC(id, k, owner, zone, parent);
+        this.ents.set(id, c);
+        if (c.pred) this.addOwn(c);
+        this.fresh.push(c);
+      } else if (c.hidden || c.veiled) {
+        c.hidden = 0;
+        c.veiled = 0;
+        this.fresh.push(c);
+      }
+      c.parent = parent;
+      c.out.parent = parent;
+      c.zone = zone;
+      c.removeAt = Infinity;
+      c.held = null;
+      c.disp = null;
+      keep.add(id);
+      listed.push(c);
+      for (const d of this.spec.dims) c.refQ[d === "x" ? 0 : d === "y" ? 1 : 2] = r.i16();
+      for (let j = 0; j < k.fields.length; j++) {
+        const f = k.fields[j];
+        if (f) c.fields[j] = readField(r, f.type, this.spec.unit);
+      }
+      const unit = this.spec.unit;
+      const v = this.vals;
+      v[0] = (c.refQ[0] ?? 0) * unit;
+      v[1] = (c.refQ[1] ?? 0) * unit;
+      v[2] = (c.refQ[2] ?? 0) * unit;
+      for (let j = 0; j < k.fields.length; j++) v[3 + j] = c.fields[j] ?? 0;
+      v[3 + k.fields.length] = parent ?? 0;
+      c.raw.clear();
+      c.raw.push(stamp, frame, v);
+      if (!c.pred) {
+        c.clock.reset();
+        c.clock.saw(stamp * this.spec.stepMs, now);
+        c.draw.clear();
+        c.draw.add(stamp * this.spec.stepMs, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, 0, 0, 0, false);
+        c.firstStamp = stamp * this.spec.stepMs;
+      }
+      if (r.u8()) {
+        const ev = new Float64Array(k.size);
+        const p = this.readExact(r, k, ev);
+        if (c.pred) exact.push({ c, vals: ev, parent: p });
+      }
+    }
+    for (const c of this.ents.values()) {
+      if (keep.has(c.id)) continue;
+      this.ents.delete(c.id);
+      this.gone(c);
+    }
+    this.ents.clear();
+    for (const c of listed) this.ents.set(c.id, c);
+    this.own = this.own.filter((c) => keep.has(c.id));
+    this.listDirty = true;
+    this.synced = true;
+    this.lastN = n;
+    this.seen = T;
+    this.wclock.reset();
+    this.wclock.saw(T * this.spec.stepMs, now);
+    this.frameAt = now;
+    this.offline = this.appDown;
+    this.gen = gen;
+    if (data) this.dataVersions = [data];
+    if (this.ct > T + 2) this.restart();
+    this.ack = Math.max(this.ack, last);
+    if (this.lastSent > this.ack) this.lastSent = this.ack;
+    this.unackedAt = Infinity;
+    this.pendingCues = [];
+    this.hostCues = [];
+    if (this.ct === -Infinity || this.ct < last) this.ct = Math.max(last, T - 1);
+    for (const x of exact) this.adopt(x.c, last, x.vals, x.parent, true);
+    this.showFresh(now);
+    this.stats.syncs++;
+    this.wantSync = false;
+    this.everSynced = true;
+    this.bus.emit("sync", { tick: T });
+    if (this.lostLink) {
+      this.lostLink = false;
+      this.bus.emit("resynced", { tick: T });
+    }
+  }
+
+  private restart(): void {
+    this.ct = -Infinity;
+    this.ack = -Infinity;
+    this.acc = 0;
+    this.ringTick.fill(-Infinity);
+    this.lastCmd = -Infinity;
+    this.lastEffective = -Infinity;
+    this.lastSent = -Infinity;
+  }
+
+  private readExact(r: Reader, k: KindSpec, out: Float64Array): number | null {
+    out[0] = 0;
+    out[1] = 0;
+    out[2] = 0;
+    for (const d of this.spec.dims) out[d === "x" ? 0 : d === "y" ? 1 : 2] = r.f32();
+    for (let i = 0; i < k.fields.length + k.own.length; i++) out[3 + i] = readKey(r, k, 3 + i);
+    const p = r.id();
+    return p || null;
+  }
+
+  private fix(r: Reader): void {
+    r.u8();
+    const id = r.id();
+    const gen = r.u8();
+    const t16 = r.u16();
+    const c = this.ents.get(id);
+    if (!c || !c.pred || !this.synced) return;
+    const T = unwrap16(t16, Number.isFinite(this.ct) ? this.ct : this.ref());
+    const vals = new Float64Array(c.kind.size);
+    const parent = this.readExact(r, c.kind, vals);
+    this.gen = gen;
+    this.stats.fixes++;
+    this.adopt(c, T, vals, parent, false);
+  }
+
+  private render(c: CEnt, out: Float64Array): void {
+    const me = c.me;
+    if (!me) return;
+    const a = this.alpha();
+    out[0] = (c.prev[0] ?? 0) + (me.x - (c.prev[0] ?? 0)) * a + (c.err[0] ?? 0);
+    out[1] = (c.prev[1] ?? 0) + (me.y - (c.prev[1] ?? 0)) * a + (c.err[1] ?? 0);
+    out[2] = (c.prev[2] ?? 0) + (me.z - (c.prev[2] ?? 0)) * a + (c.err[2] ?? 0);
+  }
+
+  private alpha(): number {
+    const a = this.acc / this.spec.stepMs;
+    return a < 0 ? 0 : a > 1 ? 1 : a;
+  }
+
+  private adopt(c: CEnt, T: number, vals: Float64Array, parent: number | null, quiet: boolean): void {
+    const me = c.me;
+    if (!me) return;
+    const k = c.kind;
+    const before = new Float64Array(3);
+    this.render(c, before);
+    const ready = c.hasShown;
+    for (let i = 0; i < k.size; i++) me[k.keys[i] ?? ""] = vals[i] ?? 0;
+    me.parent = parent;
+    c.parent = parent;
+    c.out.parent = parent;
+    settle(me, k);
+    c.prev[0] = me.x;
+    c.prev[1] = me.y;
+    c.prev[2] = me.z;
+    c.rest = false;
+    if (k.authority === "app" && Number.isFinite(T)) {
+      const from = Math.max(T + 1, this.ct - RING + 1);
+      for (let t = from; t <= this.ct; t++) {
+        const slot = ((t % RING) + RING) % RING;
+        if (this.ringTick[slot] !== t) continue;
+        const size = this.spec.inputSize;
+        this.stepEnt(c, t, this.ringIn.subarray(slot * size, slot * size + size), this.ringSeen[slot] ?? 0, this.ringBack[slot] ?? 0, true);
+      }
+    }
+    const after = new Float64Array(3);
+    c.err[0] = 0;
+    c.err[1] = 0;
+    c.err[2] = 0;
+    this.render(c, after);
+    const ex = (before[0] ?? 0) - (after[0] ?? 0);
+    const ey = (before[1] ?? 0) - (after[1] ?? 0);
+    const ez = (before[2] ?? 0) - (after[2] ?? 0);
+    const gap = Math.max(Math.abs(ex), Math.abs(ey), Math.abs(ez));
+    if (!quiet && gap > this.spec.unit) this.stats.corrections++;
+    if (ready && gap <= k.snap) {
+      c.err[0] = ex;
+      c.err[1] = ey;
+      c.err[2] = ez;
+    }
+  }
+
+  private hide(): void {
+    if (!this.synced || this.own.length === 0) return;
+    this.upload(this.port.now(), true);
+  }
+
+  update(nowArg?: number): void {
+    if (this.disposed) return;
+    const now = nowArg ?? this.port.now();
+    if (this.lag > 0) this.pumpLag(now);
+    const dt = this.lastNow < 0 ? 0 : Math.max(0, now - this.lastNow);
+    this.lastNow = now;
+    if (this.refused) return;
+    if (!this.synced) {
+      if (!this.appDown && now - this.askAt >= ASK_MS) this.ask(now);
+      this.drawAll(now, dt);
+      return;
+    }
+    if (!this.offline && this.unackedAt !== Infinity && now - this.frameAt > OFFLINE_MS && now - this.unackedAt > OFFLINE_MS + this.marginMs) {
+      this.offline = true;
+      this.askAt = -Infinity;
+      this.lose();
+    }
+    if (!this.appDown && (this.offline || this.wantSync) && now - this.askAt >= ASK_MS) this.ask(now);
+    this.stepOwn(now, dt);
+    if (!this.appDown) {
+      this.upload(now, false);
+      this.reportUp(now);
+    }
+    this.drawAll(now, dt);
+  }
+
+  private pumpLag(now: number): void {
+    if (this.inbox.length) {
+      let i = 0;
+      while (i < this.inbox.length && (this.inbox[i]?.at ?? Infinity) <= now) i++;
+      const due = this.inbox.splice(0, i);
+      for (const m of due) this.handle(m.data);
+    }
+    if (this.outbox.length) {
+      let i = 0;
+      while (i < this.outbox.length && (this.outbox[i]?.at ?? Infinity) <= now) i++;
+      const due = this.outbox.splice(0, i);
+      for (const m of due) this.port.send(m.data);
+    }
+  }
+
+  private ask(now: number): void {
+    this.askAt = now;
+    const w = new Writer(16);
+    w.u8(UP_ASK);
+    w.u32(this.spec.shape);
+    w.u32(this.spec.source);
+    if (this.out(w.finish())) this.stats.asks++;
+  }
+
+  private stepOwn(now: number, dt: number): void {
+    const stepMs = this.spec.stepMs;
+    const target = Math.floor(this.clockTick(now));
+    if (this.own.length === 0) {
+      if (Number.isFinite(target)) this.ct = Math.max(this.ct, target);
+      this.acc = 0;
+      return;
+    }
+    this.acc += dt;
+    let steps = Math.floor(this.acc / stepMs);
+    const most = Math.max(1, Math.ceil(MAX_STEP_MS / stepMs));
+    if (steps > most) {
+      steps = most;
+      this.acc = 0;
+    } else this.acc -= steps * stepMs;
+    if (dt > 0) {
+      const k = OWN_SMOOTH_MS <= 0 ? 1 : 1 - Math.exp(-dt / OWN_SMOOTH_MS);
+      for (const c of this.own) {
+        c.err[0] = (c.err[0] ?? 0) * (1 - k);
+        c.err[1] = (c.err[1] ?? 0) * (1 - k);
+        c.err[2] = (c.err[2] ?? 0) * (1 - k);
+      }
+    }
+    const size = this.spec.inputSize;
+    const picture = this.clockTick(now) - this.marginMs / stepMs;
+    const back = Number.isFinite(picture) ? Math.max(0, Math.min(255, Math.round(this.seen - picture))) : 0;
+    for (let s = 0; s < steps; s++) {
+      let next = Math.max(this.ct, this.ack) + 1;
+      if (Number.isFinite(target)) {
+        if (next < target - 6) next = target;
+        if (next > target + 2) continue;
+      }
+      this.ct = next;
+      const bytes = this.scratch;
+      if (this.offline) bytes.set(this.neutralBytes.subarray(0, size));
+      else this.input.sample(now, bytes, 0);
+      const still = neutral(bytes, 0, size);
+      let resting = true;
+      for (const c of this.own) if (!c.rest && !c.hidden) resting = false;
+      if (still && resting) {
+        for (const c of this.own) this.keepPrev(c);
+        continue;
+      }
+      const slot = ((next % RING) + RING) % RING;
+      this.ringTick[slot] = next;
+      this.ringSeen[slot] = this.seen;
+      this.ringBack[slot] = back;
+      this.ringIn.set(bytes.subarray(0, size), slot * size);
+      let effective = false;
+      this.reads = false;
+      for (const c of this.own) {
+        if (!c.hidden && this.stepEnt(c, next, bytes.subarray(0, size), this.seen, back, false)) effective = true;
+      }
+      const prev = ((this.lastCmd % RING) + RING) % RING;
+      if (!this.reads && this.ringTick[prev] === this.lastCmd) {
+        this.ringSeen[slot] = this.ringSeen[prev] ?? 0;
+        this.ringBack[slot] = this.ringBack[prev] ?? 0;
+      }
+      this.ringEff[slot] = effective ? 1 : 0;
+      this.ringAt[slot] = now;
+      this.lastCmd = next;
+      if (effective) {
+        this.lastEffective = next;
+        if (this.unackedAt === Infinity) this.unackedAt = now;
+      }
+    }
+  }
+
+  private keepPrev(c: CEnt): void {
+    const me = c.me;
+    if (!me) return;
+    c.prev[0] = me.x;
+    c.prev[1] = me.y;
+    c.prev[2] = me.z;
+  }
+
+  private dataAt(tick: number): D | undefined {
+    const list = this.dataVersions;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const v = list[i];
+      if (v && v.tick <= tick) return v.value;
+    }
+    return list[0]?.value;
+  }
+
+  private stepEnt(c: CEnt, t: number, bytes: Uint8Array, seen: number, back: number, replay: boolean): boolean {
+    const me = c.me;
+    const k = c.kind;
+    const step = k.def.step;
+    if (!me || typeof step !== "function") return false;
+    c.prev[0] = me.x;
+    c.prev[1] = me.y;
+    c.prev[2] = me.z;
+    readValues(me, k, this.before);
+    const parentBefore = me.parent;
+    decodeInput(this.spec, bytes, 0, this.inputObj);
+    const data = this.dataAt(t);
+    const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, spawned: 0, touched: false, moving: false, data });
+    call.me = me;
+    call.self = c;
+    call.tick = t;
+    call.seen = seen;
+    call.back = back;
+    call.replay = replay;
+    call.serial = ++this.serial;
+    call.count = 0;
+    call.cues = 0;
+    call.spawned = 0;
+    call.touched = false;
+    call.moving = false;
+    call.data = data;
+    this.call = call;
+    this.kit.begin(t, me.id);
+    try {
+      step.call(k.def, me, this.inputObj, this.sw);
+    } catch (err) {
+      if (!replay) this.codeFailed(err);
+    }
+    const busy = this.kit.busy;
+    this.call = null;
+    settle(me, k);
+    this.endCall(call);
+    if (me.parent !== parentBefore && loops(c.id, me.parent, this.up)) me.parent = parentBefore;
+    readValues(me, k, this.after);
+    const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== me.parent;
+    if (parentBefore !== me.parent) {
+      c.parent = me.parent;
+      c.out.parent = me.parent;
+      c.prev[0] = me.x;
+      c.prev[1] = me.y;
+      c.prev[2] = me.z;
+    }
+    if (call.moving) this.claimDue = true;
+    if (call.count > 0 && !replay) this.reads = true;
+    c.rest = !changed && neutral(bytes, 0, bytes.length) && !call.touched && !call.cues && !busy;
+    return changed || call.touched || call.cues !== 0 || call.spawned > 0;
+  }
+
+  private endCall(call: Call): void {
+    for (let i = 0; i < call.count; i++) {
+      const v = call.list[i];
+      if (!v) continue;
+      const c = v.c;
+      const k = c.kind;
+      settle(v.view, k);
+      readValues(v.view, k, this.after);
+      const n = 3 + k.fields.length;
+      let diff = v.parent !== v.view.parent;
+      for (let i = 0; i < n && !diff; i++) if (this.after[i] !== v.orig[i]) diff = true;
+      if (!diff) continue;
+      call.touched = true;
+      if (call.replay) continue;
+      if (c.local) {
+        const lm = c.me;
+        if (lm) for (let i = 0; i < n; i++) lm[k.keys[i] ?? ""] = this.after[i] ?? 0;
+        continue;
+      }
+      const vals = new Float64Array(n);
+      for (let i = 0; i < n; i++) vals[i] = this.after[i] ?? 0;
+      const parent = v.view.parent !== v.parent && loops(c.id, v.view.parent, this.up) ? v.parent : v.view.parent;
+      c.held = { c: call.tick, vals, parent, ackFrame: -1, answer: null };
+      c.disp = c.held;
+    }
+    if (call.cues && !call.replay) {
+      this.pendingCues.push({ c: call.tick, bits: call.cues, id: call.self.id });
+      for (let i = 0; i < this.spec.cues.length; i++) {
+        if (call.cues & (1 << i)) this.bus.emit("cue", { entity: call.self.out, name: this.spec.cues[i] ?? "", mine: true });
+      }
+    }
+  }
+
+  private makeStepWorld(): StepWorld<unknown> {
+    const client = this;
+    return {
+      get tick(): number {
+        return client.call?.tick ?? client.ct;
+      },
+      get dt(): number {
+        return client.spec.dt;
+      },
+      get data(): unknown {
+        return client.call ? client.call.data : client.data;
+      },
+      get kit() {
+        return client.kit;
+      },
+      get app(): boolean {
+        return false;
+      },
+      get: (id) => this.view(id),
+      all: (kind) => {
+        const out: Ent[] = [];
+        for (const c of this.ents.values()) {
+          if (kind !== undefined && c.kind.name !== kind) continue;
+          const v = this.view(c.id);
+          if (v) out.push(v);
+        }
+        return out;
+      },
+      each: (kind, fn) => {
+        if (!this.call) return;
+        for (const c of this.ents.values()) {
+          if (kind !== null && kind !== undefined && c.kind.name !== kind) continue;
+          const v = this.view(c.id);
+          if (v && fn(v) === true) return;
+        }
+      },
+      position: (entity, out) => positionOf(entity, out ?? { x: 0, y: 0, z: 0 }, (id) => this.view(id)),
+      cue: (name) => {
+        const i = this.spec.cueIndex.get(name);
+        if (i !== undefined && this.call) this.call.cues |= 1 << i;
+      },
+      spawn: (kind, init) => this.spawnLocal(kind, init ?? {}),
+      remove: (target) => {
+        const call = this.call;
+        if (!call) return;
+        const id = typeof target === "number" ? target : target.id;
+        const c = this.ents.get(id);
+        if (!c || c === call.self) return;
+        call.touched = true;
+        if (call.replay) return;
+        if (c.local) {
+          this.removeLocal(c);
+          return;
+        }
+        if (!c.hidden) {
+          c.hidden = call.tick;
+          this.listDirty = true;
+          this.bus.emit("remove", c.out);
+        } else c.hidden = call.tick;
+      },
+    };
+  }
+
+  private spawnLocal(kind: string, init: SpawnInit): Ent | null {
+    const call = this.call;
+    const k = this.spec.kindMap.get(kind);
+    if (!call || !k) return null;
+    const ordinal = call.spawned++;
+    for (const c of this.ents.values()) {
+      if (c.local && c.local.byId === call.self.id && c.local.c === call.tick && c.local.k === ordinal) return c.me;
+    }
+    if (call.replay) return null;
+    const id = this.nextLocal--;
+    const owner = typeof init.owner === "string" ? init.owner : null;
+    const parent = typeof init.parent === "number" && init.parent > 0 ? init.parent : null;
+    const c = this.makeC(id, k, owner, 0, parent);
+    c.pred = false;
+    c.out.mine = false;
+    const me = makeEnt(k, id, owner, parent);
+    for (const key of k.keys) {
+      const v = init[key];
+      if (typeof v === "number") me[key] = v;
+    }
+    settle(me, k);
+    c.me = me;
+    c.local = { c: call.tick, byId: call.self.id, k: ordinal, linked: 0 };
+    this.ents.set(id, c);
+    this.listDirty = true;
+    this.place(c, this.port.now(), 0, --this.placeId);
+    this.bus.emit("add", c.out);
+    return me;
+  }
+
+  private view(id: number | null | undefined): Ent | null {
+    const call = this.call;
+    if (id === null || id === undefined || !call) return null;
+    if (id === call.me.id) return call.me;
+    const c = this.ents.get(id);
+    if (!c || c.removeAt !== Infinity) return null;
+    if (c.hidden && !call.replay) return null;
+    if (c.pred && c.me) return c.me;
+    if (c.local && c.local.linked !== 0) return null;
+    const cached = c.ve;
+    if (cached && cached.serial === call.serial) return cached.view;
+    const k = c.kind;
+    const entry = cached ?? { c, view: makeEnt(k, c.id, c.owner, c.parent), orig: new Float64Array(k.size), parent: null, serial: 0 };
+    c.ve = entry;
+    const view = entry.view;
+    view.parent = c.parent;
+    const vals = this.vals;
+    const n = 3 + k.fields.length;
+    const held = c.held;
+    if (c.local && c.me) {
+      readValues(c.me, k, vals);
+    } else if (held && (held.ackFrame < 0 || call.seen < held.ackFrame)) {
+      for (let i = 0; i < n; i++) vals[i] = held.vals[i] ?? 0;
+      view.parent = held.parent;
+      call.moving = true;
+    } else {
+      const mark = c.raw.mark(call.seen, call.back);
+      const i = held && held.answer && mark < held.answer.stamp ? c.raw.find(held.answer.stamp, held.answer.frame) : -1;
+      if (held && i < 0 && !call.replay) c.held = null;
+      if (i >= 0) c.raw.copy(i, vals);
+      else if (!c.raw.read(call.seen, call.back, vals)) return null;
+      view.parent = vals[n] || null;
+      if (c.raw.n >= 2) {
+        const a = c.raw.n - 1;
+        for (let j = 0; j < 3; j++) if (c.raw.value(a, j) !== c.raw.value(a - 1, j)) call.moving = true;
+      }
+      if (held) call.moving = true;
+    }
+    for (let i = 0; i < k.size; i++) view[k.keys[i] ?? ""] = i < n ? (vals[i] ?? 0) : 0;
+    if (k.computed) this.compute(view, k, call.tick);
+    settle(view, k);
+    readValues(view, k, entry.orig);
+    entry.parent = view.parent;
+    entry.serial = call.serial;
+    call.list[call.count++] = entry;
+    return view;
+  }
+
+  private compute(view: Ent, k: KindSpec, tick: number): void {
+    const at = k.def.at;
+    if (typeof at !== "function") return;
+    const saved = this.call;
+    try {
+      at.call(k.def, view, tick, this.sw);
+    } catch (err) {
+      this.codeFailed(err);
+    }
+    this.call = saved;
+  }
+
+  private overdue(now: number): boolean {
+    if (this.lastEffective <= this.ack) return false;
+    const wait = this.rtt + 2000 / this.spec.up + 150;
+    for (let t = Math.max(this.ack + 1, this.ct - RING + 1); t <= this.lastEffective; t++) {
+      const slot = ((t % RING) + RING) % RING;
+      if (this.ringTick[slot] !== t || !this.ringEff[slot]) continue;
+      return now - (this.ringAt[slot] ?? 0) > wait;
+    }
+    return false;
+  }
+
+  private upload(now: number, force: boolean): void {
+    const resend = this.lastSent > this.ack && this.overdue(now);
+    if (this.lastCmd <= this.lastSent && !force && !resend) return;
+    if (!force && now - this.lastUpAt < 1000 / this.spec.up) return;
+    if (resend) this.lastSent = this.ack;
+    let appOwn = false;
+    for (const c of this.own) if (c.kind.authority === "app") appOwn = true;
+    if (!appOwn) return;
+    const newest = this.lastCmd;
+    if (newest === -Infinity) return;
+    let claim = this.claimDue || now - this.lastClaimAt >= CLAIM_MS;
+    let from = Math.max(this.lastSent + 1, this.ack + 1, newest - UPLOAD_SPAN, this.ct - RING + 2);
+    const max = this.limits().bytes;
+    for (;;) {
+      const frame = this.buildUpload(from, newest, claim);
+      if (!frame) return;
+      if (frame.length > max) {
+        if (claim) claim = false;
+        else if (from >= newest) return;
+        else from += Math.max(1, Math.ceil((newest - from) / 4));
+        continue;
+      }
+      if (!this.out(frame)) return;
+      this.stats.uploads++;
+      this.stats.upBytes += frame.length;
+      this.lastSent = newest;
+      this.lastUpAt = now;
+      if (claim) {
+        this.lastClaimAt = now;
+        this.claimDue = false;
+      }
+      return;
+    }
+  }
+
+  private buildUpload(from: number, newest: number, claim: boolean): Uint8Array | null {
+    const size = this.spec.inputSize;
+    const ticks: number[] = [];
+    for (let t = from; t <= newest; t++) {
+      const slot = ((t % RING) + RING) % RING;
+      if (this.ringTick[slot] === t) ticks.push(t);
+    }
+    const first = ticks[0];
+    if (first === undefined) return null;
+    const firstSlot = ((first % RING) + RING) % RING;
+    const w = new Writer(128);
+    w.u8(UP_COMMANDS);
+    w.u16(first);
+    w.u8(this.gen);
+    let seen = this.ringSeen[firstSlot] ?? 0;
+    let back = this.ringBack[firstSlot] ?? 0;
+    w.u16(Number.isFinite(seen) ? seen : 0);
+    w.u8(back);
+    const runsAt = w.mark();
+    w.u8(0);
+    let runs = 0;
+    let t = first;
+    let i = 0;
+    while (i < ticks.length) {
+      const tick = ticks[i] ?? 0;
+      if (tick > t) {
+        let gap = tick - t;
+        while (gap > 0) {
+          const g = Math.min(127, gap);
+          w.u8(128 | g);
+          runs++;
+          gap -= g;
+        }
+        t = tick;
+      }
+      const slot = ((tick % RING) + RING) % RING;
+      const s2 = this.ringSeen[slot] ?? 0;
+      const b2 = this.ringBack[slot] ?? 0;
+      if (s2 !== seen || b2 !== back) {
+        seen = s2;
+        back = b2;
+        w.u8(0);
+        w.u16(Number.isFinite(seen) ? seen : 0);
+        w.u8(back);
+        runs++;
+      }
+      let n = 1;
+      while (
+        n < 127 &&
+        i + n < ticks.length &&
+        ticks[i + n] === tick + n &&
+        this.ringSeen[((tick + n) % RING + RING) % RING] === seen &&
+        this.ringBack[((tick + n) % RING + RING) % RING] === back &&
+        sameBytes(this.ringIn, slot * size, this.ringIn, (((tick + n) % RING + RING) % RING) * size, size)
+      )
+        n++;
+      w.u8(n);
+      w.bytes(this.ringIn.subarray(slot * size, slot * size + size));
+      runs++;
+      i += n;
+      t = tick + n;
+    }
+    if (runs > 255) return null;
+    w.patch8(runsAt, runs);
+    if (claim) {
+      const app = this.own.filter((c) => c.kind.authority === "app" && c.me);
+      w.u8(app.length);
+      for (const c of app) {
+        const me = c.me;
+        if (!me) continue;
+        w.id(c.id);
+        for (const d of this.spec.dims) w.f32(numValue(me[d]));
+        for (let i = 3; i < c.kind.size; i++) writeKey(w, c.kind, i, numValue(me[c.kind.keys[i] ?? ""]));
+      }
+    }
+    return w.finish();
+  }
+
+  private reportUp(now: number): void {
+    if (now - this.lastReportAt < 1000 / this.spec.up) return;
+    const list: CEnt[] = [];
+    for (const c of this.own) {
+      if (c.kind.authority !== "player" || !c.me) continue;
+      readValues(c.me, c.kind, this.after);
+      if (c.report && sameValues(c.report, this.after, c.report.length)) continue;
+      list.push(c);
+    }
+    if (list.length === 0) return;
+    const w = new Writer(64);
+    w.u8(UP_REPORT);
+    w.u16(Number.isFinite(this.ct) ? this.ct : 0);
+    w.u8(this.gen);
+    w.u8(list.length);
+    for (const c of list) {
+      const me = c.me;
+      if (!me) continue;
+      w.id(c.id);
+      for (const d of this.spec.dims) w.i16(qpos(numValue(me[d]), this.spec.unit));
+      for (let i = 0; i < c.kind.maskBytes; i++) w.u8(i === c.kind.maskBytes - 1 && c.kind.fields.length % 8 ? (1 << c.kind.fields.length % 8) - 1 : 255);
+      for (const f of c.kind.fields) writeField(w, f.type, numValue(me[f.name]), this.spec.unit);
+    }
+    if (!this.out(w.finish())) return;
+    this.lastReportAt = now;
+    this.stats.uploads++;
+    for (const c of list) {
+      const me = c.me;
+      if (!me) continue;
+      const n = 3 + c.kind.fields.length;
+      c.report ??= new Float64Array(n);
+      readValues(me, c.kind, this.after);
+      c.report.set(this.after.subarray(0, n));
+    }
+  }
+
+  private drawAll(now: number, dt: number): void {
+    const target = Math.max(this.baseMargin(), this.lateMax * Math.exp(-(now - this.lateAt) / LATE_DECAY_MS) + 1000 / this.spec.rate + LATE_ROOM);
+    if (this.marginMs < target) this.marginMs = Math.min(target, this.marginMs + dt * MARGIN_GROW);
+    else this.marginMs = Math.max(target, this.marginMs - dt * MARGIN_RATE);
+    this.glideKeep = Math.exp(-dt / GLIDE_MS);
+    this.smooth = 1 - Math.exp(-dt / REMOTE_SMOOTH_MS);
+    const frameId = now;
+    for (const c of this.ents.values()) {
+      if (c.removeAt <= now) {
+        this.ents.delete(c.id);
+        this.gone(c);
+        continue;
+      }
+      this.place(c, now, dt, frameId);
+    }
+    for (const c of this.ents.values()) {
+      if (c.local && c.local.linked !== 0) {
+        const real = this.ents.get(c.local.linked);
+        if (!real || real.clock.now(now) - this.marginMs >= real.firstStamp) {
+          if (real && real.veiled === c.id) {
+            real.glide[0] = c.out.x - real.out.x + (real.glide[0] ?? 0);
+            real.glide[1] = c.out.y - real.out.y + (real.glide[1] ?? 0);
+            real.glide[2] = c.out.z - real.out.z + (real.glide[2] ?? 0);
+            real.veiled = 0;
+            this.bus.emit("add", real.out);
+          }
+          this.removeLocal(c);
+        }
+      }
+    }
+  }
+
+  private place(c: CEnt, now: number, dt: number, frameId: number): void {
+    if (c.drawn === frameId) return;
+    c.drawn = frameId;
+    const k = c.kind;
+    const out = c.out;
+    let lx = 0;
+    let ly = 0;
+    let lz = 0;
+    let vx = 0;
+    let vy = 0;
+    let vz = 0;
+    if (c.pred && c.me) {
+      const p = this.pos;
+      this.render(c, p);
+      lx = p[0] ?? 0;
+      ly = p[1] ?? 0;
+      lz = p[2] ?? 0;
+      const me = c.me;
+      vx = (me.x - (c.prev[0] ?? 0)) / this.spec.dt;
+      vy = (me.y - (c.prev[1] ?? 0)) / this.spec.dt;
+      vz = (me.z - (c.prev[2] ?? 0)) / this.spec.dt;
+      for (const f of k.fields) out.fields[f.name] = numValue(me[f.name]);
+    } else if (c.local && c.me) {
+      lx = c.me.x;
+      ly = c.me.y;
+      lz = c.me.z;
+      for (const f of k.fields) out.fields[f.name] = numValue(c.me[f.name]);
+    } else {
+      const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs;
+      let src = 0;
+      const h = c.disp;
+      const v = this.vals;
+      if (h && h.ackFrame < 0) {
+        src = 1;
+        for (let i = 0; i < 3 + k.fields.length; i++) v[i] = h.vals[i] ?? 0;
+      } else if (h && h.answer && drawAt < h.answer.stamp * this.spec.stepMs) {
+        src = 2;
+        const i = c.raw.find(h.answer.stamp, h.answer.frame);
+        if (i >= 0) c.raw.copy(i, v);
+        else for (let j = 0; j < 3 + k.fields.length; j++) v[j] = h.vals[j] ?? 0;
+      } else {
+        if (h) c.disp = null;
+        c.draw.read(drawAt);
+        v[0] = c.draw.x;
+        v[1] = c.draw.y;
+        v[2] = c.draw.z;
+        vx = c.draw.vx;
+        vy = c.draw.vy;
+        vz = c.draw.vz;
+        let fi = -1;
+        for (let i = c.raw.n - 1; i >= 0; i--) {
+          if (c.raw.stamp(i) * this.spec.stepMs <= drawAt) {
+            fi = i;
+            break;
+          }
+        }
+        if (fi < 0 && c.raw.n > 0) fi = 0;
+        if (fi >= 0) for (let j = 0; j < k.fields.length; j++) v[3 + j] = c.raw.value(fi, 3 + j);
+      }
+      if (k.computed) {
+        const view = (c.calc ??= makeEnt(k, c.id, c.owner, c.parent));
+        view.parent = c.parent;
+        for (const key of k.keys) view[key] = 0;
+        for (let j = 0; j < k.fields.length; j++) {
+          const f = k.fields[j];
+          if (f) view[f.name] = v[3 + j] ?? 0;
+        }
+        this.compute(view, k, this.ct + this.alpha());
+        v[0] = view.x;
+        v[1] = view.y;
+        v[2] = view.z;
+        src = 3;
+      }
+      for (let j = 0; j < k.fields.length; j++) {
+        const f = k.fields[j];
+        if (f) out.fields[f.name] = v[3 + j] ?? 0;
+      }
+      const tx = v[0] ?? 0;
+      const ty = v[1] ?? 0;
+      const tz = v[2] ?? 0;
+      if (c.hasShown && src !== c.source) {
+        const gx = (c.shown[0] ?? 0) - tx;
+        const gy = (c.shown[1] ?? 0) - ty;
+        const gz = (c.shown[2] ?? 0) - tz;
+        if (Math.hypot(gx, gy, gz) <= GLIDE_FAR) {
+          c.glide[0] = gx;
+          c.glide[1] = gy;
+          c.glide[2] = gz;
+        }
+      }
+      c.source = src;
+      if (dt > 0) {
+        const keep = this.glideKeep;
+        for (let i = 0; i < 3; i++) {
+          const g = (c.glide[i] ?? 0) * keep;
+          c.glide[i] = Math.abs(g) < GLIDE_REST ? 0 : g;
+        }
+      }
+      let sx = tx + (c.glide[0] ?? 0);
+      let sy = ty + (c.glide[1] ?? 0);
+      let sz = tz + (c.glide[2] ?? 0);
+      if (src === 0 && c.hasShown && dt > 0 && !k.computed) {
+        const px = c.shown[0] ?? 0;
+        const py = c.shown[1] ?? 0;
+        const pz = c.shown[2] ?? 0;
+        const ex = sx - px;
+        const ey = sy - py;
+        const ez = sz - pz;
+        if (ex * ex + ey * ey + ez * ez <= REMOTE_SNAP * REMOTE_SNAP) {
+          const f = this.smooth;
+          sx = px + (sx - px) * f;
+          sy = py + (sy - py) * f;
+          sz = pz + (sz - pz) * f;
+        }
+      }
+      c.shown[0] = sx;
+      c.shown[1] = sy;
+      c.shown[2] = sz;
+      c.hasShown = c.draw.n > 0 || src !== 0;
+      lx = sx;
+      ly = sy;
+      lz = sz;
+      while (c.cues.length && (c.cues[0]?.at ?? Infinity) <= drawAt) {
+        const cue = c.cues.shift();
+        if (!cue) break;
+        for (let i = 0; i < this.spec.cues.length; i++) {
+          if (cue.bits & (1 << i)) this.bus.emit("cue", { entity: out, name: this.spec.cues[i] ?? "", mine: false });
+        }
+      }
+    }
+    if (c.pred) {
+      c.shown[0] = lx;
+      c.shown[1] = ly;
+      c.shown[2] = lz;
+      c.hasShown = true;
+    }
+    let wx = lx;
+    let wy = ly;
+    let wz = lz;
+    const pid = c.parent;
+    if (pid !== null) {
+      const p = this.ents.get(pid);
+      if (p && p !== c && !p.placing) {
+        c.placing = true;
+        this.place(p, now, dt, frameId);
+        c.placing = false;
+        wx += p.wx;
+        wy += p.wy;
+        wz += p.wz;
+      }
+    }
+    c.wx = wx;
+    c.wy = wy;
+    c.wz = wz;
+    out.x = wx;
+    out.y = wy;
+    out.z = wz;
+    const flat = this.spec.axes === "xy";
+    const speed = flat ? Math.sqrt(vx * vx + vy * vy) : Math.sqrt(vx * vx + vz * vz);
+    out.speed = speed;
+    if (speed > 0.05) out.yaw = flat ? atan2(vy, vx) : atan2(vx, vz);
+  }
+}
+
+export function joinWorld<D>(def: WorldDef<D>, port: ClientPort, opts?: { lag?: number }): ClientWorld<D> {
+  return new Client(def, port, opts);
+}

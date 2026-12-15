@@ -57,6 +57,7 @@ export async function typedClient(): Promise<number> {
   wb.submit("WORD");
   wb.submit("WORD", { aim: 2 });
   wb.playSound("explosion");
+  wb.playSound("valley_step_a", { volume: 0.5, rate: 1.05 });
   wb.playLoop("CLOCK");
   wb.stopLoop("clock");
   wb.setButtons([
@@ -82,6 +83,12 @@ export async function typedClient(): Promise<number> {
   const url: string | null = await wb.avatar(ready.me?.sid ?? "");
   offState();
   return (wb.state?.endsAt ?? 0) - wb.now() + wb.volume + (url ? 1 : 0) + (wb.player("s1")?.name.length ?? 0) + (wb.keys[" "]?.length ?? 0) + window.wb.language.length + wb.options.rounds + named.length + (leave ? 1 : 0) + (duel ? 1 : 0) + (one?.length ?? 0) + (many?.length ?? 0) + (either?.length ?? 0);
+}
+
+export async function wordbombFile(): Promise<number> {
+  const file: ArrayBuffer = await wb.asset("bean");
+  const look: string = wb.me?.look ?? "";
+  return file.byteLength + look.length;
 }
 
 export function explicitClient(game: Wb<{ round: number }>): number {

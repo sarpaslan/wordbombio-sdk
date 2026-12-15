@@ -233,7 +233,7 @@ export class WordBomb extends Emitter<BotEvents> {
     this.commandRegistry.define(def, handler);
   }
 
-  mode<S extends object = Record<string, unknown>, V extends object = Record<string, unknown>, const O extends OptionDefs = {}>(def: ModeDef<O>, handler: ModeHandler<S, V, O>): void {
+  mode<S extends object = Record<string, unknown>, V extends object = Record<string, unknown>, const O extends OptionDefs = {}, D = unknown>(def: ModeDef<O, D>, handler: ModeHandler<S, V, O, D>): void {
     this.modes.define(def, handler);
   }
 
@@ -281,7 +281,9 @@ export class WordBomb extends Emitter<BotEvents> {
       this.emit("realtime.up", undefined);
     });
     rt.on("down", (info) => {
-      if (info.code === REALTIME_CLOSE.BENCHED) {
+      if (info.code === REALTIME_CLOSE.REPLACED || info.code === REALTIME_CLOSE.SUPERSEDED) {
+        this.fail(new WordBombError("REPLACED", "another connection with this key took the live connection over, so this process stopped getting DMs, invites, commands, chat games, watched rooms and bot.words. Run one process per key"));
+      } else if (info.code === REALTIME_CLOSE.BENCHED) {
         this.fail(new WordBombError("RATE_LIMITED", "the server closed the live connection for a minute because this application sent too much", undefined, info.retryInMs));
       } else if (info.code === REALTIME_CLOSE.BOTS_OFF && !this.botsOffTold) {
         this.botsOffTold = true;

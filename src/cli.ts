@@ -5,6 +5,7 @@ import { ENV, readEnv } from "./env.js";
 import { WordBombError } from "./errors.js";
 import { init } from "./init.js";
 import { runMcp } from "./mcp.js";
+import { startPreview } from "./preview.js";
 import { VERSION } from "./version.js";
 
 const HELP = `@wordbombio/sdk ${VERSION}
@@ -14,6 +15,10 @@ usage: npx @wordbombio/sdk <command>
   init [dir]      set up a project: package.json, bot.ts, .env, .mcp.json, AGENTS.md
   whoami          log in with ${ENV.key} and print the application's name and capabilities
   mcp             run the MCP server on stdio so an agent can drive the application
+  preview [dir]   serve a game mode's client folder (default ./client) on 127.0.0.1 with a stand-in wb, to see it without a room
+                  --port n (default 8790), --host file.js (its default export (world, wb) sets up the world), --lag ms,
+                  --players n (1 to 8: you and simulated players who wander),
+                  --file path=local (serve a file or folder at path, like bot.mode's files; repeat it for more)
 
 environment (read from .env in the current folder too):
   ${ENV.key}          your application key from the Applications tab at https://wordbomb.io/bots
@@ -33,6 +38,19 @@ async function main(): Promise<void> {
     case "init":
       console.log(await init(rest[0] ?? "."));
       return;
+    case "preview": {
+      const args = flags(rest);
+      const preview = await startPreview({
+        dir: args.positional[0] ?? "client",
+        port: args.port === undefined ? undefined : Number(args.port),
+        host: args.host,
+        lag: args.lag === undefined ? undefined : Number(args.lag),
+        players: args.players === undefined ? undefined : Number(args.players),
+        files: args.files,
+      });
+      console.log(`previewing ${args.positional[0] ?? "client"} at ${preview.url} (Ctrl+C stops it)`);
+      return;
+    }
     case "whoami": {
       const bot = await WordBomb.connect({ realtime: false });
       const { seat, events, mode } = bot.capabilities;
@@ -48,6 +66,30 @@ async function main(): Promise<void> {
     default:
       console.log(HELP);
   }
+}
+
+function flags(args: readonly string[]): { positional: string[]; port?: string; host?: string; lag?: string; players?: string; files: Record<string, string> } {
+  const out: { positional: string[]; port?: string; host?: string; lag?: string; players?: string; files: Record<string, string> } = { positional: [], files: {} };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    const eq = arg.indexOf("=");
+    const [name, inline] = arg.startsWith("--") ? (eq < 0 ? [arg.slice(2), undefined] : [arg.slice(2, eq), arg.slice(eq + 1)]) : [null, undefined];
+    if (name === null) {
+      out.positional.push(arg);
+      continue;
+    }
+    if (name !== "port" && name !== "host" && name !== "lag" && name !== "players" && name !== "file") throw new WordBombError("INVALID", `preview: unknown option --${name}`);
+    const value = inline ?? args[++i];
+    if (value === undefined) throw new WordBombError("INVALID", `preview: --${name} needs a value`);
+    if (name === "file") {
+      const at = value.indexOf("=");
+      if (at < 1 || at === value.length - 1) throw new WordBombError("INVALID", "preview: --file is path=local, like avatar-toolkit=node_modules/@wordbombio/avatar-toolkit/dist/client");
+      out.files[value.slice(0, at)] = value.slice(at + 1);
+      continue;
+    }
+    out[name] = value;
+  }
+  return out;
 }
 
 main().catch((e: unknown) => {

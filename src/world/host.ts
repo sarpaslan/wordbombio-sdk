@@ -1,0 +1,1742 @@
+import {
+  A_BY,
+  A_OWNER,
+  A_PARENT,
+  A_ZONE,
+  bytesOf,
+  chunk,
+  DOWN_BYTES,
+  DOWN_DELTA,
+  DOWN_FIX,
+  DOWN_SYNC,
+  R_CUES,
+  R_FAR,
+  R_FIELDS,
+  R_PARENT,
+  R_SMALL,
+  Reader,
+  S_ADD,
+  S_DATA,
+  S_DEL,
+  S_FAR,
+  S_REC,
+  S_SMALL,
+  unwrap16,
+  UP_ASK,
+  UP_BYTES,
+  UP_COMMANDS,
+  UP_REPORT,
+  Writer,
+} from "./codec.js";
+import {
+  decodeInput,
+  LATE_MS,
+  makeEnt,
+  makeInput,
+  makeSpec,
+  neutral,
+  numValue,
+  packInput,
+  loops,
+  parentOf,
+  positionOf,
+  qpos,
+  quantField,
+  readExact as readKey,
+  readField,
+  readValues,
+  sameValues,
+  settle,
+  STALL_MS,
+  writeExact as writeKey,
+  writeField,
+  type KindSpec,
+  type Spec,
+} from "./def.js";
+import { Bus } from "./bus.js";
+import { KitState } from "./kit.js";
+import { Trail } from "./trail.js";
+import type {
+  Ent,
+  Point,
+  HostEvents,
+  HostPort,
+  HostStats,
+  HostWorld,
+  Input,
+  SpawnInit,
+  StepWorld,
+  WorldDef,
+} from "./types.js";
+
+const KEEP_MS = 2000;
+const KEEP_MAX = 16384;
+const HOST_TRAIL = 64;
+const MAX_TICKS = 5;
+const KEEP_MAGIC = 0x58;
+const DATA_WARN = KEEP_MAX / 2;
+const WINDOW_MS = 1000;
+const SYNC_GAP_MS = 2000;
+
+interface Held {
+  frame: number;
+  stamp: number;
+}
+
+interface HEnt {
+  id: number;
+  kind: KindSpec;
+  me: Ent;
+  zone: number;
+  stamp: number;
+  born: boolean;
+  removed: boolean;
+  sentQ: Int32Array;
+  sentF: Float64Array;
+  sentParent: number;
+  cues: number;
+  force: boolean;
+  dirty: boolean;
+  trail: Trail;
+  held: Map<string, Held>;
+  awake: boolean;
+  drive: Uint8Array | null;
+  rest: boolean;
+  fixDue: boolean;
+  by: { id: number; c: number; k: number } | null;
+  reportTick: number;
+  placed: number;
+  ve: ViewEntry | null;
+}
+
+interface Audience {
+  key: string;
+  zones: Set<number>;
+  sids: Set<string>;
+  n: number;
+  known: Set<number>;
+}
+
+interface Player {
+  sid: string;
+  last: number;
+  gen: number;
+  seen: number;
+  back: number;
+  heard: number;
+  zones: number[];
+  aud: Audience;
+  askAt: number;
+  syncAt: number;
+  needSync: boolean;
+  owed: boolean;
+  synced: boolean;
+  stale: boolean;
+  warned: boolean;
+  slack: number;
+  slackAt: number;
+  stalled: boolean;
+  ents: Set<HEnt>;
+  order: HEnt[] | null;
+  extraAt: number[];
+}
+
+interface Rec {
+  e: HEnt;
+  q: [number, number, number];
+  f: Float64Array;
+  mask: number;
+  moved: boolean;
+  far: boolean;
+  parent: boolean;
+}
+
+interface ViewEntry {
+  h: HEnt;
+  view: Ent;
+  orig: Float64Array;
+  parent: number | null;
+  n: number;
+  serial: number;
+}
+
+interface StepCall {
+  me: Ent;
+  self: HEnt | null;
+  p: Player | null;
+  tick: number;
+  seen: number;
+  back: number;
+  serial: number;
+  list: ViewEntry[];
+  count: number;
+  cues: number;
+  spawned: number;
+  touched: boolean;
+  data: unknown;
+}
+
+
+class Host<D> implements HostWorld<D> {
+  readonly spec: Spec;
+  readonly stats: HostStats = { frames: 0, bytes: 0, fixes: 0, syncs: 0, commands: 0, dropped: 0, stalls: 0 };
+  private readonly bus = new Bus<HostEvents>();
+  private readonly ents = new Map<number, HEnt>();
+  private readonly players = new Map<string, Player>();
+  private readonly audiences = new Map<string, Audience>();
+  private readonly dirty = new Set<HEnt>();
+  private readonly gone: HEnt[] = [];
+  private readonly kit: KitState;
+  private readonly input: Input;
+  private readonly w = new Writer(512);
+  private readonly before: Float64Array;
+  private readonly after: Float64Array;
+  private readonly readBuf: Float64Array;
+  private readonly neutralBytes: Uint8Array;
+  private readonly t0: number;
+  private base = 0;
+  private nextId = 1;
+  private tickRun = 0;
+  private timer: (() => void) | null = null;
+  private timerAt = Infinity;
+  private lastFlush = -Infinity;
+  private interval: number;
+  private lastKeep = -Infinity;
+  private keepDirty = false;
+  private dataVersions: { tick: number; json: string; value: D | undefined }[] = [];
+  private readonly regive = new Set<number>();
+  private dataDirty = false;
+  private readonly sentAt: number[] = [];
+  private readonly extraAt: number[] = [];
+  private deltaFrames = 1;
+  private keepFree = 0;
+  private partSet = 0;
+  private call: StepCall | null = null;
+  private readonly calls: StepCall;
+  private disposed = false;
+  private readonly sw: StepWorld<unknown>;
+  private readonly failures = new Set<string>();
+  private serial = 0;
+  private dataWarned = false;
+  private keepFull = false;
+  private restored: Set<HEnt> | null = null;
+  private keptPresent: Set<string> | null = null;
+
+  constructor(def: WorldDef<D>, private readonly port: HostPort) {
+    this.spec = makeSpec(def);
+    this.kit = new KitState(this.spec);
+    this.input = makeInput(this.spec);
+    let size = 3;
+    for (const k of this.spec.kinds) size = Math.max(size, k.size);
+    this.before = new Float64Array(size);
+    this.after = new Float64Array(size);
+    this.readBuf = new Float64Array(size + 1);
+    this.neutralBytes = new Uint8Array(this.spec.inputSize);
+    this.interval = 1000 / this.spec.rate;
+    this.t0 = port.now();
+    this.sw = this.makeStepWorld();
+    this.calls = { me: { id: 0, kind: "", owner: null, parent: null, x: 0, y: 0, z: 0 }, self: null, p: null, tick: 0, seen: 0, back: 0, serial: 0, list: [], count: 0, cues: 0, spawned: 0, touched: false, data: undefined };
+    const kept = port.kept();
+    if (kept && kept.length > 0) {
+      try {
+        this.load(kept);
+      } catch (e) {
+        this.bus.emit("error", e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+    this.tickRun = this.tick;
+    this.schedule();
+  }
+
+  get tick(): number {
+    return this.base + Math.floor((this.port.now() - this.t0) / this.spec.stepMs + 1e-6);
+  }
+
+  get data(): D | undefined {
+    return this.dataVersions[this.dataVersions.length - 1]?.value;
+  }
+
+  set data(value: D | undefined) {
+    const json = value === undefined ? undefined : JSON.stringify(value);
+    const parsed: D | undefined = json === undefined ? undefined : JSON.parse(json);
+    if (json !== undefined && !this.dataWarned && json.length * 3 > DATA_WARN) {
+      const size = new TextEncoder().encode(json).length;
+      if (size > DATA_WARN) {
+        this.dataWarned = true;
+        console.warn(`[wordbomb world] world.data is ${size} bytes as JSON, over half of the ${KEEP_MAX} bytes a world can keep with its entities; past ${KEEP_MAX} the world can't be kept and won't resume after your process restarts`);
+      }
+    }
+    const tick = this.tick;
+    this.dataVersions = this.dataVersions.filter((v) => v.tick >= tick - this.lateTicks() && v.tick < tick);
+    this.dataVersions.push({ tick, json: json ?? "", value: parsed });
+    this.dataDirty = true;
+    this.keepDirty = true;
+    for (const e of this.ents.values()) if (e.kind.def.tick) this.wakeEnt(e);
+    this.schedule();
+  }
+
+  private limits(): { frames: number; bytes: number } {
+    const l = this.port.limits();
+    return { frames: Math.max(1, l.frames || 60), bytes: Math.max(64, l.bytes || 4096) };
+  }
+
+  private lateTicks(): number {
+    return Math.ceil(LATE_MS / this.spec.stepMs);
+  }
+
+  private readonly up = (id: number): number | null => {
+    const e = this.ents.get(id);
+    return e && !e.removed ? e.me.parent : null;
+  };
+
+  private codeFailed(err: unknown): void {
+    const e = err instanceof Error ? err : new Error(String(err));
+    const key = `${e.name}: ${e.message}`;
+    if (this.failures.has(key)) return;
+    if (this.failures.size >= 32) this.failures.clear();
+    this.failures.add(key);
+    this.bus.emit("error", e);
+  }
+
+  on<K extends keyof HostEvents>(event: K, fn: (payload: HostEvents[K]) => void): () => void {
+    return this.bus.on(event, fn);
+  }
+
+  join(sid: string): void {
+    if (this.disposed || this.players.has(sid)) return;
+    const aud = this.audienceFor([]);
+    aud.sids.add(sid);
+    const p: Player = {
+      sid,
+      last: -Infinity,
+      gen: 0,
+      seen: -Infinity,
+      back: 0,
+      heard: this.port.now(),
+      zones: [],
+      aud,
+      askAt: -Infinity,
+      syncAt: -Infinity,
+      needSync: false,
+      owed: false,
+      synced: false,
+      stale: false,
+      warned: false,
+      slack: 0,
+      slackAt: 0,
+      stalled: false,
+      ents: new Set(),
+      order: null,
+      extraAt: [],
+    };
+    for (const e of this.ents.values()) if (e.me.owner === sid && !e.removed) p.ents.add(e);
+    this.players.set(sid, p);
+    this.keepDirty = true;
+    this.schedule();
+  }
+
+  leave(sid: string): void {
+    const p = this.players.get(sid);
+    if (!p) return;
+    this.players.delete(sid);
+    this.leaveAudience(p);
+    for (const e of this.ents.values()) e.held.delete(sid);
+    this.keepDirty = true;
+    this.schedule();
+  }
+
+  private leaveAudience(p: Player): void {
+    p.aud.sids.delete(p.sid);
+    if (p.aud.sids.size === 0) this.audiences.delete(p.aud.key);
+  }
+
+  private audienceFor(zones: readonly number[]): Audience {
+    const list = [...new Set(zones.filter((z) => Number.isInteger(z) && z > 0 && z < 256))].sort((a, b) => a - b);
+    const key = list.join(",");
+    let aud = this.audiences.get(key);
+    if (!aud) {
+      aud = { key, zones: new Set(list), sids: new Set(), n: 0, known: new Set() };
+      for (const e of this.ents.values()) if (e.born && !e.removed && this.visible(e, aud)) aud.known.add(e.id);
+      this.audiences.set(key, aud);
+    }
+    return aud;
+  }
+
+  private visible(e: HEnt, aud: Audience): boolean {
+    return e.zone === 0 || aud.zones.has(e.zone);
+  }
+
+  zone(sid: string, zones: readonly number[]): void {
+    const p = this.players.get(sid);
+    if (!p) return;
+    this.leaveAudience(p);
+    p.zones = [...zones];
+    p.aud = this.audienceFor(zones);
+    p.aud.sids.add(sid);
+    p.needSync = true;
+    this.schedule();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.timer?.();
+    this.timer = null;
+    this.timerAt = Infinity;
+    this.players.clear();
+    this.ents.clear();
+    this.dirty.clear();
+  }
+
+  private ent(target: Ent | number): HEnt | null {
+    const id = typeof target === "number" ? target : target.id;
+    const e = this.ents.get(id);
+    return e && !e.removed ? e : null;
+  }
+
+  get(id: number): Ent | null {
+    return this.ent(id)?.me ?? null;
+  }
+
+  position(target: Ent | number, out?: Point): Point | null {
+    const e = this.ent(target);
+    if (!e) return null;
+    return positionOf(e.me, out ?? { x: 0, y: 0, z: 0 }, (id) => this.get(id));
+  }
+
+  all(kind?: string): Ent[] {
+    const out: Ent[] = [];
+    for (const e of this.ents.values()) if (!e.removed && (kind === undefined || e.kind.name === kind)) out.push(e.me);
+    return out;
+  }
+
+  spawn(kind: string, init: SpawnInit = {}): Ent {
+    const back = this.reclaim(kind, init.owner);
+    if (back) return back.me;
+    const e = this.create(kind, init, null);
+    if (!e) throw new RangeError(`world has no kind "${kind}" or no free id`);
+    this.schedule();
+    return e.me;
+  }
+
+  private reclaim(kind: string, owner: unknown): HEnt | null {
+    if (!this.restored) return null;
+    const who = typeof owner === "string" ? owner : null;
+    for (const e of this.restored) {
+      if (e.removed || e.me.owner !== who || e.kind.name !== kind) continue;
+      this.restored.delete(e);
+      return e;
+    }
+    return null;
+  }
+
+  private settleResume(): void {
+    const present = this.keptPresent;
+    this.restored = null;
+    this.keptPresent = null;
+    if (!present) return;
+    for (const e of [...this.ents.values()]) {
+      const owner = e.me.owner;
+      if (!e.removed && owner && present.has(owner) && !this.players.has(owner)) this.kill(e);
+    }
+  }
+
+  private create(kind: string, init: SpawnInit, by: HEnt["by"]): HEnt | null {
+    const k = this.spec.kindMap.get(kind);
+    if (!k || this.ents.size >= 32766) return null;
+    let id = this.nextId;
+    while (this.ents.has(id)) id = id >= 32767 ? 1 : id + 1;
+    this.nextId = id >= 32767 ? 1 : id + 1;
+    const owner = typeof init.owner === "string" ? init.owner : null;
+    const asked = typeof init.parent === "number" && init.parent > 0 ? init.parent : null;
+    const parentId = asked !== null && loops(id, asked, this.up) ? null : asked;
+    const me = makeEnt(k, id, owner, parentId);
+    for (const key of k.keys) {
+      const v = init[key];
+      if (typeof v === "number") me[key] = v;
+    }
+    settle(me, k);
+    const e: HEnt = {
+      id,
+      kind: k,
+      me,
+      zone: typeof init.zone === "number" && init.zone > 0 && init.zone < 256 ? Math.floor(init.zone) : 0,
+      stamp: this.tick,
+      born: false,
+      removed: false,
+      sentQ: new Int32Array(3),
+      sentF: new Float64Array(k.fields.length),
+      sentParent: 0,
+      cues: 0,
+      force: false,
+      dirty: true,
+      trail: new Trail(HOST_TRAIL, k.fields.length),
+      held: new Map(),
+      awake: typeof k.def.tick === "function",
+      drive: null,
+      rest: true,
+      fixDue: false,
+      by,
+      reportTick: -Infinity,
+      placed: this.tick,
+      ve: null,
+    };
+    this.ents.set(id, e);
+    this.dirty.add(e);
+    this.keepDirty = true;
+    if (owner) this.own(e, owner);
+    return e;
+  }
+
+  private own(e: HEnt, sid: string): void {
+    const p = this.players.get(sid);
+    if (p) {
+      p.ents.add(e);
+      p.order = null;
+    }
+    if (!e.kind.controlled) return;
+    e.fixDue = true;
+    if (p && Number.isFinite(p.last)) e.stamp = Math.min(e.stamp, p.last);
+  }
+
+  private unown(sid: string, e: HEnt): void {
+    const p = this.players.get(sid);
+    if (!p) return;
+    p.ents.delete(e);
+    p.order = null;
+  }
+
+  private order(p: Player): HEnt[] {
+    p.order ??= [...p.ents].sort((a, b) => a.id - b.id);
+    return p.order;
+  }
+
+  remove(target: Ent | number): void {
+    const e = this.ent(target);
+    if (!e) return;
+    this.kill(e);
+    this.schedule();
+  }
+
+  private kill(e: HEnt): void {
+    e.removed = true;
+    this.dirty.delete(e);
+    this.gone.push(e);
+    this.keepDirty = true;
+    if (e.me.owner) this.unown(e.me.owner, e);
+    for (const other of this.ents.values()) if (other.me.parent === e.id && !other.removed) this.unparent(other, e);
+  }
+
+  private unparent(child: HEnt, parent: HEnt): void {
+    child.me.x = Math.fround(child.me.x + parent.me.x);
+    child.me.y = Math.fround(child.me.y + parent.me.y);
+    child.me.z = Math.fround(child.me.z + parent.me.z);
+    const up = parent.me.parent;
+    const grand = up !== null && up !== child.id ? this.ent(up) : null;
+    child.me.parent = grand ? grand.id : null;
+    this.touch(child, true);
+  }
+
+  drop(sid: string): void {
+    for (const e of [...this.ents.values()]) if (!e.removed && e.me.owner === sid) this.kill(e);
+    this.schedule();
+  }
+
+  give(target: Ent | number, sid: string | null): void {
+    const e = this.ent(target);
+    if (!e) return;
+    const old = e.me.owner;
+    if (old === sid) return;
+    if (old) this.unown(old, e);
+    Reflect.set(e.me, "owner", sid);
+    e.rest = true;
+    e.fixDue = false;
+    e.reportTick = -Infinity;
+    e.placed = this.tick;
+    if (sid) this.own(e, sid);
+    e.held.clear();
+    this.regive.add(e.id);
+    e.dirty = true;
+    this.dirty.add(e);
+    this.keepDirty = true;
+    this.schedule();
+  }
+
+  drive(target: Ent | number, input: Input | null): void {
+    const e = this.ent(target);
+    if (!e) return;
+    if (!input) e.drive = null;
+    else {
+      const b = new Uint8Array(this.spec.inputSize);
+      packInput(this.spec, input, b, 0);
+      e.drive = b;
+      e.rest = false;
+    }
+    this.schedule();
+  }
+
+  set(target: Ent | number, values: Record<string, number | null>): void {
+    const e = this.ent(target);
+    if (!e) return;
+    for (const [k, v] of Object.entries(values)) {
+      if (k === "parent") {
+        const p = typeof v === "number" && v > 0 ? v : null;
+        if (p !== null && loops(e.id, p, this.up)) this.codeFailed(new RangeError(`world.set: entity ${p} can't be the parent of ${e.id}, which it carries`));
+        else e.me.parent = p;
+      }
+      else if (e.kind.keys.includes(k) && typeof v === "number") e.me[k] = v;
+    }
+    settle(e.me, e.kind);
+    this.touch(e, true);
+    this.schedule();
+  }
+
+  wake(target: Ent | number): void {
+    const e = this.ent(target);
+    if (!e) return;
+    this.wakeEnt(e);
+    this.schedule();
+  }
+
+  private wakeEnt(e: HEnt): void {
+    if (typeof e.kind.def.tick === "function" && !e.me.owner) e.awake = true;
+  }
+
+  private touch(e: HEnt, external: boolean): void {
+    e.dirty = true;
+    this.dirty.add(e);
+    this.keepDirty = true;
+    this.wakeEnt(e);
+    if (!e.me.owner || !e.kind.controlled) e.stamp = Math.max(e.stamp, this.tick);
+    if (external && e.me.owner && e.kind.controlled) e.fixDue = true;
+  }
+
+  send(data: Uint8Array, to?: readonly string[]): boolean {
+    const frame = new Uint8Array(data.length + 1);
+    frame[0] = DOWN_BYTES;
+    frame.set(data, 1);
+    if (frame.length > this.limits().bytes) return false;
+    if (!this.take(1)) return false;
+    return this.out(frame, to);
+  }
+
+  private take(k: number, p?: Player): boolean {
+    const now = this.port.now();
+    const max = this.limits().frames;
+    const sent = this.sentAt;
+    prune(sent, now);
+    if (sent.length + k + (p ? this.keepFree : 0) > max) return false;
+    if (p) {
+      const all = this.extraAt;
+      const own = p.extraAt;
+      prune(all, now);
+      prune(own, now);
+      const cap = max - Math.min(Math.ceil(max / 2), this.spec.rate * this.deltaFrames);
+      if (all.length > 0 && all.length + k > cap) return false;
+      if (own.length > 0 && own.length + k > Math.max(2, Math.floor(cap / this.players.size))) return false;
+      for (let i = 0; i < k; i++) {
+        all.push(now);
+        own.push(now);
+      }
+    }
+    for (let i = 0; i < k; i++) sent.push(now);
+    return true;
+  }
+
+  private out(frame: Uint8Array, to?: readonly string[]): boolean {
+    const ok = this.port.send(frame, to);
+    if (ok) {
+      this.stats.frames++;
+      this.stats.bytes += frame.length;
+    }
+    return ok;
+  }
+
+  private sendPayload(payload: Uint8Array, to?: readonly string[], p?: Player): boolean {
+    const frames = chunk(payload, this.limits().bytes, this.partSet);
+    if (frames.length === 0) return false;
+    if (!this.take(frames.length, p)) return false;
+    if (frames.length > 1) this.partSet = (this.partSet + 1) & 255;
+    for (const f of frames) if (!this.out(f, to)) return false;
+    return true;
+  }
+
+  receive(sid: string, raw: Uint8Array | ArrayBuffer): void {
+    if (this.disposed) return;
+    const p = this.players.get(sid);
+    if (!p) return;
+    const data = bytesOf(raw);
+    if (data.length === 0) return;
+    const kind = data[0];
+    try {
+      if (kind === UP_COMMANDS) this.commands(p, new Reader(data));
+      else if (kind === UP_REPORT) this.reports(p, new Reader(data));
+      else if (kind === UP_ASK) this.ask(p, new Reader(data));
+      else if (kind === UP_BYTES) this.bus.emit("bytes", { sid, data: data.slice(1) });
+    } catch (e) {
+      this.stats.dropped++;
+      if (!(e instanceof RangeError)) this.bus.emit("error", e instanceof Error ? e : new Error(String(e)));
+    }
+    this.schedule();
+  }
+
+  private ask(p: Player, r: Reader): void {
+    r.u8();
+    const shape = r.u32();
+    const now = this.port.now();
+    if (shape !== this.spec.shape) {
+      if (!p.warned) this.bus.emit("error", new Error(`world definition of ${p.sid} does not match the app's; restart the app or reload the client`));
+      p.warned = true;
+      p.stale = true;
+      if (now - p.askAt < 1000) return;
+      p.askAt = now;
+      this.refuse(p);
+      return;
+    }
+    p.stale = false;
+    if (now - p.askAt < 1000 || now - p.syncAt < SYNC_GAP_MS) return;
+    p.askAt = now;
+    p.needSync = true;
+  }
+
+  private refuse(p: Player): void {
+    const w = new Writer(16);
+    w.u8(DOWN_SYNC);
+    w.u8(0);
+    w.u32(this.tick);
+    w.u32(this.spec.shape);
+    w.u32(this.spec.source);
+    if (this.take(1, p)) this.out(w.finish(), [p.sid]);
+  }
+
+  private unsynced(p: Player): boolean {
+    if (p.synced) return false;
+    const now = this.port.now();
+    if (!p.stale && now - p.askAt >= 1000) {
+      p.askAt = now;
+      p.needSync = true;
+    }
+    return true;
+  }
+
+  private commands(p: Player, r: Reader): void {
+    if (this.unsynced(p)) return;
+    r.u8();
+    const now = this.tick;
+    const late = now - this.lateTicks();
+    let t = unwrap16(r.u16(), now);
+    const gen = r.u8();
+    let seen = Math.max(late, Math.min(now, unwrap16(r.u16(), now)));
+    let back = Math.min(r.u8(), seen - late);
+    const runs = r.u8();
+    p.heard = this.port.now();
+    if (seen > p.seen) p.seen = seen;
+    p.back = back;
+    const size = this.spec.inputSize;
+    let ran = 0;
+    let i = 0;
+    for (; i < runs && t <= now + 2; i++) {
+      const n = r.u8();
+      if (n & 128) {
+        t += n & 127;
+        continue;
+      }
+      if (n === 0) {
+        seen = Math.max(late, Math.min(now, unwrap16(r.u16(), now)));
+        back = Math.min(r.u8(), seen - late);
+        if (seen > p.seen) p.seen = seen;
+        p.back = back;
+        continue;
+      }
+      const bytes = r.bytes(size);
+      for (let k = 0; k < n; k++, t++) {
+        if (t <= p.last) continue;
+        if (t < late || t > now + 2) {
+          this.stats.dropped++;
+          if (t > now + 2) break;
+          continue;
+        }
+        p.last = t;
+        this.stats.commands++;
+        ran++;
+        for (const e of this.order(p)) {
+          if (e.removed || !e.kind.controlled || e.kind.authority !== "app") continue;
+          this.runStep(e, p, t, bytes, seen, back);
+        }
+      }
+    }
+    if (i === runs && r.left() > 0) {
+      const count = r.u8();
+      for (let j = 0; j < count; j++) this.claim(p, r, gen);
+    }
+    if (p.stalled && ran > 0) {
+      p.stalled = false;
+      for (const e of p.ents) if (e.kind.controlled && e.kind.authority === "app") e.fixDue = true;
+    }
+  }
+
+  private claim(p: Player, r: Reader, gen: number): void {
+    const id = r.id();
+    const e = this.ents.get(id);
+    const k = e?.kind;
+    const spec = this.spec;
+    const vals = this.readBuf;
+    if (!e || !k) throw new RangeError("claim for an unknown entity");
+    vals[0] = 0;
+    vals[1] = 0;
+    vals[2] = 0;
+    for (const d of spec.dims) vals[d === "x" ? 0 : d === "y" ? 1 : 2] = r.f32();
+    for (let i = 0; i < k.fields.length + k.own.length; i++) vals[3 + i] = readKey(r, k, 3 + i);
+    if (gen !== p.gen || e.removed || e.me.owner !== p.sid) return;
+    readValues(e.me, k, this.after);
+    let far = 0;
+    for (let i = 0; i < k.size; i++) far = Math.max(far, Math.abs((vals[i] ?? 0) - (this.after[i] ?? 0)));
+    if (far <= spec.unit) return;
+    let pos = 0;
+    for (let i = 0; i < 3; i++) pos = Math.max(pos, Math.abs((vals[i] ?? 0) - (this.after[i] ?? 0)));
+    let rest = 0;
+    for (let i = 3; i < k.size; i++) rest = Math.max(rest, Math.abs((vals[i] ?? 0) - (this.after[i] ?? 0)));
+    if (k.slack > 0 && rest <= spec.unit && pos <= k.slack) {
+      const now = this.port.now();
+      p.slack = Math.max(0, p.slack - ((now - p.slackAt) / 1000) * 2 * k.slack);
+      p.slackAt = now;
+      if (p.slack + pos <= 2 * k.slack) {
+        p.slack += pos;
+        e.me.x = vals[0] ?? 0;
+        e.me.y = vals[1] ?? 0;
+        e.me.z = vals[2] ?? 0;
+        settle(e.me, k);
+        e.dirty = true;
+        this.dirty.add(e);
+        return;
+      }
+    }
+    e.fixDue = true;
+  }
+
+  private reports(p: Player, r: Reader): void {
+    if (this.unsynced(p)) return;
+    r.u8();
+    const now = this.tick;
+    const t = unwrap16(r.u16(), now);
+    const gen = r.u8();
+    const count = r.u8();
+    p.heard = this.port.now();
+    const spec = this.spec;
+    for (let i = 0; i < count; i++) {
+      const id = r.id();
+      const e = this.ents.get(id);
+      if (!e) throw new RangeError("report for an unknown entity");
+      const k = e.kind;
+      const pos = [0, 0, 0];
+      for (const d of spec.dims) pos[d === "x" ? 0 : d === "y" ? 1 : 2] = r.i16() * spec.unit;
+      const mask = this.readMask(r, k);
+      const fields: number[] = [];
+      for (let j = 0; j < k.fields.length; j++) {
+        const f = k.fields[j];
+        if (f && mask & (1 << j)) fields[j] = readField(r, f.type, spec.unit);
+      }
+      if (gen !== p.gen || e.removed || e.me.owner !== p.sid || k.authority !== "player") continue;
+      if (t <= e.reportTick || t < now - this.lateTicks() || t > now + 2) continue;
+      const next = makeEnt(k, e.id, e.me.owner, e.me.parent);
+      readValues(e.me, k, this.before);
+      for (let j = 0; j < k.size; j++) next[k.keys[j] ?? ""] = this.before[j] ?? 0;
+      next.x = pos[0] ?? 0;
+      next.y = pos[1] ?? 0;
+      next.z = pos[2] ?? 0;
+      for (let j = 0; j < k.fields.length; j++) {
+        const f = k.fields[j];
+        const v = fields[j];
+        if (f && v !== undefined) next[f.name] = v;
+      }
+      if (!this.allowed(e, next, t)) {
+        e.fixDue = true;
+        continue;
+      }
+      const prevTick = e.reportTick;
+      e.reportTick = t;
+      for (const key of k.keys) e.me[key] = next[key] ?? 0;
+      settle(e.me, k);
+      readValues(e.me, k, this.after);
+      if (prevTick === -Infinity || !sameValues(this.before, this.after, k.size)) {
+        e.stamp = t;
+        e.dirty = true;
+        this.dirty.add(e);
+        this.keepDirty = true;
+      }
+    }
+  }
+
+  private allowed(e: HEnt, next: Ent, t: number): boolean {
+    const k = e.kind;
+    const limit = k.def.limit;
+    const data = this.dataAt(t);
+    if (typeof limit === "function") {
+      this.beginCall(next, e, null, t, t, 0, data);
+      try {
+        return Boolean(limit.call(k.def, e.me, next, this.sw));
+      } finally {
+        this.call = null;
+      }
+    }
+    if (k.speed === Infinity) return true;
+    const ticks = Math.max(1, t - (e.reportTick === -Infinity ? e.placed : e.reportTick));
+    const dx = next.x - e.me.x;
+    const dy = next.y - e.me.y;
+    const dz = next.z - e.me.z;
+    const reach = k.speed * this.spec.dt * ticks + 2 * this.spec.unit;
+    return dx * dx + dy * dy + dz * dz <= reach * reach;
+  }
+
+  private readMask(r: Reader, k: KindSpec): number {
+    let mask = 0;
+    for (let i = 0; i < k.maskBytes; i++) mask |= r.u8() << (i * 8);
+    return mask >>> 0;
+  }
+
+  private dataAt(tick: number): D | undefined {
+    const list = this.dataVersions;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const v = list[i];
+      if (v && v.tick <= tick) return v.value;
+    }
+    return list[0]?.value;
+  }
+
+  private beginCall(me: Ent, self: HEnt | null, p: Player | null, tick: number, seen: number, back: number, data: unknown): StepCall {
+    const call = this.calls;
+    call.me = me;
+    call.self = self;
+    call.p = p;
+    call.tick = tick;
+    call.seen = seen;
+    call.back = back;
+    call.serial = ++this.serial;
+    call.count = 0;
+    call.cues = 0;
+    call.spawned = 0;
+    call.touched = false;
+    call.data = data;
+    this.call = call;
+    this.kit.begin(tick, me.id);
+    return call;
+  }
+
+  private runStep(e: HEnt, p: Player | null, t: number, bytes: Uint8Array, seen: number, back: number): boolean {
+    const k = e.kind;
+    const step = k.def.step;
+    if (typeof step !== "function") return false;
+    readValues(e.me, k, this.before);
+    const parentBefore = e.me.parent;
+    decodeInput(this.spec, bytes, 0, this.input);
+    const call = this.beginCall(e.me, e, p, t, seen, back, this.dataAt(t));
+    try {
+      step.call(k.def, e.me, this.input, this.sw);
+    } catch (err) {
+      this.codeFailed(err);
+    }
+    const busy = this.kit.busy;
+    settle(e.me, k);
+    this.endCall(call);
+    if (e.me.parent !== parentBefore && loops(e.id, e.me.parent, this.up)) e.me.parent = parentBefore;
+    const { cues, touched, spawned } = call;
+    readValues(e.me, k, this.after);
+    const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== e.me.parent;
+    if (e.me.owner) e.stamp = t;
+    if (changed || cues || touched || spawned) {
+      e.dirty = true;
+      this.dirty.add(e);
+      this.keepDirty = true;
+      if (touched || cues || spawned || p) e.force = true;
+    }
+    e.rest = !changed && neutral(bytes, 0, bytes.length) && !touched && !cues && !busy;
+    this.cues(e, cues, p ? p.sid : null, t);
+    return changed;
+  }
+
+  private endCall(call: StepCall): void {
+    this.call = null;
+    for (let i = 0; i < call.count; i++) {
+      const v = call.list[i];
+      if (!v) continue;
+      const h = v.h;
+      if (h.removed) continue;
+      const k = h.kind;
+      settle(v.view, k);
+      readValues(v.view, k, this.after);
+      const n = v.n;
+      let diff = v.parent !== v.view.parent;
+      for (let i = 0; i < n && !diff; i++) if (this.after[i] !== v.orig[i]) diff = true;
+      if (!diff) continue;
+      for (let i = 0; i < n; i++) if (this.after[i] !== v.orig[i]) h.me[k.keys[i] ?? ""] = this.after[i] ?? 0;
+      if (v.parent !== v.view.parent && !loops(h.id, v.view.parent, this.up)) h.me.parent = v.view.parent;
+      call.touched = true;
+      const sid = call.p?.sid ?? null;
+      this.touch(h, sid === null || h.me.owner !== sid);
+      if (sid) h.held.set(sid, { frame: -1, stamp: 0 });
+    }
+  }
+
+  private cues(self: HEnt, cues: number, sid: string | null, tick: number): void {
+    if (!cues) return;
+    self.cues |= cues;
+    for (let i = 0; i < this.spec.cues.length; i++) {
+      if (cues & (1 << i)) this.bus.emit("cue", { entity: self.me, name: this.spec.cues[i] ?? "", sid, tick });
+    }
+  }
+
+  private makeStepWorld(): StepWorld<unknown> {
+    const host = this;
+    return {
+      get tick(): number {
+        return host.call?.tick ?? host.tick;
+      },
+      get dt(): number {
+        return host.spec.dt;
+      },
+      get data(): unknown {
+        return host.call ? host.call.data : host.dataAt(host.tick);
+      },
+      get kit() {
+        return host.kit;
+      },
+      get app(): boolean {
+        return true;
+      },
+      get: (id) => this.view(id),
+      all: (kind) => {
+        const out: Ent[] = [];
+        for (const e of this.ents.values()) {
+          if (e.removed || (kind !== undefined && e.kind.name !== kind)) continue;
+          const v = this.view(e.id);
+          if (v) out.push(v);
+        }
+        return out;
+      },
+      each: (kind, fn) => {
+        if (!this.call) return;
+        for (const e of this.ents.values()) {
+          if (e.removed || (kind !== null && kind !== undefined && e.kind.name !== kind)) continue;
+          const v = this.view(e.id);
+          if (v && fn(v) === true) return;
+        }
+      },
+      position: (entity, out) => positionOf(entity, out ?? { x: 0, y: 0, z: 0 }, (id) => this.view(id)),
+      cue: (name) => {
+        const i = this.spec.cueIndex.get(name);
+        if (i !== undefined && this.call) this.call.cues |= 1 << i;
+      },
+      spawn: (kind, init) => {
+        const call = this.call;
+        if (!call) return null;
+        const e = this.create(kind, init ?? {}, call.p && call.self ? { id: call.self.id, c: call.tick, k: call.spawned } : null);
+        if (!e) return null;
+        call.spawned++;
+        if (call.p) e.held.set(call.p.sid, { frame: -1, stamp: 0 });
+        return e.me;
+      },
+      remove: (target) => {
+        const call = this.call;
+        const e = this.ent(target);
+        if (!e || !call) return;
+        if (call.self === e) return;
+        this.kill(e);
+        call.touched = true;
+      },
+    };
+  }
+
+  private view(id: number | null | undefined): Ent | null {
+    const call = this.call;
+    if (id === null || id === undefined || !call) return null;
+    if (id === call.me.id) return call.me;
+    const h = this.ents.get(id);
+    if (!h || h.removed) return null;
+    const p = call.p;
+    if (p && !this.visible(h, p.aud)) return null;
+    const cached = h.ve;
+    if (cached && cached.serial === call.serial) return cached.view;
+    const k = h.kind;
+    const entry = cached ?? { h, view: makeEnt(k, h.id, h.me.owner, h.me.parent), orig: new Float64Array(k.size), parent: null, n: 0, serial: 0 };
+    h.ve = entry;
+    const view = entry.view;
+    if (view.owner !== h.me.owner) Reflect.set(view, "owner", h.me.owner);
+    view.parent = h.me.parent;
+    const vals = this.readBuf;
+    const held = p ? h.held.get(p.sid) : undefined;
+    const mark = p ? h.trail.mark(call.seen, call.back) : 0;
+    let n = 3 + k.fields.length;
+    if (!p || h.me.owner === p.sid) {
+      readValues(h.me, k, vals);
+      n = k.size;
+    } else if (held && (held.frame < 0 || call.seen < held.frame)) {
+      readValues(h.me, k, vals);
+    } else if (held && mark < held.stamp) {
+      const i = h.trail.find(held.stamp, held.frame);
+      if (i >= 0) {
+        h.trail.copy(i, vals);
+        view.parent = vals[3 + k.fields.length] || null;
+      } else readValues(h.me, k, vals);
+    } else {
+      if (held) h.held.delete(p.sid);
+      if (!h.trail.read(call.seen, call.back, vals)) return null;
+      view.parent = vals[3 + k.fields.length] || null;
+    }
+    for (let i = 0; i < k.size; i++) view[k.keys[i] ?? ""] = i < n ? (vals[i] ?? 0) : 0;
+    if (k.computed) this.compute(view, k, call.tick);
+    settle(view, k);
+    readValues(view, k, entry.orig);
+    entry.parent = view.parent;
+    entry.n = n;
+    entry.serial = call.serial;
+    call.list[call.count++] = entry;
+    return view;
+  }
+
+  private compute(view: Ent, k: KindSpec, tick: number): void {
+    const at = k.def.at;
+    if (typeof at !== "function") return;
+    const saved = this.call;
+    try {
+      at.call(k.def, view, tick, this.sw);
+    } catch (err) {
+      this.codeFailed(err);
+    }
+    this.call = saved;
+    settle(view, k);
+  }
+
+  private runTick(e: HEnt, tick: number): void {
+    const k = e.kind;
+    const fn = k.def.tick;
+    if (typeof fn !== "function") {
+      e.awake = false;
+      return;
+    }
+    readValues(e.me, k, this.before);
+    const parentBefore = e.me.parent;
+    const call = this.beginCall(e.me, e, null, tick, tick, 0, this.dataAt(tick));
+    try {
+      fn.call(k.def, e.me, this.sw);
+    } catch (err) {
+      this.codeFailed(err);
+    }
+    const busy = this.kit.busy;
+    settle(e.me, k);
+    this.endCall(call);
+    if (e.me.parent !== parentBefore && loops(e.id, e.me.parent, this.up)) e.me.parent = parentBefore;
+    const { cues, touched } = call;
+    readValues(e.me, k, this.after);
+    const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== e.me.parent;
+    if (changed || cues || touched) {
+      e.stamp = Math.max(e.stamp, tick);
+      e.dirty = true;
+      this.dirty.add(e);
+      this.keepDirty = true;
+    } else if (!busy) e.awake = false;
+    this.cues(e, cues, null, tick);
+  }
+
+  private worldTick(tick: number): void {
+    const now = this.port.now();
+    for (const e of this.ents.values()) {
+      if (e.removed) continue;
+      if (e.drive) {
+        if (e.rest && neutral(e.drive, 0, e.drive.length)) continue;
+        const owner = e.me.owner;
+        if (!owner) e.stamp = tick;
+        this.runStep(e, null, tick, e.drive, tick, 0);
+        if (!owner) e.stamp = tick;
+        continue;
+      }
+      if (e.awake && !e.me.owner) this.runTick(e, tick);
+    }
+    for (const p of this.players.values()) {
+      if (now - p.heard < STALL_MS) continue;
+      let moving = false;
+      for (const e of p.ents) if (!e.removed && !e.rest && e.kind.controlled && e.kind.authority === "app") moving = true;
+      if (!moving) continue;
+      if (!p.stalled) this.stats.stalls++;
+      p.stalled = true;
+      if (p.last === -Infinity) continue;
+      p.last++;
+      for (const e of this.order(p)) {
+        if (e.removed || e.rest || !e.kind.controlled || e.kind.authority !== "app") continue;
+        this.runStep(e, p, p.last, this.neutralBytes, p.seen, p.back);
+        if (e.rest) e.fixDue = true;
+      }
+    }
+  }
+
+  private tickWork(): boolean {
+    if (this.stallAt() <= this.port.now()) return true;
+    for (const e of this.ents.values()) {
+      if (e.removed) continue;
+      if (e.drive && !(e.rest && neutral(e.drive, 0, e.drive.length))) return true;
+      if (e.awake && !e.me.owner) return true;
+    }
+    return false;
+  }
+
+  private stallAt(): number {
+    let at = Infinity;
+    for (const p of this.players.values()) {
+      for (const e of p.ents) {
+        if (e.removed || e.rest || !e.kind.controlled || e.kind.authority !== "app") continue;
+        at = Math.min(at, p.heard + STALL_MS);
+        break;
+      }
+    }
+    return at;
+  }
+
+  private flushDue(): boolean {
+    if (this.dirty.size > 0 || this.gone.length > 0 || this.dataDirty) return true;
+    const now = this.port.now();
+    for (const p of this.players.values()) {
+      if (p.needSync || (p.owed && now >= p.syncAt + SYNC_GAP_MS)) return true;
+      for (const e of p.ents) if (e.fixDue) return true;
+    }
+    return false;
+  }
+
+  private schedule(): void {
+    if (this.disposed) return;
+    const now = this.port.now();
+    let due = Infinity;
+    const T = this.tick;
+    if (this.tickWork()) due = Math.min(due, this.t0 + (T + 1 - this.base) * this.spec.stepMs);
+    else this.tickRun = T;
+    const stall = this.stallAt();
+    if (stall < Infinity) due = Math.min(due, Math.max(stall, this.t0 + (T + 1 - this.base) * this.spec.stepMs));
+    if (this.flushDue()) due = Math.min(due, Math.max(now, this.lastFlush + this.interval));
+    for (const p of this.players.values()) if (p.owed) due = Math.min(due, Math.max(p.syncAt + SYNC_GAP_MS, this.lastFlush + this.interval));
+    if (this.keepDirty) due = Math.min(due, Math.max(now, this.lastKeep + KEEP_MS));
+    if (due === Infinity) {
+      this.timer?.();
+      this.timer = null;
+      this.timerAt = Infinity;
+      return;
+    }
+    if (this.timer && this.timerAt <= due) return;
+    this.timer?.();
+    this.timerAt = due;
+    this.timer = this.wait(Math.max(0, due - now), () => {
+      this.timer = null;
+      this.timerAt = Infinity;
+      this.pump();
+    });
+  }
+
+  private wait(ms: number, run: () => void): () => void {
+    if (this.port.wait) return this.port.wait(ms, run);
+    const handle = setTimeout(run, ms);
+    return () => clearTimeout(handle);
+  }
+
+  private pump(): void {
+    if (this.disposed) return;
+    if (this.restored) this.settleResume();
+    const now = this.port.now();
+    const T = this.tick;
+    if (this.tickRun < T) {
+      if (T - this.tickRun > MAX_TICKS) this.tickRun = T - MAX_TICKS;
+      while (this.tickRun < T) {
+        this.tickRun++;
+        this.worldTick(this.tickRun);
+      }
+    }
+    if (this.flushDue() && now >= this.lastFlush + this.interval) this.flush();
+    if (this.keepDirty && now >= this.lastKeep + KEEP_MS) this.keepNow();
+    this.schedule();
+  }
+
+  private clampStamp(e: HEnt, T: number): void {
+    if (e.stamp < T - 127) e.stamp = T - 127;
+    else if (e.stamp > T + 127) e.stamp = T + 127;
+  }
+
+  private record(e: HEnt, T: number): Rec | null {
+    const k = e.kind;
+    const unit = this.spec.unit;
+    this.clampStamp(e, T);
+    const q: [number, number, number] = [qpos(e.me.x, unit), qpos(e.me.y, unit), qpos(e.me.z, unit)];
+    const f = new Float64Array(k.fields.length);
+    let mask = 0;
+    for (let i = 0; i < k.fields.length; i++) {
+      const fs = k.fields[i];
+      if (!fs) continue;
+      f[i] = quantField(fs.type, numValue(e.me[fs.name]), unit);
+      if (f[i] !== e.sentF[i] || !e.born) mask |= 1 << i;
+    }
+    let moved = false;
+    let far = false;
+    if (!k.computed) {
+      for (let i = 0; i < 3; i++) {
+        const d = (q[i] ?? 0) - (e.sentQ[i] ?? 0);
+        if (d !== 0) moved = true;
+        if (d > 127 || d < -127) far = true;
+      }
+      if (!e.born) {
+        moved = true;
+        far = true;
+      }
+    }
+    const parent = parentOf(e.me) !== e.sentParent;
+    if (!moved && !mask && !parent && !e.cues && !e.force && e.born) return null;
+    return { e, q, f, mask, moved, far, parent };
+  }
+
+  private writeId(w: Writer, id: number): void {
+    w.id(id);
+  }
+
+  private writePos(w: Writer, rec: Rec, far: boolean): void {
+    const spec = this.spec;
+    for (const d of spec.dims) {
+      const i = d === "x" ? 0 : d === "y" ? 1 : 2;
+      const q = rec.q[i] ?? 0;
+      if (far) w.i16(q);
+      else w.i8(q - (rec.e.sentQ[i] ?? 0));
+    }
+  }
+
+  private writeMask(w: Writer, k: KindSpec, mask: number): void {
+    for (let i = 0; i < k.maskBytes; i++) w.u8((mask >>> (i * 8)) & 255);
+  }
+
+  private writeAdd(w: Writer, e: HEnt): void {
+    w.id(e.id);
+    w.u8(e.kind.index);
+    const owner = e.me.owner;
+    const parent = parentOf(e.me);
+    let flags = 0;
+    if (owner) flags |= A_OWNER;
+    if (e.zone) flags |= A_ZONE;
+    if (parent) flags |= A_PARENT;
+    if (e.by) flags |= A_BY;
+    w.u8(flags);
+    if (owner) w.str(owner);
+    if (e.zone) w.u8(e.zone);
+    if (parent) w.id(parent);
+    if (e.by) {
+      w.id(e.by.id);
+      w.u16(e.by.c);
+      w.u8(e.by.k);
+    }
+  }
+
+  private writeRec(w: Writer, rec: Rec, full: boolean, T: number): void {
+    const e = rec.e;
+    const k = e.kind;
+    w.id(e.id);
+    w.u8(e.stamp);
+    let flags = 0;
+    const moved = full ? !k.computed : rec.moved;
+    const far = full || rec.far;
+    const mask = full ? (1 << k.fields.length) - 1 : rec.mask;
+    if (moved) flags |= far ? R_FAR : R_SMALL;
+    if (mask) flags |= R_FIELDS;
+    if (e.cues) flags |= R_CUES;
+    if (rec.parent && !full) flags |= R_PARENT;
+    w.u8(flags);
+    if (moved) this.writePos(w, rec, far);
+    if (mask) {
+      this.writeMask(w, k, mask);
+      for (let i = 0; i < k.fields.length; i++) {
+        const fs = k.fields[i];
+        if (fs && mask & (1 << i)) writeField(w, fs.type, rec.f[i] ?? 0, this.spec.unit);
+      }
+    }
+    if (e.cues) w.varint(e.cues);
+    if (rec.parent && !full) w.id(parentOf(e.me));
+  }
+
+  private section(w: Writer, type: number, items: readonly Rec[], write: (rec: Rec) => void): void {
+    if (items.length === 0) return;
+    w.u8(type);
+    w.varint(items.length);
+    for (const rec of items) write(rec);
+  }
+
+  private buildDelta(aud: Audience, recs: Map<number, Rec>, T: number, removed: readonly HEnt[], regive: readonly number[]): { payload: Uint8Array; known: Set<number> } | null {
+    const w = this.w.reset();
+    w.u8(DOWN_DELTA);
+    w.u8(aud.n + 1);
+    w.u16(T);
+    const known = new Set(aud.known);
+    const adds: HEnt[] = [];
+    const dels: number[] = [];
+    for (const e of removed) {
+      if (known.has(e.id)) {
+        dels.push(e.id);
+        known.delete(e.id);
+      }
+    }
+    for (const id of regive) {
+      if (known.has(id)) {
+        dels.push(id);
+        known.delete(id);
+      }
+    }
+    for (const id of aud.known) {
+      const e = this.ents.get(id);
+      if (e && !e.removed && !this.visible(e, aud) && known.has(id)) {
+        dels.push(id);
+        known.delete(id);
+      }
+    }
+    const small: Rec[] = [];
+    const far: Rec[] = [];
+    const full: Rec[] = [];
+    const rec: Rec[] = [];
+    for (const r of recs.values()) {
+      const e = r.e;
+      if (!this.visible(e, aud)) continue;
+      if (!known.has(e.id)) continue;
+      const only = r.moved && !r.mask && !e.cues && !r.parent;
+      if (only && !r.far) small.push(r);
+      else if (only && r.far) far.push(r);
+      else rec.push(r);
+    }
+    for (const e of this.ents.values()) {
+      if (e.removed || known.has(e.id) || !this.visible(e, aud)) continue;
+      const r = recs.get(e.id) ?? this.fullRec(e, T);
+      adds.push(e);
+      full.push(r);
+      known.add(e.id);
+    }
+    if (dels.length) {
+      w.u8(S_DEL);
+      w.varint(dels.length);
+      for (const id of dels) w.id(id);
+    }
+    if (adds.length) {
+      w.u8(S_ADD);
+      w.varint(adds.length);
+      for (const e of adds) this.writeAdd(w, e);
+    }
+    this.section(w, S_SMALL, small, (r) => {
+      this.writeId(w, r.e.id);
+      w.u8(r.e.stamp);
+      this.writePos(w, r, false);
+    });
+    this.section(w, S_FAR, far, (r) => {
+      this.writeId(w, r.e.id);
+      w.u8(r.e.stamp);
+      this.writePos(w, r, true);
+    });
+    const recAll = [...rec, ...full];
+    if (recAll.length) {
+      w.u8(S_REC);
+      w.varint(recAll.length);
+      for (const r of rec) this.writeRec(w, r, false, T);
+      for (const r of full) this.writeRec(w, r, true, T);
+    }
+    if (this.dataDirty) this.writeData(w);
+    if (w.n <= 4) return null;
+    return { payload: w.finish(), known };
+  }
+
+  private writeData(w: Writer): void {
+    const v = this.dataVersions[this.dataVersions.length - 1];
+    w.u8(S_DATA);
+    w.varint(1);
+    w.u16(v ? v.tick : this.tick);
+    w.str(v ? v.json : "");
+  }
+
+  private fullRec(e: HEnt, T: number): Rec {
+    this.clampStamp(e, T);
+    const unit = this.spec.unit;
+    const k = e.kind;
+    const f = new Float64Array(k.fields.length);
+    for (let i = 0; i < k.fields.length; i++) {
+      const fs = k.fields[i];
+      if (fs) f[i] = quantField(fs.type, numValue(e.me[fs.name]), unit);
+    }
+    return { e, q: [qpos(e.me.x, unit), qpos(e.me.y, unit), qpos(e.me.z, unit)], f, mask: 0, moved: false, far: false, parent: false };
+  }
+
+  private flush(): void {
+    const now = this.port.now();
+    const T = this.tick;
+    const recs = new Map<number, Rec>();
+    for (const e of this.dirty) {
+      if (e.removed) continue;
+      const r = this.record(e, T);
+      if (r) recs.set(e.id, r);
+    }
+    const removed = this.gone.splice(0);
+    const regive = [...this.regive];
+    this.regive.clear();
+    let sent = 0;
+    const refused: Audience[] = [];
+    const auds = [...this.audiences.values()];
+    const single = auds.length === 1;
+    const before: Set<number>[] = [];
+    const room = Math.max(1, this.limits().bytes - 4);
+    const deltas = auds.map((aud) => this.buildDelta(aud, recs, T, removed, regive));
+    let frames = 0;
+    for (const built of deltas) if (built) frames += Math.ceil(built.payload.length / room);
+    this.deltaFrames = Math.max(1, frames);
+    this.keepFree = frames;
+    for (const p of this.players.values()) {
+      if (p.owed && now >= p.syncAt + SYNC_GAP_MS) p.needSync = true;
+      if (p.needSync) this.sync(p, regive);
+    }
+    this.keepFree = 0;
+    auds.forEach((aud, i) => {
+      before.push(aud.known);
+      const built = deltas[i];
+      if (!built) return;
+      if (this.sendPayload(built.payload, single && this.allJoinedIn(aud) ? undefined : [...aud.sids])) sent++;
+      else refused.push(aud);
+      aud.n = (aud.n + 1) & 255;
+      aud.known = built.known;
+    });
+    this.lastFlush = now;
+    if (refused.length > 0 && sent === 0) {
+      auds.forEach((aud, i) => {
+        if (aud.known === before[i]) return;
+        aud.n = (aud.n - 1) & 255;
+        aud.known = before[i] ?? aud.known;
+      });
+      this.gone.push(...removed);
+      for (const id of regive) this.regive.add(id);
+      this.interval = Math.min(1000, this.interval * 1.5);
+      return;
+    }
+    if (refused.length === 0) this.interval = Math.max(1000 / this.spec.rate, this.interval * 0.9);
+    for (const aud of refused) {
+      for (const sid of aud.sids) {
+        const p = this.players.get(sid);
+        if (!p || p.needSync) continue;
+        if (now >= p.syncAt + SYNC_GAP_MS) p.needSync = true;
+        else p.owed = true;
+      }
+    }
+    for (const e of this.dirty) {
+      if (e.removed) continue;
+      const r = recs.get(e.id);
+      if (r) this.commit(e, r, T);
+      for (const [sid, held] of e.held) {
+        if (held.frame >= 0) continue;
+        if (r && (r.moved || r.mask || r.parent)) e.held.set(sid, { frame: T, stamp: e.stamp });
+        else e.held.delete(sid);
+      }
+      e.dirty = false;
+    }
+    for (const e of this.ents.values()) {
+      if (e.removed || e.born) continue;
+      this.commit(e, this.fullRec(e, T), T);
+    }
+    this.dirty.clear();
+    for (const e of removed) if (this.ents.get(e.id) === e) this.ents.delete(e.id);
+    this.dataDirty = false;
+    for (const p of this.players.values()) {
+      for (const e of p.ents) {
+        if (!e.fixDue || e.removed) continue;
+        if (!p.synced || !e.kind.controlled || !p.aud.known.has(e.id)) e.fixDue = false;
+        else if (!p.needSync && !p.owed) this.fix(p, e);
+      }
+    }
+  }
+
+  private allJoinedIn(aud: Audience): boolean {
+    return aud.sids.size === this.players.size;
+  }
+
+  private commit(e: HEnt, r: Rec, T: number): void {
+    const unit = this.spec.unit;
+    e.sentQ[0] = r.q[0];
+    e.sentQ[1] = r.q[1];
+    e.sentQ[2] = r.q[2];
+    e.sentF.set(r.f);
+    e.sentParent = parentOf(e.me);
+    const k = e.kind;
+    const vals = this.readBuf;
+    vals[0] = r.q[0] * unit;
+    vals[1] = r.q[1] * unit;
+    vals[2] = r.q[2] * unit;
+    for (let i = 0; i < k.fields.length; i++) vals[3 + i] = r.f[i] ?? 0;
+    vals[3 + k.fields.length] = e.sentParent;
+    e.trail.push(e.stamp, T, vals);
+    e.cues = 0;
+    e.force = false;
+    e.born = true;
+  }
+
+  private fix(p: Player, e: HEnt): void {
+    const w = new Writer(64);
+    const gen = (p.gen + 1) & 255;
+    const k = e.kind;
+    w.u8(DOWN_FIX);
+    w.id(e.id);
+    w.u8(gen);
+    const tick = k.authority === "player" ? (e.reportTick === -Infinity ? this.tick : e.reportTick) : p.last === -Infinity ? this.tick : p.last;
+    w.u16(tick);
+    this.writeExact(w, e);
+    const frame = w.finish();
+    if (!this.take(1, p) || !this.out(frame, [p.sid])) return;
+    p.gen = gen;
+    e.fixDue = false;
+    this.stats.fixes++;
+  }
+
+  private writeExact(w: Writer, e: HEnt): void {
+    const k = e.kind;
+    for (const d of this.spec.dims) w.f32(numValue(e.me[d]));
+    for (let i = 3; i < k.size; i++) writeKey(w, k, i, numValue(e.me[k.keys[i] ?? ""]));
+    w.id(parentOf(e.me));
+  }
+
+  private sync(p: Player, regive: readonly number[]): void {
+    const T = this.tick;
+    const aud = p.aud;
+    const w = new Writer(1024);
+    w.u8(DOWN_SYNC);
+    w.u8(aud.n);
+    w.u32(T);
+    w.u32(this.spec.shape);
+    w.u32(this.spec.source);
+    w.u8(p.gen);
+    const last = p.last === -Infinity ? T : p.last;
+    w.u16(last);
+    const v = this.dataVersions[this.dataVersions.length - 1];
+    if (v) {
+      w.u8(1);
+      w.u16(v.tick);
+      w.str(v.json);
+    } else w.u8(0);
+    const list: HEnt[] = [];
+    for (const e of this.ents.values()) if (!e.removed && e.born && aud.known.has(e.id)) list.push(e);
+    w.varint(list.length);
+    const unit = this.spec.unit;
+    for (const e of list) {
+      this.writeAdd(w, e);
+      const k = e.kind;
+      const n = e.trail.n - 1;
+      const stamp = n >= 0 ? e.trail.stamp(n) : e.stamp;
+      const frame = n >= 0 ? e.trail.frame(n) : T;
+      w.u16(stamp);
+      w.u16(frame);
+      for (const d of this.spec.dims) w.i16(e.sentQ[d === "x" ? 0 : d === "y" ? 1 : 2] ?? 0);
+      for (let i = 0; i < k.fields.length; i++) {
+        const fs = k.fields[i];
+        if (fs) writeField(w, fs.type, e.sentF[i] ?? 0, unit);
+      }
+      if (e.me.owner === p.sid && k.controlled) {
+        w.u8(1);
+        this.writeExact(w, e);
+      } else w.u8(0);
+    }
+    if (!this.sendPayload(w.finish(), [p.sid], p)) return;
+    p.needSync = false;
+    p.owed = false;
+    p.synced = true;
+    p.syncAt = this.port.now();
+    p.heard = p.syncAt;
+    p.stalled = false;
+    p.seen = Math.max(p.seen, T);
+    for (const e of p.ents) if (e.born && !regive.includes(e.id)) e.fixDue = false;
+    this.stats.syncs++;
+  }
+
+  private keepNow(): void {
+    this.lastKeep = this.port.now();
+    this.keepDirty = false;
+    const w = new Writer(1024);
+    w.u8(KEEP_MAGIC);
+    w.u32(this.spec.shape);
+    w.u32(this.tick);
+    w.u16(this.nextId);
+    w.varint(this.players.size);
+    for (const sid of this.players.keys()) w.str(sid);
+    const v = this.dataVersions[this.dataVersions.length - 1];
+    w.str(v ? v.json : "");
+    const list = [...this.ents.values()].filter((e) => !e.removed);
+    w.varint(list.length);
+    for (const e of list) {
+      w.id(e.id);
+      w.u8(e.kind.index);
+      w.str(e.me.owner ?? "");
+      w.u8(e.zone);
+      w.id(parentOf(e.me));
+      for (let i = 0; i < e.kind.size; i++) writeKey(w, e.kind, i, numValue(e.me[e.kind.keys[i] ?? ""]));
+    }
+    if (w.n > KEEP_MAX) {
+      if (!this.keepFull) this.bus.emit("error", new Error(`world is ${w.n} bytes, over the ${KEEP_MAX} that can be kept; it will not resume`));
+      this.keepFull = true;
+      return;
+    }
+    this.keepFull = false;
+    this.port.keep(w.finish());
+  }
+
+  private load(bytes: Uint8Array): void {
+    const r = new Reader(bytes);
+    if (r.u8() !== KEEP_MAGIC) return;
+    if (r.u32() !== this.spec.shape) return;
+    const tick = r.u32();
+    this.base = tick + 1;
+    this.nextId = r.u16() || 1;
+    const present = new Set<string>();
+    const seats = r.varint();
+    for (let i = 0; i < seats; i++) present.add(r.str());
+    const json = r.str();
+    if (json) this.dataVersions = [{ tick: this.base, json, value: JSON.parse(json) }];
+    const count = r.varint();
+    for (let i = 0; i < count; i++) {
+      const id = r.id();
+      const k = this.spec.kinds[r.u8()];
+      const owner = r.str();
+      const zone = r.u8();
+      const parent = r.id();
+      if (!k) throw new RangeError("kept world has an unknown kind");
+      const me = makeEnt(k, id, owner || null, parent || null);
+      for (let j = 0; j < k.size; j++) me[k.keys[j] ?? ""] = readKey(r, k, j);
+      this.ents.set(id, {
+        id,
+        kind: k,
+        me,
+        zone,
+        stamp: this.base,
+        born: false,
+        removed: false,
+        sentQ: new Int32Array(3),
+        sentF: new Float64Array(k.fields.length),
+        sentParent: 0,
+        cues: 0,
+        force: false,
+        dirty: true,
+        trail: new Trail(HOST_TRAIL, k.fields.length),
+        held: new Map(),
+        awake: typeof k.def.tick === "function" && !owner,
+        drive: null,
+        rest: true,
+        fixDue: k.controlled && owner !== "",
+        by: null,
+        reportTick: -Infinity,
+        placed: this.base,
+        ve: null,
+      });
+    }
+    this.restored = new Set();
+    this.keptPresent = present;
+    for (const e of this.ents.values()) {
+      this.dirty.add(e);
+      this.restored.add(e);
+    }
+    this.dataDirty = this.dataVersions.length > 0;
+  }
+}
+
+function prune(list: number[], now: number): void {
+  let i = 0;
+  while (i < list.length && (list[i] ?? 0) <= now - WINDOW_MS) i++;
+  if (i > 0) list.splice(0, i);
+}
+
+export function hostWorld<D>(def: WorldDef<D>, port: HostPort): HostWorld<D> {
+  return new Host(def, port);
+}

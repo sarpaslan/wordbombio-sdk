@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { bundlePublisher, packBundle, watchBundle } from "../src/bundle.js";
+import { bundlePublisher, extraFiles, packBundle, watchBundle } from "../src/bundle.js";
 import { WordBombError } from "../src/errors.js";
 import { AppLink } from "../src/link.js";
 import { HostedGames } from "../src/modes.js";
@@ -34,6 +34,20 @@ function manifestOf(body: Uint8Array): { v: number; files: Array<{ p: string; s:
 }
 
 describe("client bundles", () => {
+  it("ships extra files and folders under the paths given, and refuses one the client has or one under _sdk", async (t) => {
+    const dir = await folder(t, { "index.html": "", "lib/x.js": "1" });
+    const pkg = await folder(t, { "index.js": "a", "move.js": "b", "deep/more.js": "c", ".hidden": "d" });
+    const one = join(pkg, "index.js");
+    const added = await extraFiles({ "avatar-toolkit": pkg, "single.js": new URL(`file:///${one.replace(/\\/g, "/")}`) });
+    assert.deepEqual(added.map((f) => f.p).sort(), ["avatar-toolkit/deep/more.js", "avatar-toolkit/index.js", "avatar-toolkit/move.js", "single.js"]);
+    const bundle = await packBundle(dir, added);
+    assert.deepEqual(manifestOf(bundle.body).files.map((f) => f.p), ["avatar-toolkit/deep/more.js", "avatar-toolkit/index.js", "avatar-toolkit/move.js", "index.html", "lib/x.js", "single.js"]);
+    await assert.rejects(packBundle(dir, await extraFiles({ "lib/x.js": one })), /lib\/x\.js is in your client and in files/);
+    await assert.rejects(extraFiles({ "_sdk/world.js": one }), /not under _sdk/);
+    await assert.rejects(extraFiles({ "../up": one }), /isn't a bundle path/);
+    await assert.rejects(extraFiles({ missing: join(pkg, "nope") }), /doesn't exist/);
+  });
+
   it("packs files sorted by path with their sizes and hashes, skipping dotfiles", async (t) => {
     const dir = await folder(t, { "index.html": "<p>hi</p>", "js/main.js": "1", "a.css": "b{}", ".env": "secret", "node_modules/x.js": "x" });
     const bundle = await packBundle(dir);
@@ -65,6 +79,38 @@ describe("client bundles", () => {
     assert.equal((await packBundle(await folder(t, { "index.html": "", "wordbomb.json": "{}", "my-wordbomb.js": "1" }))).files, 3);
     await assert.rejects(packBundle(await folder(t, { "index.html": "", "my file.js": "x" })), /paths are letters/);
     await assert.rejects(packBundle(join(tmpdir(), "wb-bundle-missing-folder")), /could not read/);
+  });
+
+  it("adds the world library as _sdk/world.js and refuses a client folder with its own _sdk", async (t) => {
+    const world = [{ p: "_sdk/world.js", data: new TextEncoder().encode("export const joinWorld = 1;") }];
+    const bundle = await packBundle(await folder(t, { "index.html": "", "main.js": "1" }), world);
+    const manifest = manifestOf(bundle.body);
+    assert.deepEqual(manifest.files.map((f) => f.p), ["_sdk/world.js", "index.html", "main.js"]);
+    assert.equal(manifest.files[0]?.h, createHash("sha256").update("export const joinWorld = 1;").digest("hex"));
+    const own = await folder(t, { "index.html": "", "_sdk/mine.js": "1" });
+    await assert.rejects(packBundle(own, world), /_sdk\/mine\.js: _sdk is where the package puts the world library/);
+    assert.equal((await packBundle(own)).files, 2, "without a world _sdk is an ordinary folder");
+  });
+
+  it("uploads the world library with the client only for a mode with a world", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+    const dir = await folder(t, { "index.html": "a" });
+    const bodies: Uint8Array[] = [];
+    t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+      if (init.method === "HEAD") return new Response(null, { status: 404 });
+      bodies.push(new Uint8Array(init.body as Uint8Array));
+      return new Response(JSON.stringify({ ok: true }), { status: 201 });
+    });
+    let reads = 0;
+    const publish = bundlePublisher(fakeSession(), async () => {
+      reads++;
+      return new TextEncoder().encode("world");
+    });
+    const plain = await publish(dir);
+    const withWorld = await publish(dir, true);
+    assert.notEqual(plain, withWorld);
+    assert.equal(reads, 1);
+    assert.deepEqual(bodies.map((body) => manifestOf(body).files.map((f) => f.p)), [["index.html"], ["_sdk/world.js", "index.html"]]);
   });
 
   it("publishes again when the watched folder changes and announces the new hash", async (t) => {

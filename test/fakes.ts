@@ -13,7 +13,7 @@ export interface Frame {
   at: number;
 }
 
-export const LIMITS = { frames: 30, events: 40, bytes: 98_304, seatBytes: 32_768, seatFrames: 30, appFrames: 400, appBytes: 196_608, appEgress: 2_097_152, appSends: 10_000, rooms: 16, stateMax: 65_000, viewMax: 8_192, eventMax: 8_192, frameMax: 163_840, controlMax: 32_768, controlBytes: 131_072, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64 };
+export const LIMITS = { frames: 30, events: 40, bytes: 98_304, seatBytes: 32_768, seatFrames: 30, appFrames: 400, appBytes: 196_608, appEgress: 2_097_152, appSends: 10_000, rooms: 16, stateMax: 65_000, viewMax: 8_192, eventMax: 8_192, frameMax: 163_840, controlMax: 32_768, controlBytes: 131_072, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
 
 const toggles = new WeakMap<Session, (next: Partial<Capabilities>) => void>();
 
@@ -84,7 +84,16 @@ function views(body: Buffer): Record<string, unknown> {
   return out;
 }
 
-function decode(raw: string): { t: string; id: unknown; d: Record<string, unknown> } {
+function decodeBytes(raw: Uint8Array): { t: string; id: unknown; d: Record<string, unknown> } {
+  const end = raw.indexOf(10);
+  const [kind = "", k = "", to = ""] = Buffer.from(raw.subarray(0, end)).toString().split(" ");
+  const b = [...raw.subarray(end + 1)];
+  if (kind === "k") return { t: "keep", id: undefined, d: { k, b } };
+  return { t: "bytes", id: undefined, d: to ? { k, to: to.split(","), b } : { k, b } };
+}
+
+function decode(raw: string | Uint8Array): { t: string; id: unknown; d: Record<string, unknown> } {
+  if (typeof raw !== "string") return decodeBytes(raw);
   if (raw.startsWith("{")) {
     const { t, id, ...d } = record(JSON.parse(raw));
     return { t: String(t), id, d };
@@ -111,8 +120,9 @@ export class FakeSocket {
   static readonly CLOSING = 2;
   static readonly CLOSED = 3;
   readyState = FakeSocket.CONNECTING;
+  binaryType = "blob";
   onopen: (() => void) | null = null;
-  onmessage: ((ev: { data: string }) => void) | null = null;
+  onmessage: ((ev: { data: string | ArrayBuffer }) => void) | null = null;
   onerror: (() => void) | null = null;
   onclose: ((ev: { code: number }) => void) | null = null;
 
@@ -123,7 +133,7 @@ export class FakeSocket {
     net.sockets.push(this);
   }
 
-  send(raw: string): void {
+  send(raw: string | Uint8Array): void {
     this.net.capture(this, raw);
   }
 
@@ -138,6 +148,14 @@ export class FakeSocket {
 
   push(frame: object): void {
     if (this.readyState === FakeSocket.OPEN) this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+
+  pushBytes(header: string, body: ArrayLike<number>): void {
+    const head = Buffer.from(`${header}\n`);
+    const data = new Uint8Array(head.length + body.length);
+    data.set(head, 0);
+    data.set(Array.from(body), head.length);
+    if (this.readyState === FakeSocket.OPEN) this.onmessage?.({ data: data.buffer });
   }
 
   drop(code: number): void {
@@ -180,13 +198,17 @@ export class FakeNet {
     this.socket.push({ t, ...d });
   }
 
+  pushBytes(header: string, body: ArrayLike<number>): void {
+    this.socket.pushBytes(header, body);
+  }
+
   drop(code: number): void {
     this.socket.drop(code);
   }
 
-  capture(socket: FakeSocket, raw: string): void {
+  capture(socket: FakeSocket, raw: string | Uint8Array): void {
     const { t, id, d } = decode(raw);
-    this.sent.push({ e: t, d, bytes: Buffer.byteLength(raw), at: Date.now() });
+    this.sent.push({ e: t, d, bytes: typeof raw === "string" ? Buffer.byteLength(raw) : raw.length, at: Date.now() });
     if (t === "ping" && this.pongs) socket.push({ t: "pong" });
     if (typeof id !== "number") return;
     const reply = this.reply(t, d);

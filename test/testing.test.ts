@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { solves, WordBombError, type FedPrompt, type HostedGame, type LanguageDef, type PromptFeeder, type SyllablePool, type SyllableQuery } from "@wordbombio/sdk";
 import { createTestFeed, createTestGame, createTestWords } from "@wordbombio/sdk/testing";
+import type { WorldDef } from "@wordbombio/sdk/world";
+import { walk } from "./world-helpers.js";
 
 const options = {
   rounds: { type: "number", label: "Rounds", min: 1, max: 5, default: 2 },
@@ -311,6 +313,32 @@ describe("@wordbombio/sdk/testing", () => {
     assert.throws(() => t.submit("s9", "word"), { code: "NOT_FOUND" });
     assert.throws(() => t.input("s1", "Bad Name"), { code: "INVALID" });
     assert.throws(() => t.submit("s1", "  "), { code: "INVALID" });
+  });
+
+  it("keeps spectators out of a running match while late join is off, and lets them in once the game turns it on", () => {
+    const t = createTestGame(
+      (game) => {
+        game.on("input", ({ name }) => {
+          if (name === "open") game.lateJoin = true;
+          if (name === "shut") game.lateJoin = false;
+        });
+      },
+      { lateJoin: false, started: true, players: [{ name: "Ann" }, { name: "Bob", spectating: true }] },
+    );
+    assert.equal(t.game.lateJoin, false);
+    assert.throws(() => t.change("s2", { spectating: false }), { code: "INVALID", message: /late join is off/ });
+    const cem = t.join({ name: "Cem", spectating: true });
+    t.stop();
+    t.change(cem.sid, { spectating: false });
+    t.start();
+    t.input("s1", "open");
+    assert.equal(t.game.lateJoin, true);
+    assert.equal(t.change("s2", { spectating: false }).spectating, false);
+    t.input("s1", "shut");
+    t.change("s2", { spectating: true });
+    assert.throws(() => t.change("s2", { spectating: false }), { code: "INVALID" });
+    assert.throws(() => createTestGame(() => {}, { lateJoin: "no" as never }), { code: "INVALID" });
+    assert.deepEqual(t.errors, []);
   });
 
   it("checks submits in the player's language and passes inputs as JSON", () => {
@@ -635,5 +663,108 @@ describe("createTestFeed", () => {
     assert.equal(await t.check("donna", "on", "ends"), false);
     assert.deepEqual(seen, ["DON'T ON contains"]);
     assert.throws(() => createTestFeed(() => null, { language: { letters: "", check: () => true } }), { code: "INVALID" });
+  });
+});
+
+const runners = {
+  axes: "xz",
+  tick: 30,
+  input: { move: "stick" },
+  kinds: {
+    runner: {
+      own: { vx: "num", vz: "num" },
+      step(me, input, w) {
+        walk(me, input.move, w.dt, { speed: 6.4 });
+      },
+    },
+  },
+} satisfies WorldDef;
+
+describe("createTestGame with a world", () => {
+  it("moves a player's runner on their screen at once and on the others' through the lag, on the test clock", () => {
+    const t = createTestGame(
+      (game) => {
+        game.on("join", ({ player }) => game.world.spawn("runner", { owner: player.sid }));
+        game.on("leave", ({ player }) => game.world.drop(player.sid));
+      },
+      { world: runners, players: [{ name: "Ann" }, { name: "Bob" }] },
+    );
+    t.client("s2").lag(300);
+    t.advance(1000);
+    const ann = t.client("s1").world;
+    const bob = t.client("s2").world;
+    assert.equal(ann.mine?.owner, "s1");
+    assert.equal(bob.entities.length, 2);
+    ann.input.hold("move", { x: 1, y: 0 }, 1000);
+    t.advance(100);
+    assert.ok((ann.mine?.x ?? 0) > 0, "the own runner moves at once");
+    t.advance(2000);
+    const moved = ann.mine?.x ?? 0;
+    assert.ok(moved > 3, `ran ${moved}`);
+    const seen = bob.entities.find((e) => e.owner === "s1");
+    assert.ok(seen && Math.abs(seen.x - moved) < 0.05, `Bob sees ${seen?.x}, Ann is at ${moved}`);
+    assert.equal(t.game.world.all("runner").find((e) => e.owner === "s1")?.x, moved);
+    t.leave("s2");
+    assert.throws(() => t.client("s2"), { code: "NOT_FOUND" });
+    t.advance(500);
+    assert.equal(ann.entities.length, 1);
+    assert.deepEqual(t.errors, []);
+    assert.throws(() => createTestGame(() => {}).client("s1"), { code: "INVALID" });
+    t.close();
+  });
+
+  it("adds jitter to a client's trip, keeps its byte frames in order and never corrects a plain walk", () => {
+    const t = createTestGame(
+      (game) => {
+        game.on("join", ({ player }) => game.world.spawn("runner", { owner: player.sid }));
+      },
+      { world: runners, players: [{ name: "Ann" }, { name: "Bob" }] },
+    );
+    t.client("s1").lag(300, 80);
+    t.client("s2").lag(500, 120);
+    assert.throws(() => t.client("s1").lag(100, -1), { code: "INVALID" });
+    t.advance(1500);
+    const ann = t.client("s1").world;
+    const bob = t.client("s2").world;
+    let back = 0;
+    let last: number | null = null;
+    let early = Infinity;
+    const start = t.now();
+    ann.input.hold("move", { x: 1, y: 0 }, 1500);
+    for (let i = 0; i < 240; i++) {
+      t.advance(16);
+      const seen = bob.entities.find((e) => e.owner === "s1");
+      if (seen && last !== null && seen.x < last - 1e-6) back++;
+      if (seen) last = seen.x;
+      if (seen && seen.x > 0.01 && early === Infinity) early = t.now() - start;
+    }
+    assert.equal(back, 0, "Bob saw Ann's runner step back");
+    assert.ok(early >= 300, `Bob saw Ann move after ${early} ms, before half of each trip and the margin`);
+    assert.equal(ann.stats.fixes, 0);
+    assert.equal(bob.stats.fixes, 0);
+    assert.deepEqual(t.errors, []);
+    t.close();
+  });
+
+  it("types game.world.data and the client's data from the world definition", () => {
+    interface Level {
+      solids: { x: number; z: number; r: number }[];
+      bounds: { r: number };
+    }
+    const typed: WorldDef<Level> = runners;
+    const t = createTestGame(
+      (game) => {
+        game.world.data = { solids: [{ x: 3, z: 0, r: 1 }], bounds: { r: 9 } };
+        game.on("join", ({ player }) => game.world.spawn("runner", { owner: player.sid }));
+      },
+      { world: typed, players: [{ name: "Ann" }] },
+    );
+    t.advance(500);
+    const host: Level | undefined = t.game.world.data;
+    const seen: Level | undefined = t.client("s1").world.data;
+    assert.equal(host?.solids[0]?.x, 3);
+    assert.deepEqual(seen, host);
+    assert.notEqual(seen, host);
+    t.close();
   });
 });

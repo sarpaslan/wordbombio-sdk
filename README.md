@@ -20,6 +20,7 @@
   <a href="#commands-and-messages">Commands</a> -
   <a href="#events">Events</a> -
   <a href="#game-modes">Game modes</a> -
+  <a href="#real-time-multiplayer">Real-time</a> -
   <a href="#popups">Popups</a> -
   <a href="https://discord.gg/H99xuhCK4">Discord</a>
 </p>
@@ -33,7 +34,7 @@ npm install
 npm start
 ```
 
-Create an application and copy its key at [wordbomb.io/bots](https://wordbomb.io/bots), put it in `.env`, then pick what it does with its toggles: **Bot** (plays in rooms), **Events** (gets game events from players who install it) and **Game mode** (runs a room's game). Node 22.12+, ESM only.
+Create an application (level 20 and up) and copy its key at [wordbomb.io/bots](https://wordbomb.io/bots), put it in `.env`, then pick what it does with its toggles: **Bot** (plays in rooms), **Events** (gets game events from players who install it) and **Game mode** (runs a room's game). Node 22.12+, ESM only.
 
 ```ts
 import { WordBomb } from "@wordbombio/sdk";
@@ -66,6 +67,15 @@ const room = await bot.rooms.create();
 ```ts
 bot.on("room.player.joined", ({ room, player }) => {
   if (!room.watched) room.say(`hi ${player.name}!`);
+});
+```
+
+**Playing chat games in DMs** (xox, four in a row, rock paper scissors, checkers, chess, bomb and pong):
+
+```ts
+bot.on("chatgame.invite", (invite) => invite.join());
+bot.on("chatgame.state", ({ game }) => {
+  if (game.myTurn && game.state.kind === "rps") void game.act({ hand: "rock" });
 });
 ```
 
@@ -150,6 +160,13 @@ const options = {
 bot.mode({ client, options }, (game) => game.on("start", () => startClock(game.options.seconds)));
 ```
 
+**Turning late join off:** players who arrive mid-match watch until the next one, with no Join button. Set it for the whole mode, or flip it for one room during a match.
+
+```ts
+bot.mode({ client, lateJoin: false }, handler);
+game.lateJoin = round < 3;
+```
+
 **Adding buttons to the bar:**
 
 <img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/bar-buttons.webp" width="744" alt="Word Bomb's bar with an app's buttons and an open menu">
@@ -177,6 +194,60 @@ bot.prompts(async ({ count }) => {
 ```
 
 Full modes to copy: [Meteor Shower](https://github.com/sarpaslan/wordbombio-meteor-shower), [Imposter](https://github.com/sarpaslan/wordbombio-imposter), [Letter Planet](https://github.com/sarpaslan/wordbombio-letter-planet).
+
+## Real-time multiplayer
+
+Give a game mode a real-time world and players move around it together: 2D or 3D, your own rules. Each player's own moves show on their screen at once, at any lag up to 500 ms, while everyone else glides smoothly a little behind. Your process stays the authority and runs every player's moves itself, and Word Bomb handles the rest: dropped connections, background tabs, a restarted process and bad networks all recover by themselves. You write no networking code.
+
+One world file holds the rules, and both your process and every player's browser run it:
+
+```js
+// client/world.js
+export default {
+  input: { move: "stick" },
+  kinds: {
+    runner: {
+      step(me, input, w) {
+        me.x += input.move.x * 6 * w.dt;
+        me.z += input.move.y * 6 * w.dt;
+      },
+    },
+  },
+};
+```
+
+```ts
+// main.ts
+import def from "./client/world.js";
+
+bot.mode({ client: new URL("./client", import.meta.url), world: def }, (game) => {
+  game.on("join", ({ player }) => game.world.spawn("runner", { owner: player.sid }));
+  game.on("leave", ({ player }) => game.world.drop(player.sid));
+});
+```
+
+```js
+// client/main.js, loaded by client/index.html next to a <canvas>
+import def from "./world.js";
+
+const canvas = document.querySelector("canvas");
+const ctx = canvas.getContext("2d");
+const world = await wb.world(def);
+world.input.bind(canvas);
+requestAnimationFrame(function frame(now) {
+  world.update(now);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  for (const e of world.entities) ctx.fillRect(canvas.width / 2 + e.x * 20 - 8, canvas.height / 2 + e.z * 20 - 8, 16, 16);
+  requestAnimationFrame(frame);
+});
+```
+
+WASD, the arrows and a touch stick steer your square. `npx @wordbombio/sdk preview client` shows your client in a browser without a room, with your world running in the page.
+
+- [Real-time multiplayer in AGENTS.md](./AGENTS.md#real-time-multiplayer): the world file, shared code rules, input, timers, the networking guarantees, preview and testing.
+- [Wob Park](https://github.com/sarpaslan/wordbombio-wob-park): a co-op platformer for 1 to 8 players.
+- [Avatar Dungeon](https://github.com/sarpaslan/wordbombio-avatar-dungeon): players walk a dark dungeon as their own Word Bomb avatars.
+- Players' Word Bomb avatars, with their emotes, name plates, footsteps and movement, come from the [Word Bomb Avatar Toolkit](https://github.com/sarpaslan/wordbombio-avatar-toolkit) (`@wordbombio/avatar-toolkit`).
 
 ## Popups
 
@@ -231,3 +302,14 @@ claude mcp add wordbomb -e WORDBOMB_KEY=wbb_... -- npx -y @wordbombio/sdk mcp
 - [AGENTS.md](./AGENTS.md): every event, method, rule and limit.
 - [examples/](./examples): runnable bots, commands, events and hosting.
 - [Discord](https://discord.gg/H99xuhCK4): help and showing off what you built.
+
+## Examples
+
+Whole game modes to read and copy:
+
+| | |
+|---|---|
+| [<img src="docs/examples/meteor.webp" width="240" alt="Meteor Shower">](https://github.com/sarpaslan/wordbombio-meteor-shower)<br>**[Meteor Shower](https://github.com/sarpaslan/wordbombio-meteor-shower)**<br>Co-op word defense: type words with the meteors' syllables to shoot them down before they hit the city. | [<img src="docs/examples/imposter.webp" width="240" alt="Imposter">](https://github.com/sarpaslan/wordbombio-imposter)<br>**[Imposter](https://github.com/sarpaslan/wordbombio-imposter)**<br>Everyone gets the secret word but the imposter. Give a clue, then vote on who's faking it. |
+| [<img src="docs/examples/planet.webp" width="240" alt="Letter Planet">](https://github.com/sarpaslan/wordbombio-letter-planet)<br>**[Letter Planet](https://github.com/sarpaslan/wordbombio-letter-planet)**<br>Trace words through touching tiles on a spinning planet. Most tiles when time runs out wins. | [<img src="docs/examples/wob-park.webp" width="240" alt="Wob Park">](https://github.com/sarpaslan/wordbombio-wob-park)<br>**[Wob Park](https://github.com/sarpaslan/wordbombio-wob-park)**<br>Co-op pixel platformer for up to 8 dogs: stack up, push crates and carry the key to the door. |
+| [<img src="docs/examples/avatar-dungeon.webp" width="240" alt="Avatar Dungeon">](https://github.com/sarpaslan/wordbombio-avatar-dungeon)<br>**[Avatar Dungeon](https://github.com/sarpaslan/wordbombio-avatar-dungeon)**<br>Light the beacons with words and get out of the dungeon before the Warden drags you into its cage. | [<img src="docs/examples/five-letter.webp" width="240" alt="5 Letter Prompts">](https://github.com/sarpaslan/wordbombio-five-letter-prompts)<br>**[5 Letter Prompts](https://github.com/sarpaslan/wordbombio-five-letter-prompts)**<br>No client: the classic game with prompts that are always 5 letters long. |
+| [<img src="docs/examples/custom-dictionary.webp" width="240" alt="Custom Dictionary">](https://github.com/sarpaslan/wordbombio-custom-dictionary)<br>**[Custom Dictionary](https://github.com/sarpaslan/wordbombio-custom-dictionary)**<br>No client: the classic game played with your own word list. | |

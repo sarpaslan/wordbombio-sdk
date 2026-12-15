@@ -1,12 +1,26 @@
 import { defineConfig } from "tsup";
 import pkg from "./package.json" with { type: "json" };
 
-export default defineConfig({
-  entry: ["src/index.ts", "src/testing.ts", "src/cli.ts"],
-  format: "esm",
-  target: "node22",
-  splitting: true,
-  clean: true,
-  dts: { entry: ["src/index.ts", "src/testing.ts"] },
-  define: { __SDK_VERSION__: JSON.stringify(pkg.version) },
-});
+const define = { __SDK_VERSION__: JSON.stringify(pkg.version) };
+
+export default defineConfig([
+  {
+    entry: ["src/index.ts", "src/testing.ts", "src/cli.ts"],
+    format: "esm",
+    target: "node22",
+    splitting: true,
+    clean: ["!world.js"],
+    dts: { entry: { index: "src/index.ts", testing: "src/testing.ts", world: "src/world/index.ts" } },
+    define,
+  },
+  {
+    entry: { world: "src/world/index.ts" },
+    format: "esm",
+    platform: "neutral",
+    target: "es2022",
+    splitting: false,
+    clean: false,
+    dts: false,
+    define,
+  },
+]);

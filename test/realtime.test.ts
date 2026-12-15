@@ -96,6 +96,17 @@ describe("realtime connection", () => {
     rt.close();
   });
 
+  for (const code of [4001, 4009]) {
+    it(`stops reconnecting when another connection takes over (${code})`, (t) => {
+      const { socket, downs } = setup(t);
+      const before = FakeSocket.all.length;
+      socket.onclose?.({ code });
+      assert.deepEqual(downs.at(-1), { code, retryInMs: -1 });
+      t.mock.timers.tick(10 * 60_000);
+      assert.equal(FakeSocket.all.length, before);
+    });
+  }
+
   it("waits a minute at a time while another process runs on the key (4409), and gets in once it stops", (t) => {
     const { rt, socket, downs, ups } = setup(t);
     let current = socket;

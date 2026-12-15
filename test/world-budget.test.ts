@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { UP_ASK, UP_COMMANDS, Writer } from "../src/world/codec.js";
+import { makeSpec, writeExact } from "../src/world/def.js";
+import { walker, type WalkData } from "./world-helpers.js";
+import { Net } from "./world-net.js";
+
+function crowd(crates: number): Net<WalkData> {
+  return new Net(walker, {
+    seed: 9,
+    setup(host) {
+      for (let i = 0; i < crates; i++) host.spawn("crate", { x: (i % 60) - 30, z: Math.floor(i / 60) - 25 });
+    },
+    join(host, sid) {
+      host.spawn("runner", { owner: sid });
+    },
+  });
+}
+
+describe("world budget", () => {
+  it("keeps sending players already in their frames while a crowd joins a big world, and never past the room's budget", () => {
+    const net = crowd(1000);
+    const old = ["a", "b"].map((sid) => net.add(sid, { lag: 100, jitter: 20 }));
+    net.advance(5000);
+    old.forEach((p, i) => p.world.input.set("move", { x: i ? 1 : -1, y: 0.5 }));
+    net.advance(1000);
+    const fresh = Array.from({ length: 16 }, (_, i) => net.add(`j${i}`, { lag: 100, jitter: 20 }));
+    const rates: number[] = [];
+    for (let s = 0; s < 5; s++) {
+      const before = old.map((p) => p.world.stats.frames);
+      net.advance(1000);
+      for (const [i, p] of old.entries()) rates.push(p.world.stats.frames - (before[i] ?? 0));
+    }
+    assert.ok(Math.min(...rates) >= 8, `players already in got ${rates.join(",")} frames a second`);
+    assert.equal(net.refusedDown, 0);
+    assert.deepEqual(fresh.filter((p) => !p.world.ready).map((p) => p.sid), []);
+    assert.equal(net.host?.stats.syncs, 18);
+  });
+
+  it("gets a player its whole world while the app keeps correcting that player's entity", () => {
+    const net = new Net(walker, {
+      seed: 9,
+      frames: 20,
+      setup(host) {
+        for (let i = 0; i < 600; i++) host.spawn("crate", { x: (i % 60) - 30, z: Math.floor(i / 60) - 25 });
+      },
+      join(host, sid) {
+        host.spawn("runner", { owner: sid });
+      },
+    });
+    const peers = ["a", "b", "c", "d"].map((sid) => net.add(sid, { lag: 100 }));
+    net.advance(6000);
+    const a = peers[0];
+    const host = net.host;
+    assert.ok(a && host);
+    assert.ok(peers.every((p) => p.world.ready));
+    const mine = host.all("runner").find((e) => e.owner === "a")?.id ?? 0;
+    let n = 0;
+    const nudge = (): void => {
+      n++;
+      host.set(mine, { x: n % 2 });
+      net.at(net.t + 400, nudge);
+    };
+    nudge();
+    net.advance(2000);
+    const syncs = a.world.stats.syncs;
+    host.zone("a", [1]);
+    net.advance(3000);
+    assert.equal(a.world.stats.syncs, syncs + 1);
+    assert.ok(a.world.ready);
+  });
+});
+
+describe("world kept bytes", () => {
+  it("says once that a world is too big to keep, and again only after it fit in between", () => {
+    const net = crowd(800);
+    const a = net.add("a");
+    net.advance(1000);
+    a.world.input.set("move", { x: 1, y: 0.2 });
+    net.advance(10000);
+    const full = () => net.hostErrors.filter((e) => /can be kept/.test(e.message)).length;
+    assert.equal(full(), 1);
+    assert.equal(net.kept, null);
+    const host = net.host;
+    assert.ok(host);
+    const crates = host.all("crate");
+    for (const c of crates.slice(100)) host.remove(c);
+    net.advance(5000);
+    assert.ok(net.kept);
+    assert.equal(full(), 1);
+    for (let i = 0; i < 800; i++) host.spawn("crate", { x: i % 40, z: Math.floor(i / 40) });
+    net.advance(10000);
+    assert.equal(full(), 2);
+  });
+});
+
+function ask(shape: number): Uint8Array {
+  const w = new Writer(16);
+  w.u8(UP_ASK);
+  w.u32(shape);
+  w.u32(0);
+  return w.finish();
+}
+
+describe("world definition mismatch", () => {
+  it("tells the app once per player, even when that player's asks keep switching between shapes", () => {
+    const net = crowd(0);
+    net.add("a");
+    net.advance(1500);
+    const host = net.host;
+    assert.ok(host);
+    const shape = makeSpec(walker).shape;
+    for (let i = 0; i < 20; i++) {
+      host.receive("a", ask(i % 2 ? shape : (shape + 1) >>> 0));
+      net.advance(1100);
+    }
+    assert.equal(net.hostErrors.filter((e) => /does not match/.test(e.message)).length, 1);
+  });
+});
+
+describe("world budget abuse", () => {
+  it("keeps a player's frames and fixes coming while a dozen others spam bad claims and sync asks", () => {
+    const net = crowd(300);
+    const honest = ["h0", "h1"].map((sid) => net.add(sid, { lag: 100, jitter: 20 }));
+    const bad = Array.from({ length: 12 }, (_, i) => net.add(`x${i}`, { lag: 50 }));
+    net.advance(6000);
+    honest.forEach((p, i) => p.world.input.set("move", { x: i ? 1 : -1, y: 0.5 }));
+    net.advance(1000);
+    const host = net.host;
+    assert.ok(host);
+    const spec = makeSpec(walker);
+    const runner = spec.kindMap.get("runner");
+    assert.ok(runner);
+    const players: unknown = Reflect.get(host, "players");
+    assert.ok(players instanceof Map);
+    const runnerOf = new Map(host.all("runner").map((e) => [e.owner, e.id]));
+    const claim = (sid: string, n: number): Uint8Array => {
+      const t = host.tick & 0xffff;
+      const w = new Writer(64);
+      w.u8(UP_COMMANDS);
+      w.u16(t);
+      w.u8(Number(Reflect.get(players.get(sid), "gen")));
+      w.u16(t);
+      w.u8(0);
+      w.u8(0);
+      w.u8(1);
+      w.id(runnerOf.get(sid) ?? 0);
+      w.f32(n % 30);
+      w.f32((n * 7) % 30);
+      for (let i = 3; i < runner.size; i++) writeExact(w, runner, i, 1);
+      return w.finish();
+    };
+    let n = 0;
+    const spam = (): void => {
+      n++;
+      for (const p of bad) host.receive(p.sid, n % 2 ? claim(p.sid, n) : ask(spec.shape));
+      net.at(net.t + 50, spam);
+    };
+    spam();
+    const mine = runnerOf.get("h0") ?? 0;
+    const nudge = (): void => {
+      host.set(mine, { x: (n % 4) - 2 });
+      net.at(net.t + 500, nudge);
+    };
+    nudge();
+    const frames = honest.map((p) => p.world.stats.frames);
+    const fixes = honest[0]?.world.stats.fixes ?? 0;
+    net.advance(5000);
+    assert.equal((honest[0]?.world.stats.fixes ?? 0) - fixes, 10);
+    for (const [i, p] of honest.entries()) assert.ok(p.world.stats.frames - (frames[i] ?? 0) >= 44, `${p.sid} got ${p.world.stats.frames - (frames[i] ?? 0)} frames`);
+    assert.equal(net.refusedDown, 0);
+  });
+});

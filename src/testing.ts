@@ -4,10 +4,11 @@ import { fitsText, rulesOf, shapeText, type LanguageDef, type Rules } from "./la
 import type { AppLimits } from "./link.js";
 import { attempt, HostedGame, type GameLink, type HostedHandle, type HostedPlayer, type ModeHandler } from "./modes.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
-import { AppBudget, WINDOW_MS } from "./pace.js";
+import { AppBudget, Window, WINDOW_MS } from "./pace.js";
 import { applyPatch, Differ, type Patch } from "./patch.js";
 import { MATCHES, type FedPrompt, type FeedMatch, type PromptFeeder } from "./prompts.js";
 import { list, REAL_CLOCK, record, str, wholeNumber, type GameClock } from "./util.js";
+import { joinWorld, type ClientPort, type ClientWorld, type WorldDef } from "./world/index.js";
 import {
   anchorArgs,
   countArgs,
@@ -46,7 +47,9 @@ const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const RANKS = 100;
 const RANK_WORDS = 100;
 const POOL_SEED = 1;
-const LIMITS: AppLimits = { frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64 };
+const FRAME_MS = 16;
+const SECOND_MS = 1000;
+const LIMITS: AppLimits = { frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
 
 export interface TestPlayer {
   name: string;
@@ -54,12 +57,20 @@ export interface TestPlayer {
   spectating?: boolean;
 }
 
-export interface TestGameOptions<O extends OptionDefs = {}> {
+export interface TestGameOptions<O extends OptionDefs = {}, D = unknown> {
   language?: string;
   players?: readonly TestPlayer[];
   options?: { defs?: O; values?: Partial<OptionValues<O>> };
   started?: boolean;
+  lateJoin?: boolean;
   words?: TestWords;
+  world?: WorldDef<D>;
+}
+
+export interface TestWorldClient<D = unknown> {
+  readonly sid: string;
+  readonly world: ClientWorld<D>;
+  lag(ms: number, jitter?: number): void;
 }
 
 export interface TestEvent {
@@ -82,8 +93,8 @@ export interface TestSubmit {
   data?: unknown;
 }
 
-export interface TestGame<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}> {
-  readonly game: HostedGame<S, V, O>;
+export interface TestGame<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> {
+  readonly game: HostedGame<S, V, O, D>;
   readonly events: readonly TestEvent[];
   readonly result: TestResult | "aborted" | null;
   readonly errors: readonly Error[];
@@ -99,6 +110,7 @@ export interface TestGame<S extends object = Shape, V extends object = Shape, O 
   input(sid: string, name: string, data?: unknown): void;
   submit(sid: string, typed: string, verdict?: TestSubmit): void;
   view(sid: string): V | null;
+  client(sid: string): TestWorldClient<D>;
   close(): void;
 }
 
@@ -170,8 +182,8 @@ function json(data: unknown): unknown {
   return text === undefined ? undefined : JSON.parse(text);
 }
 
-class TestHost<S extends object, V extends object, O extends OptionDefs> implements TestGame<S, V, O> {
-  readonly game: HostedGame<S, V, O>;
+class TestHost<S extends object, V extends object, O extends OptionDefs, D> implements TestGame<S, V, O, D> {
+  readonly game: HostedGame<S, V, O, D>;
   private readonly clock = new ManualClock();
   private readonly options: ModeOptions;
   private readonly handle: HostedHandle;
@@ -184,10 +196,19 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
   private ended: TestResult | "aborted" | null = null;
   private players = 0;
   private match: number;
+  private readonly def: WorldDef<D> | null;
+  private readonly clients = new Map<string, TestWorldClient<D>>();
+  private readonly trips = new Map<string, { ms: number; jitter: number; up: number; down: number; random: () => number }>();
+  private readonly inbound = new Map<string, Window>();
+  private lateJoin: boolean;
 
-  constructor(handler: ModeHandler<S, V, O>, opts: TestGameOptions<O>) {
+  constructor(handler: ModeHandler<S, V, O, D>, opts: TestGameOptions<O, D>) {
     if (typeof handler !== "function") throw invalid("handler", "must be a function");
+    if (opts.lateJoin !== undefined && typeof opts.lateJoin !== "boolean") throw invalid("lateJoin", "is true or false");
+    this.lateJoin = opts.lateJoin !== false;
     if (opts.words !== undefined && !(opts.words instanceof FakeWords)) throw invalid("words", "is what createTestWords returned");
+    if (opts.world !== undefined && (typeof opts.world !== "object" || opts.world === null)) throw invalid("world", "is the world definition your client's world.js exports");
+    this.def = opts.world ?? null;
     this.language = opts.language?.trim() || "en-US";
     this.options = ModeOptions.of(opts.options?.defs);
     const values = this.options.merge(this.options.defaults, opts.options?.values ?? {});
@@ -197,14 +218,19 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
       budget: new AppBudget(),
       now: () => this.clock.now(),
       send: (frame) => this.capture(frame),
-      request: (t, body) => (t === "end" ? this.end(body) : Promise.resolve({ ok: true })),
+      request: (t, body) => {
+        if (t === "end") return this.end(body);
+        if (t === "late" && typeof body.on === "boolean") this.lateJoin = body.on;
+        return Promise.resolve({ ok: true });
+      },
     };
     const players = (opts.players ?? []).map((player) => this.seat(player));
-    const opened = HostedGame.open<S, V, O>(KEY, { k: KEY, locale: this.language, started: this.match > 0, match: this.match, players, o: values }, {
+    const opened = HostedGame.open<S, V, O, D>(KEY, { k: KEY, locale: this.language, started: this.match > 0, match: this.match, players, o: values, ...(this.lateJoin ? {} : { lj: 0 }) }, {
       link,
       clock: this.clock,
       differ: new Differ(),
       options: this.options,
+      world: this.def,
       failed: (e) => this.failures.push(e instanceof Error ? e : new Error(String(e))),
       lost: () => this.handle.close("lost"),
       eventWait: () => WINDOW_MS + 2 * SYNC_MS,
@@ -212,9 +238,21 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
     this.game = opened.game;
     this.handle = opened.handle;
     if (opts.words instanceof FakeWords) opts.words.follow(this.clock);
-    attempt(() => handler(this.game), (e) => this.failures.push(e instanceof Error ? e : new Error(String(e))));
+    attempt(
+      () => {
+        this.handle.mount();
+        return handler(this.game);
+      },
+      (e) => this.fail(e),
+    );
     this.handle.begin();
-    this.stopTicking = this.clock.every(SYNC_MS, () => this.handle.sync(this.clock.now()));
+    for (const sid of this.game.players.keys()) this.connect(sid);
+    const ticking = this.clock.every(SYNC_MS, () => this.handle.sync(this.clock.now()));
+    const framing = this.def ? this.clock.every(FRAME_MS, () => this.frame()) : () => {};
+    this.stopTicking = () => {
+      ticking();
+      framing();
+    };
   }
 
   get events(): readonly TestEvent[] {
@@ -246,6 +284,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
     this.answer();
     const raw = this.seat(player);
     this.handle.receive("join", { k: KEY, p: raw });
+    this.connect(raw.s);
     return this.player(raw.s);
   }
 
@@ -254,6 +293,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
     this.player(sid);
     this.handle.receive("leave", { k: KEY, s: sid });
     this.seen.delete(sid);
+    this.disconnect(sid);
   }
 
   change(sid: string, next: { spectating?: boolean; language?: string }): HostedPlayer {
@@ -261,6 +301,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
     const player = this.player(sid);
     const language = next.language ?? player.language;
     const spectating = next.spectating ?? player.spectating;
+    if (player.spectating && !spectating && this.game.started && !this.lateJoin) throw new WordBombError("INVALID", "late join is off, so a spectator takes a seat only between matches");
     this.handle.receive("join", { k: KEY, p: { s: sid, u: player.userId, n: player.name, l: language, sp: spectating ? 1 : 0 } });
     return this.player(sid);
   }
@@ -305,9 +346,101 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
     return view === undefined ? null : (view as V);
   }
 
+  client(sid: string): TestWorldClient<D> {
+    if (!this.def) throw new WordBombError("INVALID", "the test game has no world: pass world to createTestGame");
+    const client = this.clients.get(sid);
+    if (!client) throw new WordBombError("NOT_FOUND", `no world client for session ${sid} in the test game`);
+    return client;
+  }
+
   close(): void {
     this.stopTicking();
     this.handle.close("closed");
+    for (const sid of [...this.clients.keys()]) this.disconnect(sid);
+  }
+
+  private fail(e: unknown): void {
+    this.failures.push(e instanceof Error ? e : new Error(String(e)));
+  }
+
+  private connect(sid: string): void {
+    const def = this.def;
+    if (!def || this.clients.has(sid)) return;
+    this.trips.set(sid, { ms: 0, jitter: 0, up: 0, down: 0, random: seeded(this.trips.size + 1) });
+    this.inbound.set(sid, new Window(LIMITS.inFrames, SECOND_MS));
+    const port: ClientPort = {
+      now: () => this.clock.now(),
+      send: (data) => this.up(sid, data),
+      me: () => sid,
+      limits: () => ({ frames: LIMITS.inFrames, bytes: LIMITS.inMax }),
+    };
+    const trips = this.trips;
+    const world = joinWorld(def, port);
+    this.clients.set(sid, {
+      sid,
+      world,
+      lag(ms: number, jitter = 0) {
+        if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) throw invalid("ms", "is a trip in milliseconds, at least 0");
+        if (typeof jitter !== "number" || !Number.isFinite(jitter) || jitter < 0) throw invalid("jitter", "is milliseconds, at least 0");
+        const trip = trips.get(sid);
+        if (!trip) return;
+        trip.ms = ms;
+        trip.jitter = jitter;
+      },
+    });
+  }
+
+  private disconnect(sid: string): void {
+    const client = this.clients.get(sid);
+    this.clients.delete(sid);
+    this.trips.delete(sid);
+    this.inbound.delete(sid);
+    if (client) attempt(() => client.world.dispose(), (e) => this.fail(e));
+  }
+
+  private frame(): void {
+    const now = this.clock.now();
+    for (const client of this.clients.values()) attempt(() => client.world.update(now), (e) => this.fail(e));
+  }
+
+  private up(sid: string, data: Uint8Array): boolean {
+    if (data.length < 1 || data.length > LIMITS.inMax) throw new RangeError(`a byte frame is 1 to ${LIMITS.inMax} bytes, this one is ${data.length}`);
+    const window = this.inbound.get(sid);
+    const now = this.clock.now();
+    if (!window || !window.fits(1, now)) return false;
+    window.take(1, now);
+    const sidBytes = Buffer.from(sid, "latin1");
+    const record = new Uint8Array(2 + sidBytes.length + data.length);
+    record[0] = sidBytes.length;
+    record.set(sidBytes, 1);
+    record[1 + sidBytes.length] = data.length;
+    record.set(data, 2 + sidBytes.length);
+    this.clock.after(this.delay(sid, "up"), () => {
+      if (this.inbound.get(sid) === window) this.handle.bytes(record);
+    });
+    return true;
+  }
+
+  private delay(sid: string, way: "up" | "down"): number {
+    const trip = this.trips.get(sid);
+    if (!trip) return 0;
+    const now = this.clock.now();
+    const at = Math.max(trip[way], now + trip.ms / 2 + trip.random() * trip.jitter);
+    trip[way] = at;
+    return at - now;
+  }
+
+  private down(header: string, body: Uint8Array): void {
+    const [kind = "", , to = ""] = header.split(" ");
+    if (kind !== "b") return;
+    for (const sid of to ? to.split(",") : [...this.clients.keys()]) {
+      const client = this.clients.get(sid);
+      if (!client) continue;
+      const data = new Uint8Array(body);
+      this.clock.after(this.delay(sid, "down"), () => {
+        if (this.clients.get(sid) === client) attempt(() => client.world.receive(data), (e) => this.fail(e));
+      });
+    }
   }
 
   private seat(player: TestPlayer): { s: string; u: string; n: string; l: string; sp: number } {
@@ -354,9 +487,13 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
     return { ok: true };
   }
 
-  private capture(frame: string): boolean {
+  private capture(frame: string | Uint8Array): boolean {
     const bytes = Buffer.from(frame);
     const end = bytes.indexOf(10);
+    if (typeof frame !== "string") {
+      this.down(bytes.subarray(0, end).toString("latin1"), bytes.subarray(end + 1));
+      return true;
+    }
     const [kind = "", , name = "", to = ""] = bytes.subarray(0, end).toString().split(" ");
     const body = bytes.subarray(end + 1);
     if (kind === "e") this.sent.push({ name, data: body.length ? JSON.parse(body.toString()) : undefined, to: to ? to.split(",") : null });
@@ -376,8 +513,8 @@ class TestHost<S extends object, V extends object, O extends OptionDefs> impleme
   }
 }
 
-export function createTestGame<S extends object = Shape, V extends object = Shape, const O extends OptionDefs = {}>(handler: ModeHandler<S, V, O>, options: TestGameOptions<O> = {}): TestGame<S, V, O> {
-  return new TestHost<S, V, O>(handler, options);
+export function createTestGame<S extends object = Shape, V extends object = Shape, const O extends OptionDefs = {}, D = unknown>(handler: ModeHandler<S, V, O, D>, options: TestGameOptions<O, D> = {}): TestGame<S, V, O, D> {
+  return new TestHost<S, V, O, D>(handler, options);
 }
 
 export interface TestFeedOptions<O extends OptionDefs = {}> {

@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { statSync, watch, type FSWatcher } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { WordBombError } from "./errors.js";
 import type { Session } from "./session.js";
 import { httpError, readBody } from "./util.js";
@@ -17,12 +18,19 @@ const RUNTIME_FILE = "wordbomb.js";
 const UPLOADS_PER_HOUR = 60;
 const HOUR_MS = 3_600_000;
 const LIMITED_WAIT_MS = 5 * 60_000;
+const SDK_DIR = "_sdk";
+const WORLD_FILE = `${SDK_DIR}/world.js`;
 
 export interface Bundle {
   hash: string;
   body: Uint8Array<ArrayBuffer>;
   files: number;
   bytes: number;
+}
+
+export interface BundleFile {
+  p: string;
+  data: Uint8Array;
 }
 
 interface Entry {
@@ -51,23 +59,34 @@ async function collect(root: string, dir: string, prefix: string, out: Array<{ p
   }
 }
 
-export async function packBundle(dir: string): Promise<Bundle> {
-  const found: Array<{ p: string; abs: string }> = [];
+export async function packBundle(dir: string, added: readonly BundleFile[] = []): Promise<Bundle> {
+  const found: Array<{ p: string; abs: string; data?: Uint8Array }> = [];
   try {
     await collect(dir, dir, "", found);
   } catch (e) {
     if (e instanceof WordBombError) throw e;
     throw refuse(`could not read ${dir}: ${e instanceof Error ? e.message : String(e)}`);
   }
+  if (added.length) {
+    const own = found.find((f) => f.p.split("/")[0] === SDK_DIR);
+    if (own && added.some((a) => a.p.split("/")[0] === SDK_DIR)) throw refuse(`${own.p}: ${SDK_DIR} is where the package puts the world library next to your files; rename your folder`);
+    const mine = new Set(found.map((f) => f.p));
+    for (const { p, data } of added) {
+      if (mine.has(p)) throw refuse(`${p} is in your client and in files; rename one of them`);
+      mine.add(p);
+      found.push({ p, abs: "", data });
+    }
+    if (found.length > BUNDLE_FILES) throw refuse(`more than ${BUNDLE_FILES} files in ${dir} with the files the package adds`);
+  }
   found.sort((a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : 0));
   if (!found.some((f) => f.p === "index.html")) throw refuse(`${dir} has no index.html`);
   const files: Entry[] = [];
   const parts: Uint8Array[] = [];
   let bytes = 0;
-  for (const { p, abs } of found) {
+  for (const { p, abs, data: given } of found) {
     if (p.length > PATH_MAX || !PATH.test(p)) throw refuse(`${p}: paths are letters, digits, _ . - and /`);
     if (p === RUNTIME_FILE || p.endsWith(`/${RUNTIME_FILE}`)) throw refuse(`${p}: ${RUNTIME_FILE} is the Word Bomb runtime, the server serves it next to every page; rename your file`);
-    const data = new Uint8Array(await readFile(abs));
+    const data = given ?? new Uint8Array(await readFile(abs));
     if (data.length > BUNDLE_FILE_BYTES) throw refuse(`${p} is over ${BUNDLE_FILE_BYTES / 1024 / 1024} MB`);
     bytes += data.length;
     if (bytes > BUNDLE_BYTES) throw refuse(`files add up to over ${BUNDLE_BYTES / 1024 / 1024} MB`);
@@ -101,7 +120,51 @@ async function call(session: Session, url: string, init: RequestInit): Promise<R
   }
 }
 
-export function bundlePublisher(session: Session): (dir: string) => Promise<string> {
+export async function worldFile(): Promise<Uint8Array> {
+  for (const url of [new URL("./world.js", import.meta.url), new URL("../dist/world.js", import.meta.url)]) {
+    try {
+      return new Uint8Array(await readFile(url));
+    } catch {}
+  }
+  throw refuse("the package's dist/world.js is missing, so the world library can't go up with your client. Reinstall @wordbombio/sdk, or build it when you run it from source");
+}
+
+export type ExtraFiles = Readonly<Record<string, string | URL>>;
+
+function localPath(source: string | URL): string {
+  if (source instanceof URL) {
+    if (source.protocol !== "file:") throw refuse(`files: ${source.href} isn't a file URL`);
+    return fileURLToPath(source);
+  }
+  return resolve(source);
+}
+
+export async function extraFiles(files: ExtraFiles | null | undefined): Promise<BundleFile[]> {
+  if (!files) return [];
+  const out: BundleFile[] = [];
+  for (const [p, source] of Object.entries(files)) {
+    if (p.length > PATH_MAX || !PATH.test(p) || p.split("/")[0] === SDK_DIR) throw refuse(`files: ${p} isn't a bundle path: letters, digits, _ . - and /, and not under ${SDK_DIR}`);
+    if (typeof source !== "string" && !(source instanceof URL)) throw refuse(`files: ${p} maps to a path or a file URL`);
+    const abs = localPath(source);
+    let info;
+    try {
+      info = await stat(abs);
+    } catch {
+      throw refuse(`files: ${p} maps to ${abs}, which doesn't exist`);
+    }
+    if (info.isFile()) {
+      out.push({ p, data: new Uint8Array(await readFile(abs)) });
+      continue;
+    }
+    if (!info.isDirectory()) throw refuse(`files: ${p} maps to ${abs}, which isn't a file or a folder`);
+    const found: Array<{ p: string; abs: string }> = [];
+    await collect(abs, abs, p, found);
+    for (const f of found) out.push({ p: f.p, data: new Uint8Array(await readFile(f.abs)) });
+  }
+  return out;
+}
+
+export function bundlePublisher(session: Session, world: () => Promise<Uint8Array> = worldFile): (dir: string, withWorld?: boolean, files?: ExtraFiles | null) => Promise<string> {
   const uploads: number[] = [];
   let blockedUntil = 0;
   let refusals = 0;
@@ -109,8 +172,8 @@ export function bundlePublisher(session: Session): (dir: string) => Promise<stri
     const minutes = Math.max(1, Math.ceil(wait / 60_000));
     return new WordBombError("RATE_LIMITED", `client bundle upload: the server takes ${UPLOADS_PER_HOUR} uploads an hour, so this one waits about ${minutes} minute${minutes === 1 ? "" : "s"}`, 429, wait);
   };
-  return async (dir) => {
-    const bundle = await packBundle(dir);
+  return async (dir, withWorld = false, files = null) => {
+    const bundle = await packBundle(dir, [...(withWorld ? [{ p: WORLD_FILE, data: await world() }] : []), ...(await extraFiles(files))]);
     const url = `${session.target.modes}/v1/bundles/${bundle.hash}`;
     const head = await call(session, url, { method: "HEAD" });
     if (head.ok) return bundle.hash;

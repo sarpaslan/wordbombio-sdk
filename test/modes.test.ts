@@ -2052,3 +2052,62 @@ describe("languages, used words and solves", () => {
     assert.throws(() => solves(null as unknown as string, "A", "ends"), isCode("INVALID", /^word is a string$/));
   });
 });
+
+describe("late join", () => {
+  it("says lj: 0 in the hello when bot.mode turns late join off, and opens games with the room's setting", async (t) => {
+    const { net, games, link } = host(t);
+    const opened: HostedGame[] = [];
+    games.define({ client: "client", lateJoin: false }, (game) => {
+      opened.push(game);
+    });
+    net.open();
+    await settle();
+    assert.deepEqual(net.frames("hello"), [{ client: HASH, resume: true, lj: 0 }]);
+    net.push("open", { k: "K1", locale: "en-US", started: true, match: 1, players: [ANN, BOB], lj: 0 });
+    assert.equal(opened[0]?.lateJoin, false);
+    assert.deepEqual(net.frames("late"), [], "the room already has it off");
+    const bad = new HostedGames({ link, failed: () => {}, publish: async () => HASH, watch: () => () => {} });
+    assert.throws(() => bad.define({ client: "client", lateJoin: "no" as never }, () => {}), isCode("INVALID", /^lateJoin is true or false$/));
+  });
+
+  it("leaves lj out of the hello by default, so games open with late join on", async (t) => {
+    const { net, open } = await setup(t);
+    assert.equal(open().lateJoin, true);
+    assert.deepEqual(net.frames("late"), []);
+  });
+
+  it("game.lateJoin tells the room once per change, and again after a reconnect when the room missed it", async (t) => {
+    const { net, open, errors } = await setup(t);
+    const game = open({ started: true, match: 1 });
+    game.lateJoin = false;
+    game.lateJoin = false;
+    assert.equal(game.lateJoin, false);
+    assert.deepEqual(net.frames("late"), [{ k: "K1", on: false }]);
+    assert.throws(() => {
+      game.lateJoin = 1 as unknown as boolean;
+    }, isCode("INVALID", /^lateJoin is true or false$/));
+    net.drop(1006);
+    game.lateJoin = true;
+    t.mock.timers.tick(1000);
+    net.clear();
+    net.open();
+    await settle();
+    net.push("open", { k: "K1", locale: "en-US", started: true, match: 1, players: [ANN, BOB], lj: 0 });
+    assert.deepEqual(net.frames("late"), [{ k: "K1", on: true }]);
+    net.clear();
+    await reconnect(t, net);
+    net.push("open", { k: "K1", locale: "en-US", started: true, match: 1, players: [ANN, BOB] });
+    assert.deepEqual(net.frames("late"), [], "the room has it as the game does");
+    await settle();
+    assert.deepEqual(errors, []);
+  });
+
+  it("reports a refused change", async (t) => {
+    const { net, open, errors } = await setup(t);
+    net.reply = (t) => (t === "late" ? { ok: false, reason: "invalid" } : { ok: true });
+    open().lateJoin = false;
+    await settle();
+    assert.equal(errors.length, 1);
+    assert.match(String(errors[0]), /lateJoin/);
+  });
+});

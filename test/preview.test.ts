@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { request } from "node:http";
+import { join } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { createContext, runInContext } from "node:vm";
+import { injectRuntime, previewRuntime, startPreview, type Preview } from "../src/preview.js";
+import * as worldLib from "../src/world/index.js";
+
+describe("preview", () => {
+  let dir = "";
+  let preview: Preview;
+
+  before(async () => {
+    dir = await mkdtemp(join(tmpdir(), "wb-preview-"));
+    await writeFile(join(dir, "index.html"), '<!doctype html><html><head><meta charset="utf-8"></head><body><script type="module" src="main.js"></script></body></html>');
+    await writeFile(join(dir, "main.js"), "export {};");
+    await writeFile(join(dir, ".secret"), "no");
+    await mkdir(join(dir, "levels"));
+    await writeFile(join(dir, "levels", "one.json"), "{}");
+    preview = await startPreview({ dir, port: 0, host: "scripts/type-exports.mjs", lag: 120, world: async () => new TextEncoder().encode("export const hostWorld = 1;") });
+  });
+
+  after(async () => {
+    await preview.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const get = (path: string) => fetch(new URL(path, preview.url));
+
+  it("serves the client folder with the stand-in runtime first in every page", async () => {
+    const page = await get("/");
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-type") ?? "", /text\/html/);
+    assert.match(await page.text(), /^<!doctype html><html><head><script src="\/_preview\/wb\.js"><\/script><meta/);
+    assert.equal(await (await get("/main.js")).text(), "export {};");
+    assert.equal((await get("/levels/one.json")).headers.get("content-type"), "application/json; charset=utf-8");
+    assert.equal(await (await get("/_sdk/world.js")).text(), "export const hostWorld = 1;");
+    assert.equal((await get("/.secret")).status, 404);
+    assert.equal((await get("/..%2fpackage.json")).status, 404);
+    assert.equal((await get("/missing.js")).status, 404);
+    assert.equal(injectRuntime("<p>hi</p>"), '<script src="/_preview/wb.js"></script><p>hi</p>');
+    assert.equal(injectRuntime("<!DOCTYPE html><p>hi</p>"), '<!DOCTYPE html><script src="/_preview/wb.js"></script><p>hi</p>');
+  });
+
+  it("answers only to its own loopback names and port, so a rebound name can't read the folder", async () => {
+    const url = new URL(preview.url);
+    const status = (host: string, path = "/") =>
+      new Promise<number>((done, fail) => {
+        const req = request({ hostname: url.hostname, port: url.port, path, headers: { host }, agent: false }, (res) => {
+          res.resume();
+          done(res.statusCode ?? 0);
+        });
+        req.on("error", fail);
+        req.end();
+      });
+    for (const host of [`127.0.0.1:${url.port}`, `localhost:${url.port}`, `LOCALHOST:${url.port}`, `[::1]:${url.port}`]) assert.equal(await status(host), 200, host);
+    for (const host of [`attacker.example:${url.port}`, `localhost.attacker.example:${url.port}`, "127.0.0.1", `127.0.0.1:${Number(url.port) + 1}`]) {
+      assert.equal(await status(host), 403, host);
+      assert.equal(await status(host, "/_preview/root/package.json"), 403, host);
+    }
+  });
+
+  it("serves the host file and its scripts from the folder it runs in, and nothing else there", async () => {
+    assert.equal((await get("/_preview/root/scripts/type-exports.mjs")).status, 200);
+    assert.equal((await get("/_preview/root/package.json")).status, 200);
+    assert.equal((await get("/_preview/root/README.md")).status, 403);
+    assert.equal((await get("/_preview/root/.env")).status, 404);
+    assert.equal((await get("/_preview/root/node_modules/msgpackr/package.json")).status, 404);
+  });
+
+  it("runs a stand-in wb with one player", async () => {
+    const code = await (await get("/_preview/wb.js")).text();
+    assert.match(code, /"host":"\/_preview\/root\/scripts\/type-exports\.mjs","lag":120/);
+    const context = createContext({ console, performance });
+    context.window = context;
+    runInContext(code, context);
+    const wb = context.wb;
+    const seen: string[] = [];
+    wb.on("ready", () => seen.push("ready"));
+    await wb.ready;
+    assert.deepEqual(seen, ["ready"]);
+    assert.equal(wb.me.sid, "s1");
+    assert.equal(wb.me.look, "");
+    assert.equal(wb.player("s1").name, "You");
+    assert.equal(wb.player("s9"), null);
+    let players = 0;
+    const off = wb.once("players", (list: readonly unknown[]) => {
+      players = list.length;
+    });
+    assert.equal(players, 1);
+    off();
+    assert.equal(wb.solves("APPLE", "PP"), true);
+    assert.equal(wb.solves("APPLE", "AP", "ends"), false);
+    assert.equal(await wb.avatar("s1"), null);
+    assert.equal(wb.avatars, undefined);
+    assert.equal(wb.asset, undefined);
+  });
+
+  it("runs simulated players who join the world and wander", async () => {
+    const code = previewRuntime({ host: "/host.js", lag: 40, players: 3 });
+    let clock = 0;
+    let seq = 0;
+    let seed = 1;
+    const timers: { at: number; seq: number; every: number; run: () => void; live: boolean }[] = [];
+    const later = (run: () => void, ms: number, every: number) => {
+      const t = { at: clock + Math.max(0, ms), seq: seq++, every, run, live: true };
+      timers.push(t);
+      return t;
+    };
+    const stop = (t: { live: boolean } | undefined) => {
+      if (t) t.live = false;
+    };
+    const advance = (ms: number) => {
+      const end = clock + ms;
+      for (;;) {
+        const live = timers.filter((t) => t.live && t.at <= end).sort((a, b) => a.at - b.at || a.seq - b.seq);
+        const next = live[0];
+        if (!next) break;
+        clock = next.at;
+        if (next.every > 0) next.at += next.every;
+        else next.live = false;
+        next.run();
+      }
+      clock = end;
+    };
+    const random = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    const context = createContext({
+      console,
+      performance: { now: () => clock },
+      Math: Object.create(Math, { random: { value: random } }),
+      setTimeout: (run: () => void, ms = 0) => later(run, ms, 0),
+      clearTimeout: stop,
+      setInterval: (run: () => void, ms = 0) => later(run, ms, Math.max(1, ms)),
+      clearInterval: stop,
+    });
+    context.window = context;
+    const host = { default: (world: worldLib.HostWorld, wb: { players: { sid: string }[] }) => wb.players.forEach((p, i) => world.spawn("runner", { owner: p.sid, x: i * 3 })) };
+    context.load = async (specifier: string) => (specifier === "/_sdk/world.js" ? worldLib : host);
+    runInContext(code.replaceAll("await import(", "await load("), context);
+    const wb = context.wb;
+    await wb.ready;
+    assert.equal(wb.players.map((p: { sid: string }) => p.sid).join(","), "s1,s2,s3");
+    assert.equal(wb.player("s2").name, "Ay\u015fe");
+    const def: worldLib.WorldDef = {
+      input: { move: "stick" },
+      kinds: { runner: { step(me, input, w) { const m = input.move; if (typeof m === "object") { me.x += m.x * 4 * w.dt; me.z += m.y * 4 * w.dt; } } } },
+    };
+    const world = await wb.world(def);
+    try {
+      for (let i = 0; i < 44; i++) {
+        advance(16);
+        world.update(clock);
+      }
+      assert.ok(world.ready);
+      assert.equal(world.entities.length, 3);
+      const moved = world.entities.filter((e: worldLib.WorldEntity) => !e.mine && (Math.abs(e.x - (Number(e.owner?.slice(1)) - 1) * 3) > 0.05 || Math.abs(e.z) > 0.05));
+      assert.equal(moved.length, 2);
+    } finally {
+      world.dispose();
+    }
+    advance(1000);
+    assert.equal(timers.filter((t) => t.live).length, 0);
+    await assert.rejects(() => startPreview({ dir, port: 0, players: 9 }), /--players/);
+  });
+
+  it("refuses a folder without index.html and a host file outside the folder it runs in", async () => {
+    await assert.rejects(() => startPreview({ dir: join(dir, "levels"), port: 0 }), { code: "INVALID" });
+    await assert.rejects(() => startPreview({ dir, port: 0, host: join(dir, "main.js") }), /outside/);
+    await assert.rejects(() => startPreview({ dir, port: 0, lag: -1 }), { code: "INVALID" });
+  });
+});

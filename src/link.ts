@@ -41,16 +41,25 @@ const CLOSES: Record<number, { outcome: Outcome; error?: [code: ErrorCode, text:
 };
 
 const LIMIT_KEYS = ["frames", "events", "bytes", "seatBytes", "seatFrames", "appFrames", "appBytes", "appEgress", "appSends", "rooms", "stateMax", "viewMax", "eventMax", "frameMax", "controlMax", "controlBytes", "checkMs", "logPatches", "logBytes", "targets"] as const;
+const BYTE_KEYS = ["byteFrames", "byteMax", "inFrames", "inMax", "keepMax"] as const;
 
-export type AppLimits = Record<(typeof LIMIT_KEYS)[number], number>;
+export type AppLimits = Record<(typeof LIMIT_KEYS)[number] | (typeof BYTE_KEYS)[number], number>;
+
+const limit = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;
 
 function limitsOf(value: unknown): AppLimits | null {
   const r = record(value);
   const limits = {} as AppLimits;
   for (const key of LIMIT_KEYS) {
     const n = r[key];
-    if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return null;
+    if (!limit(n)) return null;
     limits[key] = n;
+  }
+  const told = BYTE_KEYS.filter((key) => r[key] !== undefined);
+  for (const key of BYTE_KEYS) {
+    const n = r[key];
+    if (told.length && !limit(n)) return null;
+    limits[key] = told.length ? (n as number) : 0;
   }
   return limits;
 }
@@ -58,7 +67,23 @@ function limitsOf(value: unknown): AppLimits | null {
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
 function sameLimits(a: AppLimits | null, b: AppLimits): boolean {
-  return !!a && LIMIT_KEYS.every((key) => a[key] === b[key]);
+  return !!a && [...LIMIT_KEYS, ...BYTE_KEYS].every((key) => a[key] === b[key]);
+}
+
+export const sizeOf = (frame: string | Uint8Array) => (typeof frame === "string" ? Buffer.byteLength(frame) : frame.length);
+
+export function byteFrame(header: string, body: Uint8Array): Uint8Array {
+  const head = Buffer.from(`${header}\n`);
+  const frame = new Uint8Array(head.length + body.length);
+  frame.set(head, 0);
+  frame.set(body, head.length);
+  return frame;
+}
+
+function bytesOf(raw: unknown): Uint8Array | null {
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  return null;
 }
 
 function down(): WordBombError {
@@ -71,10 +96,19 @@ export interface Hello {
   client?: string;
   options?: ReadonlyArray<Record<string, unknown>>;
   resume?: true;
+  av?: 1;
+  lj?: 0;
+}
+
+export interface LinkBytes {
+  kind: "m" | "k";
+  k: string;
+  body: Uint8Array;
 }
 
 export interface AppLinkEvents {
   frame: Record<string, unknown>;
+  bytes: LinkBytes;
   ready: void;
   down: void;
   closed: void;
@@ -175,6 +209,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     if (this.closed || this.refused || !this.used || this.ws || this.retry || !this.ctx.session.capabilities.mode) return;
     const ws = new WebSocket(`${this.ctx.session.target.gameWs}/app?token=${encodeURIComponent(this.ctx.session.token)}&cid=${encodeURIComponent(this.ctx.cid ?? "")}`);
     this.ws = ws;
+    ws.binaryType = "arraybuffer";
     ws.onopen = () => this.opened(ws);
     ws.onmessage = (ev) => this.receive(ws, ev.data);
     ws.onerror = () => this.lost(ws, DEAD_CODE);
@@ -211,7 +246,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     );
   }
 
-  send(frame: string, bytes = Buffer.byteLength(frame), out = 0, sends = 0): boolean {
+  send(frame: string | Uint8Array, bytes = sizeOf(frame), out = 0, sends = 0): boolean {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     ws.send(frame);
@@ -421,6 +456,11 @@ export class AppLink extends Emitter<AppLinkEvents> {
       this.silence = null;
       this.watch(ws);
     }
+    const binary = bytesOf(raw);
+    if (binary) {
+      this.binary(binary);
+      return;
+    }
     let frame: Record<string, unknown>;
     try {
       frame = record(JSON.parse(String(raw)));
@@ -450,5 +490,13 @@ export class AppLink extends Emitter<AppLinkEvents> {
     const waiter = this.waiting.get(id);
     this.waiting.delete(id);
     waiter?.resolve(frame);
+  }
+
+  private binary(data: Uint8Array): void {
+    const end = data.indexOf(10);
+    if (end < 0) return;
+    const [kind = "", k = "", extra] = Buffer.from(data.buffer, data.byteOffset, end).toString("latin1").split(" ");
+    if ((kind !== "m" && kind !== "k") || !k || extra !== undefined) return;
+    this.emit("bytes", { kind, k, body: data.subarray(end + 1) });
   }
 }

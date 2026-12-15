@@ -2,6 +2,35 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- Real-time worlds: `bot.mode({ client, world })` gives every game a `game.world` where players move and act with no delay on their own screen at any lag up to half a second, while your process stays the authority and the game server only relays bytes. Clients join with `wb.world(def)`, and the package uploads the world library with your client as `_sdk/world.js`, so both halves are always the same version. The library is also `@wordbombio/sdk/world`. AGENTS.md (Real-time multiplayer) has the details.
+- Worlds handle connection problems themselves (Networking guarantees in AGENTS.md): a page that drops and comes back resends what its player did and resyncs, a backgrounded tab jumps to the present, a restarted process gets its world back from kept bytes with a plain spawn-on-join handler and no duplicates, and a page shows "Reconnecting" while your process is down. `world.reconnecting`, `on("reconnecting")` and `on("resynced")` tell a client when, for its own UI. Parents can't loop.
+- A client whose world definition differs from the app's hears so from the app: `world.mismatch` holds the reason, `mismatch` fires and `ready` stays false, so the page can ask the player to reload.
+- Shared code: an `int` field type (whole numbers to +-2,147,483,647, exact everywhere), timers in seconds with `w.kit.timer(me, field, seconds)` and `w.kit.left(me, field)`, `sin`, `cos`, `atan2` and `random()` from `w.kit`, `w.each(kind, fn)` and reused views so reading other entities makes no new objects per tick, and `w.position(entity)` (also `world.position`) for world positions through nested parents.
+- `world.data` warns once in your console when it passes 8 KB, half of what a world can keep for a restart, and a world reports each error its shared code throws once.
+- The world's data type is a type parameter of `HostedGame<State, View, Options, Data>` (and of `ModeHandler`, `ModeDef` and `createTestGame`), and `bot.mode` takes it from `world`, so `game.world.data` is typed without a cast.
+- Input: `world.input.stick` tells where the floating touch stick is, a press on the bound element gives the page the keyboard back, `world.input.focus()` does the same when your own text box or menu closes, and Space presses a world's button named `jump`, else `dash` (`keys` changes it).
+- Byte frames: `game.sendBytes(data, { to })` and `game.on("bytes")` on the app, `wb.sendBytes(data)` and `wb.on("bytes")` in the client. Small binary frames, newest wins, dropped instead of queued when they don't fit. On a game server without them, `wb.sendBytes` returns false and `wb.world` rejects with `UNSUPPORTED`.
+- `game.keep(bytes)` hands Word Bomb up to 16 KB to keep for a room, and `game.kept` has them back after the process restarts.
+- Late join: `bot.mode({ client, lateJoin: false })` keeps players who arrive mid-match watching until the next one, and `game.lateJoin` turns it on or off for one room at any time. While it's off the room shows no Join button and the server refuses a join. `createTestGame(handler, { lateJoin })` does the same in tests.
+- `game.end({ ..., holdMs })` keeps the match running up to 10 seconds before the results show.
+- `avatars: true` in `bot.mode` asks Word Bomb for each player's avatar look, which clients read as `wb.player(sid).look`.
+- `wb.asset(name)` hands a client one of Word Bomb's own files by name, and `bot.mode({ files })` (and the preview's `--file path=local`) ships a package's browser files with your client.
+- Sound: `wb.playSound(name, { volume, rate })` and `wb.playLoop(name, { volume, fade, start, end })` also play your client's own files by path, with loop points, and calling `playLoop` again on a playing loop changes its volume. `wb.loadSound(path)` loads one ahead. Word Bomb starts audio on the player's first key, tap or click in your game, and silences everything your client plays while the game is hidden.
+- `wb.focused` and the `focus` event tell a client whether it has the keyboard.
+- Bar buttons: `key` presses a button or opens its menu from your game, `off` and `cool` disable one or show a cooldown, and icons can be an `ImageBitmap`, canvas or loaded image.
+- `wb.version` tells which client API the page runs.
+- `createTestGame(handler, { world })` gives every test player a world client with `lag(ms, jitter)`, stepped by the test clock together with the app's world.
+- `npx @wordbombio/sdk preview [dir]` serves a game mode's client folder on 127.0.0.1 with a stand-in `wb` that runs the world's app half in the page, set up by a `--host` file, and `--players n` adds up to 7 simulated players.
+
+### Fixed
+
+- `MODES` and `modeName` drop mode 16, which Word Bomb removed, and call mode 15 party games.
+- A process whose live connection another process with the same key takes over stops with a `REPLACED` error instead of reconnecting and fighting it.
+
 ## 5.4.0 - 2026-12-15
 
 ### Added

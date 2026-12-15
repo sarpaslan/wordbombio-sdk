@@ -4,7 +4,22 @@ interface WbPlayer {
   readonly name: string;
   readonly language: string;
   readonly spectating: boolean;
+  readonly look: string;
 }
+
+interface WbSoundOptions {
+  readonly volume?: number;
+  readonly rate?: number;
+}
+
+interface WbLoopOptions {
+  readonly volume?: number;
+  readonly fade?: number;
+  readonly start?: number;
+  readonly end?: number;
+}
+
+type WbIcon = string | ImageBitmap | HTMLCanvasElement | OffscreenCanvas | HTMLImageElement;
 
 interface WbApp {
   readonly id: string;
@@ -23,15 +38,26 @@ type WbMatch = "contains" | "starts" | "ends";
 interface WbMenuItem {
   readonly id: string;
   readonly label: string;
-  readonly icon?: string;
+  readonly icon?: WbIcon;
   readonly on?: boolean;
   readonly danger?: boolean;
+  readonly off?: boolean;
+  readonly cool?: number;
   readonly onClick?: (on: boolean) => void;
 }
 
+interface WbButtonBase {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: WbIcon;
+  readonly key?: string;
+  readonly off?: boolean;
+  readonly cool?: number;
+}
+
 type WbButton =
-  | { readonly id: string; readonly label: string; readonly icon: string; readonly on?: boolean; readonly onClick?: (on: boolean) => void; readonly menu?: undefined }
-  | { readonly id: string; readonly label: string; readonly icon: string; readonly menu: readonly WbMenuItem[]; readonly on?: undefined; readonly onClick?: undefined };
+  | (WbButtonBase & { readonly on?: boolean; readonly onClick?: (on: boolean) => void; readonly menu?: undefined })
+  | (WbButtonBase & { readonly menu: readonly WbMenuItem[]; readonly on?: undefined; readonly onClick?: undefined });
 
 interface WbAlert {
   readonly title?: string;
@@ -59,7 +85,7 @@ interface WbPickItem {
   readonly id: string;
   readonly label: string;
   readonly detail?: string;
-  readonly icon?: string;
+  readonly icon?: WbIcon;
   readonly on?: boolean;
 }
 
@@ -92,10 +118,12 @@ interface WbEvents<State, View, Options = WbOptionValues> {
   stop: [];
   host: [online: boolean];
   volume: [volume: number];
+  focus: [focused: boolean];
   keys: [keys: Readonly<Record<string, string>>];
   event: [name: string, data: unknown];
   verdict: [verdict: WbVerdict];
   options: [next: Readonly<Options>, previous: Readonly<Options> | null];
+  bytes: [data: ArrayBuffer];
 }
 
 interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Options = WbOptionValues> {
@@ -109,6 +137,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   readonly online: boolean;
   readonly language: string;
   readonly volume: number;
+  readonly focused: boolean;
   readonly keys: Readonly<Record<string, string>>;
   readonly options: Readonly<Options>;
   readonly app: WbApp | null;
@@ -123,10 +152,14 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   now(): number;
   send(name: string, data?: unknown): void;
   submit(word: string, data?: unknown): void;
+  sendBytes(data: ArrayBuffer | Uint8Array): boolean;
+  world<D = unknown>(def: import("@wordbombio/sdk/world").WorldDef<D>, options?: { lag?: number }): Promise<import("@wordbombio/sdk/world").ClientWorld<D>>;
+  asset(name: string): Promise<ArrayBuffer>;
   avatar(sid: string): Promise<string | null>;
-  playSound(name: string): void;
-  playLoop(name: string): void;
+  playSound(name: string, options?: WbSoundOptions): void;
+  playLoop(name: string, options?: WbLoopOptions): void;
   stopLoop(name: string): void;
+  loadSound(path: string): Promise<void>;
   setButtons(buttons: readonly WbButton[]): void;
   alert(options: string | WbAlert): Promise<void>;
   confirm(options: string | WbConfirm): Promise<boolean>;
