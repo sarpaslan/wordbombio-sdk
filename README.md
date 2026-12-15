@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/logo.png" width="96" height="96" alt="Word Bomb developer logo">
+  <img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/logo.png" width="128" height="128" alt="Word Bomb developer logo">
 </p>
 
 <h1 align="center">@wordbombio/sdk</h1>
