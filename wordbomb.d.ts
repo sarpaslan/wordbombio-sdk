@@ -68,6 +68,8 @@ interface WbPickOne {
   readonly text?: string;
   readonly items: readonly WbPickItem[];
   readonly multiple?: false;
+  readonly confirm?: undefined;
+  readonly cancel?: undefined;
 }
 
 interface WbPickMany {
