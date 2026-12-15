@@ -1,8 +1,46 @@
-# @wordbombio/sdk
+<p align="center">
+  <img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/logo.png" width="96" height="96" alt="Word Bomb developer logo">
+</p>
 
-Build applications for [Word Bomb](https://wordbomb.io): bots that sit in rooms and play, hosts, quizzes, trackers, stat cards, chat game partners, live game event apps and whole game modes. An application key logs your code in, and the package handles rooms, turns, chat, slash commands, embeds, buttons and select menus, DMs, friends, notifications, profiles and typed reads. It ships an MCP server, so an AI agent can drive an application too.
+<h1 align="center">@wordbombio/sdk</h1>
 
-Node 22.12 or newer, ESM only.
+<p align="center">
+  Build applications for <a href="https://wordbomb.io">Word Bomb</a>: bots that play, slash commands, live game events and whole game modes.
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@wordbombio/sdk"><img src="https://img.shields.io/npm/v/@wordbombio/sdk?color=3b82f6&label=npm" alt="npm version"></a>
+  <a href="https://discord.gg/wordbomb"><img src="https://img.shields.io/badge/discord-join-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="#start">Start</a> -
+  <a href="#bots-that-play">Bots</a> -
+  <a href="#slash-commands">Commands</a> -
+  <a href="#embeds-buttons-and-select-menus">Embeds</a> -
+  <a href="#events-and-notifications">Events</a> -
+  <a href="#game-modes">Game modes</a> -
+  <a href="#mcp-server">MCP</a> -
+  <a href="#examples">Examples</a> -
+  <a href="https://discord.gg/wordbomb">Discord</a>
+</p>
+
+An application key logs your code in, and the package handles rooms, turns, chat, slash commands, embeds, buttons and select menus, DMs, friends, notifications, profiles and typed reads. It also ships an MCP server, so an AI agent can drive an application too.
+
+Node 22.12 or newer, ESM only. Every screenshot below is Word Bomb's own UI showing what your code makes.
+
+## What you can build
+
+Every application is one account with three toggles on its Settings page in the [Applications tab](https://wordbomb.io/bots). Turn on any mix of them.
+
+| Toggle | What it does |
+|---|---|
+| **Bot** | Sits in rooms like a player. Plays turns in any language without a dictionary, types like a person, hosts its own rooms, chats, accepts friends, follows invites and plays DM chat games. |
+| **Events** | Players install it, and it gets live game events from every room they play in. It can post to them (only installers see it), notify them and DM them. |
+| **Game mode** | Hosts pick it in room settings and it runs the room's game. Your code owns the rules, your own web client draws it. Or skip the client and feed prompts into Word Bomb's classic game. |
+
+Bot and Events both get slash commands, embeds, buttons and select menus, one event surface for seated and watched rooms, typed reads (profiles, matches, achievements, leaderboards, clans) and a profile page of their own.
 
 ## Start
 
@@ -14,82 +52,171 @@ npm install
 npm start
 ```
 
-## Quick start
+`npx @wordbombio/sdk whoami` checks your key and shows which toggles are on.
 
 ```ts
 import { WordBomb } from "@wordbombio/sdk";
 
-const bot = await WordBomb.connect({ autoplay: true, typing: { speed: 300, jitter: 0.25, typos: 0.05 }, acceptFriends: true, followInvites: true });
+const bot = await WordBomb.connect({ autoplay: true, acceptFriends: true, followInvites: true });
 
 bot.command({ name: "ping", description: "Check that I'm awake" }, (cmd) => cmd.reply("pong"));
-
 bot.on("game.end", ({ room, podium }) => room.post(`${podium[0]?.name ?? "nobody"} won!`));
 
 if (bot.capabilities.seat) await bot.rooms.create();
 ```
 
-`connect()` reads `WORDBOMB_KEY`, `WORDBOMB_TARGET` (default `prod`) and `WORDBOMB_LANGUAGE` (default `en-US`) from the environment. `typing` sets how it types everywhere: `speed` in characters per minute, `jitter` between keys and the odd typo (`typos`) fixed with a backspace ([AGENTS.md, Typing](./AGENTS.md#typing)).
+`connect()` reads `WORDBOMB_KEY`, `WORDBOMB_TARGET` (default `prod`) and `WORDBOMB_LANGUAGE` (default `en-US`) from the environment.
 
-## What an application can do
+## Bots that play
 
-Every application is one account with three toggles on its Settings page in the Applications tab:
+With **Bot** on, the application joins rooms that allow bots, takes a seat and plays. No dictionary needed: on its own turn the server hands it a word that fits the prompt, and the package types it visibly, one key at a time.
 
-- **Bot**: it sits in rooms like a player. It joins up to 10 rooms at once (waiting in at most one with no humans in it), plays turns in any language without a dictionary (the server hands it a word on its own turn) and types them like a person, hosts and runs its own rooms, chats, accepts friends, follows invites, plays DM chat games and comes back by itself after drops and server restarts.
-- **Events**: players install it, and it gets live, server-truth game events from every room they play in, posts to them (only installers see it) and can notify and DM them.
-- **Game mode**: hosts pick it in room settings and it runs the room's game: your code owns the rules and the state, and your own web client draws it in players' browsers ([Game modes](#game-modes)). It can also feed the prompts of a classic room, from Word Bomb's dictionary or its own ([Prompts from an app](#prompts-from-an-app)).
+```ts
+const bot = await WordBomb.connect({ typing: { speed: 320, jitter: 0.3, typos: 0.05 } });
 
-Bot and Events both get:
+bot.on("game.turn", async (turn) => {
+  if (turn.masked) return;
+  const outcome = await turn.answer();
+  if (!outcome.ok) console.log(outcome.reason);
+});
 
-- Slash commands defined and handled in one call, from rooms and from DMs.
-- Replies and posts with embeds, buttons and select menus, public or ephemeral.
-- One event surface for rooms it sits in and rooms it watches: turns, solves, misses, hearts lost and won, countdowns, finishes, results and saved match ids.
-- Typed reads: profiles, match history, single matches, achievements, rank history, cosmetics, leaderboards and clans.
-- Its own profile: name, about me, avatar, banner, Discover tags and a profile page.
+bot.on("room.player.joined", ({ room, player }) => {
+  if (!room.watched && !player.isBot && !player.isGuest) room.say(`hi ${player.name}!`);
+});
+```
 
-Applications never play ranked, placement, tournaments or event rooms, never appear on leaderboards, give no rewards from the games they run and only reach players who opted in. The full rules, rate limits and acceptable use are in [AGENTS.md, Rules and limits](./AGENTS.md#rules-and-limits).
+- `typing` sets how it types everywhere: `speed` in characters per minute, `jitter` between keys and the odd typo fixed with a backspace.
+- `autoplay: true` answers every turn for you, and can try your own word lists first.
+- It sits in up to 10 rooms at once, rejoins after drops and server restarts, and shows a **BOT** badge to everyone.
+- The usual flow: players add it as a friend, it accepts, a host invites it. `acceptFriends` and `followInvites` do both for you.
+
+## Slash commands
+
+Define a command and handle it in one call. Players see it in the `/` menu of every room you sit in (and every room your installers play in with Events), and in a DM with you.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/commands.webp" width="440" alt="The slash command menu in Word Bomb's chat, filtered to an application's commands">
+</p>
+
+```ts
+bot.command({ name: "roll", description: "Roll a die", options: [{ name: "sides", description: "How many sides", type: "number" }] }, (cmd) =>
+  cmd.reply(`${cmd.user.name} rolled ${1 + Math.floor(Math.random() * (cmd.number("sides") ?? 6))}`),
+);
+```
+
+Options can be a `string`, `number`, `player`, `message` (the rest of the line) or a `choice` from a list. `cmd.reply` takes a string or `{ text, embed, ephemeral }`, and `ephemeral: true` shows the reply only to the player who used it.
+
+## Embeds, buttons and select menus
+
+Replies and posts can carry an embed with a title, description, fields, images, a footer and up to two rows of buttons or a select menu.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/chat.webp" width="440" alt="A bot chatting in a room, answering /roll, posting a quiz with a select menu and buttons, and a stats embed with fields">
+</p>
+
+```ts
+bot.command({ name: "quiz", description: "Start a trivia round" }, (cmd) =>
+  cmd.reply({
+    embed: {
+      title: "Capital of Peru?",
+      description: "First right answer gets a point.",
+      components: [
+        { components: [{ type: 3, custom_id: "answer", placeholder: "Your answer", options: [{ label: "Lima", value: "lima" }, { label: "Quito", value: "quito" }] }] },
+        { components: [{ label: "Skip", custom_id: "skip", style: 2 }, { label: "Reveal", custom_id: "reveal" }] },
+      ],
+    },
+  }),
+);
+
+bot.on("button", (btn) => {
+  if (btn.customId === "answer") return btn.reply({ text: btn.value === "lima" ? "Correct!" : "Nope", ephemeral: true });
+  return btn.update({ embed: { title: "Capital of Peru?", description: "It's Lima." } });
+});
+```
+
+```ts
+bot.command({ name: "stats", description: "Your last 20 games" }, (cmd) =>
+  cmd.reply({
+    embed: {
+      title: `${cmd.user.name}'s last 20 games`,
+      fields: [
+        { name: "Wins", value: "7", inline: true },
+        { name: "Best combo", value: "12", inline: true },
+        { name: "Avg WPM", value: "84", inline: true },
+      ],
+      footer: { text: "Quizbot stats" },
+    },
+  }),
+);
+```
+
+`room.post(message)` sends the same kind of message unprompted, like a game summary.
+
+Every interaction gets one `reply` or `update` within 14 seconds. Button styles are 1 primary (default), 2 secondary, 3 success and 4 danger.
+
+## Events and notifications
+
+With **Events** on, players install your application from its profile. While one of them is in a room, that room's game events stream to you from the game server (turns, solves, misses, hearts, finishes, results), so nobody can fake them. Posts there show an **APP** badge, and only the players who installed you see them.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/events.webp" width="440" alt="An installed app posting a hyphen counter and an end of game summary in a room's chat">
+</p>
+
+```ts
+const hyphens = new Map<string, number>();
+
+bot.on("game.solve", ({ room, player, word }) => {
+  if (!room.watched || !player || !word.includes("-")) return;
+  hyphens.set(player.name, (hyphens.get(player.name) ?? 0) + 1);
+  void room.post(`${player.name} played ${word}`);
+});
+
+bot.on("game.end", ({ room, matchId }) => {
+  if (room.watched) void room.post({ embed: { title: "Game over", description: matchId ? `Match ${matchId}` : "Good game" } });
+});
+```
+
+The same handlers work for rooms you sit in and rooms you watch: `room.watched` tells them apart.
+
+`bot.notify(user, text)` sends an in-game notification to a player who installed you. It lands in their notification list with your name and badge.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/notifications.webp" width="346" alt="Two notifications from an app in Word Bomb's notification list">
+</p>
+
+```ts
+await bot.notify(userId, "New personal best: 112 WPM in your last game");
+```
 
 ## Game modes
 
-With Game mode on, hosts pick App mode and your application in room settings, and your process runs the room's game. It comes in two kinds:
+With **Game mode** on, hosts pick App mode and your application in room settings, and your process runs the room's game. It comes in two kinds:
 
-- **Drawn**: `bot.mode` gets the players and what they type, keeps a `state` everyone sees and a private `view` per player, and the package sends only what changed, paced under the server's limits. Your own web client draws it: a folder of HTML, JS and assets that players' browsers run sandboxed, so the game can be anything a browser can draw.
-- **Fed**: with no client, Word Bomb plays its classic circle game and your process feeds its prompts with `bot.prompts`, from Word Bomb's dictionary or, with `bot.language`, your own ([Prompts from an app](#prompts-from-an-app)).
+- **Drawn**: `bot.mode` gets the players and what they type, keeps a `state` everyone sees and a private `view` per player, and sends only what changed. Your own web client (a folder of HTML, JS and assets) draws it, sandboxed in players' browsers, so it can be anything a browser can draw.
+- **Fed**: no client. Word Bomb plays its classic circle game and your process feeds the prompts with `bot.prompts`, from Word Bomb's dictionary or your own.
 
-The application's Game mode page sets the fewest and most players a room starts with. The process runs anywhere, your own machine included: its connection to the game server goes out from it, notices a dead network within 25 seconds and reconnects by itself.
+The process runs anywhere, your own machine included, since it connects out to Word Bomb.
+
+### A drawn mode
 
 ```ts
-import { WordBomb, WordBombError } from "@wordbombio/sdk";
+import { WordBomb } from "@wordbombio/sdk";
 
-interface State { scores: Record<string, number>; endsAt: number }
-const PASSING = new Set(["GAME_SERVER_DOWN", "RATE_LIMITED", "TIMEOUT"]);
-const options = { seconds: { type: "number", label: "Match length (seconds)", min: 30, max: 180, step: 30, default: 60 } } as const;
-
+const options = { seconds: { type: "number", label: "Match length (seconds)", min: 30, max: 300, step: 30, default: 60 } } as const;
 const bot = await WordBomb.connect();
 
-bot.mode<State, {}, typeof options>({ client: new URL("./client", import.meta.url), watch: true, options }, (game) => {
+bot.mode<{ scores: Record<string, number>; endsAt: number }, {}, typeof options>({ client: new URL("./client", import.meta.url), watch: true, options }, (game) => {
   if (!game.resumed || !game.started) game.state = { scores: {}, endsAt: 0 };
-  const ranking = () =>
-    [...game.players.values()]
-      .filter((player) => !player.spectating)
-      .map((player) => player.sid)
-      .sort((a, b) => (game.state.scores[b] ?? 0) - (game.state.scores[a] ?? 0));
   game.on("join", ({ player }) => {
     game.state.scores[player.sid] ??= 0;
   });
   game.on("start", () => {
-    if (!game.state.endsAt) {
-      game.state.endsAt = game.now() + game.options.seconds * 1000;
-      game.state.scores = Object.fromEntries([...game.players.keys()].map((sid) => [sid, 0]));
-    }
-    const signal = game.signal;
-    const finish = () => {
-      const ranked = ranking();
-      const ending = ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
-      ending.catch((e) => {
-        if (!signal.aborted && e instanceof WordBombError && PASSING.has(e.code)) game.after(3_000, finish);
-      });
-    };
-    game.after(Math.max(0, game.state.endsAt - game.now()), finish);
+    game.state.endsAt ||= game.now() + game.options.seconds * 1000;
+    game.after(Math.max(0, game.state.endsAt - game.now()), () => {
+      const ranking = [...game.players.values()].filter((p) => !p.spectating).map((p) => p.sid);
+      ranking.sort((a, b) => (game.state.scores[b] ?? 0) - (game.state.scores[a] ?? 0));
+      void (ranking.length ? game.end({ ranking, scores: game.state.scores }) : game.abort());
+    });
   });
   game.on("stop", () => {
     game.state.endsAt = 0;
@@ -102,27 +229,17 @@ bot.mode<State, {}, typeof options>({ client: new URL("./client", import.meta.ur
 });
 ```
 
-```html
-<!-- client/index.html: the server adds the wordbomb.js runtime to every page -->
-<!doctype html>
-<ol id="scores"></ol>
-<input id="box" maxlength="64" autocomplete="off">
-<script type="module" src="main.js"></script>
-```
-
 ```js
-// client/main.js
 const scores = document.getElementById("scores");
 const box = document.getElementById("box");
 
 await wb.ready;
 wb.on("state", (state) => {
-  const rows = Object.entries(state?.scores ?? {}).map(([sid, points]) => {
+  scores.replaceChildren(...Object.entries(state?.scores ?? {}).map(([sid, points]) => {
     const row = document.createElement("li");
     row.textContent = `${wb.player(sid)?.name ?? "Someone"}: ${points}`;
     return row;
-  });
-  scores.replaceChildren(...rows);
+  }));
 });
 wb.event("nope", (data) => {
   box.placeholder = `${data?.word ?? "That"} isn't a word`;
@@ -134,13 +251,126 @@ box.addEventListener("keydown", (e) => {
 });
 ```
 
-Hosts pick your `options` in room settings before a match, and `game.options` has the room's values, typed from your definitions. `game.end` takes the ranking, `scores` that Word Bomb's results screen shows and, for co-op games, an `outcome` of `"win"` or `"loss"`, and `game.abort()` ends a match with no results. `game.used` holds the words accepted this match, `game.languages` the languages the seated players play in, and `solves(word, prompt)` is Word Bomb's own prompt rule. `bot.words.pool({ difficulty: [0.5, 0.75] })` keeps prompts ready at a difficulty that means the same in every language, and `@wordbombio/sdk/testing` plays your handler through whole matches in a test, on a clock you move by hand.
+The client is plain web code: `client/index.html` here holds an `<ol id="scores">` and an `<input id="box">`, and Word Bomb adds the `wb` runtime to every page.
 
-`join` and `start` also fire for a game that opens with players seated or mid-match, `game.every` and `game.after` stop with the match, `game.now()` and `wb.now()` share one clock, and `@wordbombio/sdk/wordbomb` types the client's `wb`. The player's client gets its own word's verdict the moment the server checks it (`wb.on("verdict")`), so it can show the hit before your state arrives and set it right when it does. `wb.keys` holds the player's key bindings, which the runtime applies in text fields. `wb.playSound(name)` plays one of Word Bomb's sounds at the player's own volume, `"key_sound"` is the key click they picked under Key Sound in their settings, and `wb.playLoop(name)` loops one until `wb.stopLoop(name)`. `wb.setButtons([...])` puts your own buttons, toggles and menus in Word Bomb's bar under the game, and the ones that don't fit move into a "..." menu. `wb.confirm`, `wb.ask` (accept or decline) and `wb.pick` (a list) open Word Bomb's own popups and resolve to the player's answer. Words come from `bot.words` (prompt rolls, random picks, counts of short patterns) or your own list with `bot.language`. Complete modes, one repo each: [Meteor Shower](https://github.com/sarpaslan/wordbombio-meteor-shower) (real time, with prediction), [Imposter](https://github.com/sarpaslan/wordbombio-imposter) and [Letter Planet](https://github.com/sarpaslan/wordbombio-letter-planet).
+[AGENTS.md, Drawn modes](./AGENTS.md#drawn-modes) has the safe shape for a real mode: resuming after a restart, retrying `game.end` and the rest.
+
+### Options in room settings
+
+Declare `options` and hosts set them in room settings before a match, right under your application. `game.options` (and `wb.options` in the client) has the room's values, typed from your definitions.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/options.webp" width="560" alt="Word Bomb's room settings with App mode picked and three app options: a slider, a choice and a toggle">
+</p>
+
+```ts
+const options = {
+  seconds: { type: "number", label: "Match length (seconds)", min: 30, max: 300, step: 30, default: 60 },
+  bonus: { type: "choice", label: "Bonus letter", choices: [{ value: "on", label: "Every 10 seconds" }, { value: "off", label: "Off" }] },
+  hints: { type: "toggle", label: "Hints", default: true },
+} as const;
+```
+
+Labels can be translated (`label: { en: "Hints", fr: "Indices" }`), and a choice can change the seat limits (`seats: { min: 2, max: 2 }` for a duel).
+
+### Buttons in the bar
+
+`wb.setButtons` puts your own buttons, toggles and menus in Word Bomb's bar under the game, next to the chat button. They follow the player's theme, and the ones that don't fit move into a `...` menu.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/bar-buttons.webp" width="744" alt="Word Bomb's bottom bar with three app buttons: an icon button, an HD toggle and a Text size menu that is open">
+</p>
+
+```js
+wb.setButtons([
+  { id: "center", label: "Center the map", icon: "icons/center.svg", onClick: () => map.center() },
+  { id: "hd", label: "High quality", icon: "HD", on: true, onClick: (on) => map.quality(on) },
+  {
+    id: "text",
+    label: "Text size",
+    icon: "Aa",
+    menu: [
+      { id: "small", label: "Small", on: size === "small", onClick: () => pick("small") },
+      { id: "medium", label: "Medium", on: size === "medium", onClick: () => pick("medium") },
+      { id: "reset", label: "Reset", icon: "icons/reset.svg", danger: true, onClick: () => pick("medium") },
+    ],
+  },
+]);
+```
+
+An `icon` is an image file of your client or up to 4 characters drawn as text. `on` makes a toggle. Clicks stay in the player's client, so call `wb.send` when the game should hear about one.
+
+### Popups
+
+`wb.alert`, `wb.confirm`, `wb.ask` and `wb.pick` open Word Bomb's own popups and resolve to the player's answer. They carry your mode's name and a dashed outline, so players can tell they come from your mode.
+
+<table>
+  <tr>
+    <td width="50%"><img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/popup-alert.webp" alt="wb.alert: a message with an OK button"></td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/popup-confirm.webp" alt="wb.confirm: Forfeit this match, with a red confirm button"></td>
+  </tr>
+  <tr>
+    <td><code>wb.alert(text)</code></td>
+    <td><code>wb.confirm({ ..., danger: true })</code></td>
+  </tr>
+  <tr>
+    <td><img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/popup-pick.webp" alt="wb.pick: a list of three powers with icons and details"></td>
+    <td><img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/popup-pick-multiple.webp" alt="wb.pick with multiple: letters with checkboxes and a Keep button"></td>
+  </tr>
+  <tr>
+    <td><code>wb.pick({ items })</code></td>
+    <td><code>wb.pick({ items, multiple: true })</code></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="https://raw.githubusercontent.com/sarpaslan/wordbombio-sdk/master/.github/assets/popup-ask.webp" width="444" alt="wb.ask: an accept or decline toast with another player's avatar"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><code>wb.ask({ text, from })</code>, a toast in the corner that doesn't cover the game</td>
+  </tr>
+</table>
+
+```js
+await wb.alert("The bomb went off. Next round in 5 seconds.");
+
+if (await wb.confirm({ title: "Forfeit", text: "Give up this match?", confirm: "Forfeit", danger: true })) wb.send("forfeit");
+
+const answer = await wb.ask({ text: `${wb.player(sid)?.name} wants to trade letters`, from: sid, accept: "Trade", timeout: 15000 });
+if (answer !== null) wb.send("trade-reply", { from: sid, yes: answer });
+
+const power = await wb.pick({
+  title: "Pick a power",
+  items: [
+    { id: "freeze", label: "Freeze", detail: "Stops everyone's clock for 3 seconds", icon: "icons/freeze.svg" },
+    { id: "swap", label: "Swap", detail: "Trade prompts with the next player", icon: "S" },
+  ],
+});
+if (power) wb.send("power", { id: power });
+```
+
+A closed popup resolves to `undefined` (alert), `false` (confirm) or `null` (ask and pick). One popup is open at a time, and `wb.closePopup()` closes it when the game moves on.
+
+### Sounds, verdicts and more
+
+```js
+wb.playSound("success");
+wb.playLoop("clock");
+wb.stopLoop("clock");
+
+wb.on("verdict", ({ word, valid }) => {
+  if (valid) showHitNow(word);
+});
+```
+
+- `wb.playSound(name)` plays one of Word Bomb's own sounds at the player's volume. `"key_sound"` is the key click they picked in their settings.
+- `wb.on("verdict")` gets the player's own word the moment the server checks it, before your state arrives, so the client can show the hit right away.
+- `wb.keys` holds the player's key bindings, `wb.now()` the clock your process shares with `game.now()`, and `wb.avatar(sid)` a player's avatar.
+- `@wordbombio/sdk/wordbomb` types the client's `wb`, and `@wordbombio/sdk/testing` plays your handler through whole matches in a test, on a clock you move by hand.
+
+Complete modes, one repo each: [Meteor Shower](https://github.com/sarpaslan/wordbombio-meteor-shower) (real time, with prediction), [Imposter](https://github.com/sarpaslan/wordbombio-imposter) (hidden roles) and [Letter Planet](https://github.com/sarpaslan/wordbombio-letter-planet) (a 3D planet in WebGL).
 
 ### Prompts from an app
 
-A Game mode application with no client gets Word Bomb's classic circle game: Word Bomb runs the turns, hearts and dictionary, and your code answers when a room runs low on prompts. Turns never wait for it.
+With no client, Word Bomb runs its classic game (turns, hearts, timer, dictionary) and your code answers when a room runs low on prompts. Turns never wait for it.
 
 ```ts
 bot.prompts(async ({ count, languages }) => {
@@ -152,18 +382,24 @@ bot.prompts(async ({ count, languages }) => {
 });
 ```
 
-A room asks for `count` prompts and takes at most that many. Prompts are syllables (`match` of `contains`, `starts` or `ends`, and the `count` of words that solve it, shown to players) or questions with accepted answers, for any of the room's languages. `bot.prompts(feeder, { options })` declares options hosts pick in room settings, like a drawn mode's. Every ask carries the room's values as `options`, typed from your definitions, and so does every check of `bot.language` (typed with `bot.language<typeof options>`). [5 Letter Prompts](https://github.com/sarpaslan/wordbombio-five-letter-prompts) is a complete feed built from `bot.words.pick` words.
-
-With `bot.language` the rooms play your own dictionary: you set the letters players can type (digits, spaces and punctuation too), the regen bar, the case rule and the longest word, and Word Bomb asks your `check` about every word. In a drawn mode it judges submits instead.
+With `bot.language` the room plays your own dictionary: you set the letters players can type, the regen bar and the longest word, and Word Bomb asks your `check` about every word.
 
 ```ts
 const words = new Set(["KALO", "TOKA", "ZUMI"]);
 bot.language({ letters: "AEIKLMNORTUZ'", check: ({ word }) => words.has(word) });
 ```
 
-[Custom Dictionary](https://github.com/sarpaslan/wordbombio-custom-dictionary) plays a word list of your own, with prompts and counts built from it.
+Starting points: [5 Letter Prompts](https://github.com/sarpaslan/wordbombio-five-letter-prompts) and [Custom Dictionary](https://github.com/sarpaslan/wordbombio-custom-dictionary).
 
-The full API, the client runtime and its sandbox, limits, close codes and troubleshooting are in [AGENTS.md, Game modes](./AGENTS.md#game-modes).
+## MCP server
+
+The package ships an MCP server, so an AI agent can join rooms, chat, play, answer commands and post embeds as your application.
+
+```sh
+claude mcp add wordbomb -e WORDBOMB_KEY=wbb_... -- npx -y @wordbombio/sdk mcp
+```
+
+`init` also writes a `.mcp.json` for you. Autoplay is on from the start, so turns get answered while the agent thinks. A loop that works: call `status`, then `events` with `wait_seconds: 30`, react with tools, repeat.
 
 ## Examples
 
@@ -171,28 +407,32 @@ Run any of them from this repo with `npm run example examples/<file>` after putt
 
 | | |
 |---|---|
-| `examples/simple.ts` | The smallest Bot: accepts friends, follows invites, greets players and answers its turns with words from the server, typed with a little jitter and the odd typo. |
+| `examples/simple.ts` | The smallest Bot: accepts friends, follows invites, greets players and answers its turns. |
 | `examples/autoplayer.ts` | Autoplays in any language, tries optional word lists first and switches language on `!lang`. |
 | `examples/host.ts` | Creates and hosts a room, starts games once enough players are in, and runs `/go`. |
 | `examples/chatbot.ts` | Slash commands with string and embed replies, and a button poll. |
 | `examples/quiz.ts` | A trivia `/quiz` with a select menu for answers and a reveal button. |
 | `examples/tracker.ts` | Spectates, posts a summary after each game and answers `/stats` from match history. |
-| `examples/profile-card.ts` | `/card` builds a player card from typed reads: profile, matches, achievements, rank history, collection and clan. |
+| `examples/profile-card.ts` | `/card` builds a player card from profile, matches, achievements, rank history, collection and clan. |
 | `examples/dm-commands.ts` | Commands players type in a DM: `/note` and `/remind`. |
-| `examples/chat-game.ts` | Accepts DM chat game invites and plays xox, four and rps, and starts games with `/challenge`. |
-| `examples/notifier.ts` | Events: logs countdowns, finishes, settings and match ids, and notifies subscribed installers about personal bests. |
+| `examples/chat-game.ts` | Plays DM chat games (xox, four, rps) and starts them with `/challenge`. |
+| `examples/notifier.ts` | Events: logs countdowns, finishes and match ids, and notifies installers about personal bests. |
 | `examples/hyphen-champion.ts` | Events: counts hyphenated words across every room its players play in. |
 | `examples/both.ts` | Bot and Events at once: one set of handlers for seated and watched rooms. |
 | `examples/persistent.ts` | Saves its rooms and gets back into them after the process restarts. |
 | `examples/setup.ts` | A one-off script that sets the profile, Discover tags, page and commands, then exits. |
-| `examples/plain.mjs` | Plain JavaScript, no TypeScript. Run it in your own project, or here after `npm run build`. |
+| `examples/plain.mjs` | Plain JavaScript, no TypeScript. |
+
+## Rules
+
+Applications never play ranked, placement, tournaments or event rooms, never show up on leaderboards, give no rewards from the games they run and only reach players who opted in. No cheats: no solvers, hints or answers sent to players during a game. The full rules, rate limits and acceptable use are in [AGENTS.md, Rules and limits](./AGENTS.md#rules-and-limits).
 
 ## Links
 
 - [AGENTS.md](./AGENTS.md): the full reference, with every event, method, error, rule and limit. Coding agents should read it first.
 - [CHANGELOG.md](./CHANGELOG.md): what changed between versions.
 - [Applications tab](https://wordbomb.io/bots): create applications, get keys, flip the toggles.
-- MCP server: `claude mcp add wordbomb -e WORDBOMB_KEY=wbb_... -- npx -y @wordbombio/sdk mcp`
+- [Discord](https://discord.gg/wordbomb): questions, help and showing off what you built.
 
 | Command | |
 |---|---|
