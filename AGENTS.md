@@ -623,6 +623,7 @@ With `typeof options` in the game's type, `game.options` is `{ rounds: number; s
 - Hosts change options only between matches. `options` fires with `{ game, options, previous }` when a game's values change: the host changed them, or the game came back from a reconnect with values the host changed while the process was away.
 - A game handed back after a reconnect whose match ended meanwhile gets `stop` first, then the `join`, `leave`, `change` and `languages` events for who's in the room now, then `options` with the room's values, then `start` when a new match is running, so values move only between matches. The game is back online before the first of them, so what their listeners `emit` goes out. A process restarted with a different options list gets each room's values fitted to it (every value that still fits is kept, the rest go to their defaults), and its resumed games open with them.
 - Clients read the values too, as `wb.options` (see Your client).
+- Match history shows each match's options on its details page, the way it shows a built-in mode's settings: every option's label and the picked value (a choice's label, the number, or On/Off), in the room's language, as they were when the match started. An application with no options shows none, and Word Bomb's own heart, regen, timer and turn mode never show on your matches.
 
 ### Words for games
 

@@ -7,6 +7,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 ### Added
 
 - A client can open Word Bomb's own popups: `wb.alert(text)`, `wb.confirm({ text, danger })` for a yes or no, `wb.ask({ text, from })` for an accept or decline toast that leaves the game playable, and `wb.pick({ items, multiple })` for a list to choose one or several from, with icons and details. Each returns a promise of the player's answer, buttons default to Word Bomb's own words in the player's language, and `wb.closePopup()` takes the open one away. AGENTS.md (Popups) has the details.
+- Match history shows a game mode's options on each of its matches, the label and the picked value of every option, instead of Word Bomb's own room settings, which an application doesn't use. No code change is needed: the options you declare in `def.options` are what shows. Match rows no longer show the application's all-time play count.
 
 ## 5.3.0 - 2026-12-13
 
