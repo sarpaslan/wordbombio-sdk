@@ -33,6 +33,52 @@ type WbButton =
   | { readonly id: string; readonly label: string; readonly icon: string; readonly on?: boolean; readonly onClick?: (on: boolean) => void; readonly menu?: undefined }
   | { readonly id: string; readonly label: string; readonly icon: string; readonly menu: readonly WbMenuItem[]; readonly on?: undefined; readonly onClick?: undefined };
 
+interface WbAlert {
+  readonly title?: string;
+  readonly text: string;
+  readonly ok?: string;
+}
+
+interface WbConfirm {
+  readonly title?: string;
+  readonly text: string;
+  readonly confirm?: string;
+  readonly cancel?: string;
+  readonly danger?: boolean;
+}
+
+interface WbAsk {
+  readonly text: string;
+  readonly from?: string;
+  readonly accept?: string;
+  readonly decline?: string;
+  readonly timeout?: number;
+}
+
+interface WbPickItem {
+  readonly id: string;
+  readonly label: string;
+  readonly detail?: string;
+  readonly icon?: string;
+  readonly on?: boolean;
+}
+
+interface WbPickOne {
+  readonly title?: string;
+  readonly text?: string;
+  readonly items: readonly WbPickItem[];
+  readonly multiple?: false;
+}
+
+interface WbPickMany {
+  readonly title?: string;
+  readonly text?: string;
+  readonly items: readonly WbPickItem[];
+  readonly multiple: true;
+  readonly confirm?: string;
+  readonly cancel?: string;
+}
+
 type WbOptionValues = Readonly<Record<string, string | number | boolean>>;
 
 interface WbEvents<State, View, Options = WbOptionValues> {
@@ -80,6 +126,12 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   playLoop(name: string): void;
   stopLoop(name: string): void;
   setButtons(buttons: readonly WbButton[]): void;
+  alert(options: string | WbAlert): Promise<void>;
+  confirm(options: string | WbConfirm): Promise<boolean>;
+  ask(options: string | WbAsk): Promise<boolean | null>;
+  pick(options: WbPickOne): Promise<string | null>;
+  pick(options: WbPickMany): Promise<string[] | null>;
+  closePopup(): void;
 }
 
 interface WbTypes {}

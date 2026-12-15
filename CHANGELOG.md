@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.4.0 - 2026-12-15
+
+### Added
+
+- A client can open Word Bomb's own popups: `wb.alert(text)`, `wb.confirm({ text, danger })` for a yes or no, `wb.ask({ text, from })` for an accept or decline toast that leaves the game playable, and `wb.pick({ items, multiple })` for a list to choose one or several from, with icons and details. Each returns a promise of the player's answer, buttons default to Word Bomb's own words in the player's language, and `wb.closePopup()` takes the open one away. AGENTS.md (Popups) has the details.
+
 ## 5.3.0 - 2026-12-13
 
 ### Added

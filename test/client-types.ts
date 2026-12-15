@@ -68,9 +68,19 @@ export async function typedClient(): Promise<number> {
   // @ts-expect-error
   wb.setButtons([{ id: "both", label: "Both", icon: "B", on: true, menu: [] }]);
   wb.setButtons([]);
+  await wb.alert("Round over");
+  const leave: boolean = await wb.confirm({ title: "Leave", text: "Leave the match?", confirm: "Leave", danger: true });
+  const duel: boolean | null = await wb.ask({ text: "Duel?", from: "s1", accept: "Fight", timeout: 10000 });
+  const one: string | null = await wb.pick({ title: "Pick a power", items: [{ id: "freeze", label: "Freeze", detail: "Stops the clock", icon: "icons/ice.svg" }, { id: "skip", label: "Skip", icon: "S", on: true }] });
+  const many: string[] | null = await wb.pick({ text: "Take which?", multiple: true, confirm: "Take", items: [{ id: "a", label: "A" }] });
+  // @ts-expect-error
+  await wb.confirm({ title: "No text" });
+  // @ts-expect-error
+  await wb.pick({ items: [{ id: "x", label: "X" }], confirm: "Only with multiple" });
+  wb.closePopup();
   const url: string | null = await wb.avatar(ready.me?.sid ?? "");
   offState();
-  return (wb.state?.endsAt ?? 0) - wb.now() + wb.volume + (url ? 1 : 0) + (wb.player("s1")?.name.length ?? 0) + (wb.keys[" "]?.length ?? 0) + window.wb.language.length + wb.options.rounds + named.length;
+  return (wb.state?.endsAt ?? 0) - wb.now() + wb.volume + (url ? 1 : 0) + (wb.player("s1")?.name.length ?? 0) + (wb.keys[" "]?.length ?? 0) + window.wb.language.length + wb.options.rounds + named.length + (leave ? 1 : 0) + (duel ? 1 : 0) + (one?.length ?? 0) + (many?.length ?? 0);
 }
 
 export function explicitClient(game: Wb<{ round: number }>): number {
