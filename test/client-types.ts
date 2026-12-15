@@ -77,10 +77,11 @@ export async function typedClient(): Promise<number> {
   await wb.confirm({ title: "No text" });
   // @ts-expect-error
   await wb.pick({ items: [{ id: "x", label: "X" }], confirm: "Only with multiple" });
+  const either: string | string[] | null = await wb.pick({ multiple: many !== null, items: [{ id: "b", label: "B" }] });
   wb.closePopup();
   const url: string | null = await wb.avatar(ready.me?.sid ?? "");
   offState();
-  return (wb.state?.endsAt ?? 0) - wb.now() + wb.volume + (url ? 1 : 0) + (wb.player("s1")?.name.length ?? 0) + (wb.keys[" "]?.length ?? 0) + window.wb.language.length + wb.options.rounds + named.length + (leave ? 1 : 0) + (duel ? 1 : 0) + (one?.length ?? 0) + (many?.length ?? 0);
+  return (wb.state?.endsAt ?? 0) - wb.now() + wb.volume + (url ? 1 : 0) + (wb.player("s1")?.name.length ?? 0) + (wb.keys[" "]?.length ?? 0) + window.wb.language.length + wb.options.rounds + named.length + (leave ? 1 : 0) + (duel ? 1 : 0) + (one?.length ?? 0) + (many?.length ?? 0) + (either?.length ?? 0);
 }
 
 export function explicitClient(game: Wb<{ round: number }>): number {

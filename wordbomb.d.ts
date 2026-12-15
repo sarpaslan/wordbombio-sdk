@@ -131,6 +131,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   ask(options: string | WbAsk): Promise<boolean | null>;
   pick(options: WbPickOne): Promise<string | null>;
   pick(options: WbPickMany): Promise<string[] | null>;
+  pick(options: WbPickOne | WbPickMany): Promise<string | string[] | null>;
   closePopup(): void;
 }
 
