@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Changed
+
+- A game mode's client bundle can be up to 20 MB in all, up from 10 MB. A file is still at most 4 MB.
+
 ## 5.5.0 - 2026-12-15
 
 ### Added

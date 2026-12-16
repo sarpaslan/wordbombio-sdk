@@ -8,7 +8,7 @@ import type { Session } from "./session.js";
 import { httpError, readBody } from "./util.js";
 
 const BUNDLE_FILES = 300;
-const BUNDLE_BYTES = 10 * 1024 * 1024;
+const BUNDLE_BYTES = 20 * 1024 * 1024;
 const BUNDLE_FILE_BYTES = 4 * 1024 * 1024;
 
 const PATH = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/;

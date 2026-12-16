@@ -733,7 +733,7 @@ Players run your game's own client: the folder you pass as `client`, with `index
 
 The package uploads the folder when the mode starts and players' browsers download it. `watch: true` uploads again after every save (once the folder has been quiet for a second, or 3 seconds into a stream of saves) and open rooms reload it, so you can edit live in a real room; the watcher keeps going when the folder is deleted and made again, as build tools do. The package first asks the server whether it already has that exact bundle (it keeps an application's newest 20), so saving without changes, or going back to a recent version, costs no upload. The server takes 60 uploads an hour: the package counts its own and waits for the hour to allow the next one, and when the server refuses one anyway it waits 5 minutes, then longer. Other failed uploads are tried again, waiting longer each time up to a minute. A folder the server would refuse (a bad file name, too many files or bytes, a file list over 64 KB, no `index.html`) waits for your next save instead.
 
-Up to 300 files and 10 MB, at most 4 MB a file. File paths are letters, digits, `_`, `.`, `-` and `/`, each part starting with a letter, digit or `_`, up to 200 characters, so no spaces. Files can be of any type: models, video, fonts, data files, a `LICENSE` or source maps all go up, and a type the server doesn't know is served as `application/octet-stream`. Dotfiles and `node_modules` are left out. A file called `wordbomb.js` anywhere in the folder is refused, because that's the runtime's name.
+Up to 300 files and 20 MB, at most 4 MB a file. File paths are letters, digits, `_`, `.`, `-` and `/`, each part starting with a letter, digit or `_`, up to 200 characters, so no spaces. Files can be of any type: models, video, fonts, data files, a `LICENSE` or source maps all go up, and a type the server doesn't know is served as `application/octet-stream`. Dotfiles and `node_modules` are left out. A file called `wordbomb.js` anywhere in the folder is refused, because that's the runtime's name.
 
 The server adds the runtime to every HTML page it serves, so `window.wb` is ready before your own scripts run. Keep every URL relative:
 
@@ -1361,7 +1361,7 @@ Limits per application:
 | Dropped game frames | 200 strikes (frames dropped as invalid, over a limit or over quota, and unasked prompts) in 10 seconds close the game connection for a minute |
 | Word checks | an answer within 2 seconds, or the word counts as wrong |
 | Ending a match | 2 per 5 seconds per game |
-| Client uploads | 60 an hour, 300 files and 10 MB a bundle, 4 MB a file |
+| Client uploads | 60 an hour, 300 files and 20 MB a bundle, 4 MB a file |
 | Words API | 20 calls per 2 seconds, 2 at a time (the package paces and queues them), and each UTC day 5,000 syllables, 5,000 anchors, 10,000 picks and 10,000 counts |
 
 Players can run your commands and press your buttons 8 times per 10 seconds each, and send each of your games 60 inputs a second, submits included, and 10 submits a second. Going over a limit throws `RATE_LIMITED` (or `JOIN_TOO_FAST` for joins) with `retryAfterMs` when the server says how long. Back off; don't retry in a loop.
