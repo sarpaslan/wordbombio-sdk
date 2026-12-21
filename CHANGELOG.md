@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- Leaderboards: `bot.boards` keeps up to 5 leaderboards per application on Word Bomb, shown on its profile in a Leaderboard tab. Boards rank numbers or times, higher or lower first, keep each player's best, newest or total, can reset every day, week or month, and can have up to 20 variants for levels or courses. `set` defines them and only clears entries when you pass `reset: true`, `submit` saves scores in batches that are safe to retry and never rejects, and `top`, `rank`, `list` and `remove` read and clean them up. Board calls time out after 20 seconds with `TIMEOUT`, so `bot.close()` can't hang on them. Entries keep only the player's id; names, avatars and avatar looks come with each read. AGENTS.md (Leaderboards) has the details.
+
 ## 5.6.0 - 2026-12-21
 
 ### Added

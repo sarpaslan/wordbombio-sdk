@@ -19,6 +19,7 @@ import { NotificationFeed, Notifications } from "./notifications.js";
 import type { OptionDefs } from "./options.js";
 import { PromptFeed, type PromptFeeder, type PromptsDef } from "./prompts.js";
 import { Clans, Leaderboards, Matches } from "./reads.js";
+import { BOARD_TIMEOUT_MS, Boards } from "./boards.js";
 import { Realtime } from "./realtime.js";
 import { RestartNotice } from "./restart.js";
 import type { GameRoom, SeatedEvents } from "./room.js";
@@ -100,6 +101,7 @@ export class WordBomb extends Emitter<BotEvents> {
   readonly notifications: Notifications;
   readonly matches: Matches;
   readonly leaderboards: Leaderboards;
+  readonly boards: Boards;
   readonly clans: Clans;
   readonly cosmetics: Cosmetics;
   readonly words: Words;
@@ -173,6 +175,7 @@ export class WordBomb extends Emitter<BotEvents> {
     this.feed = new NotificationFeed(this.notifications);
     this.matches = new Matches(this.http, this.users);
     this.leaderboards = new Leaderboards(this.http, this.users);
+    this.boards = new Boards(new Http(this.session, BOARD_TIMEOUT_MS), this.session, (e) => this.fail(e));
     this.clans = new Clans(this.http);
     this.commandRegistry = new CommandRegistry(this.http, this.session, (e) => this.fail(e));
     this.commands = this.commandRegistry;
@@ -255,7 +258,7 @@ export class WordBomb extends Emitter<BotEvents> {
     if (this.closed) return;
     this.closed = true;
     for (const game of this.chatGames.all) game.leave();
-    await this.registry.leaveAll().catch(() => {});
+    await Promise.all([this.registry.leaveAll().catch(() => {}), this.boards.close()]);
     this.realtime?.close();
     this.watched.closeAll();
     this.link.close();

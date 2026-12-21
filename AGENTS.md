@@ -1314,6 +1314,68 @@ Every application can read public data. Private profiles answer empty.
 
 Out of range arguments throw `INVALID` before a request goes out. Some reads have their own limits: `leaderboards.top` 15 per 30 minutes per board, `leaderboards.position` and `users.rankHistory` 30 per 30 minutes each, `leaderboards.page` 60 a minute, `clans.get` 30 a minute. Over one throws `RATE_LIMITED`.
 
+## Leaderboards
+
+Every application can keep up to 5 leaderboards of its own. Word Bomb stores them and shows them on the application's profile, in a Leaderboard tab next to Match History, and your game can read them back to draw its own. An entry keeps only the player's user id and the value: names and avatars are looked up each time a board is read, so they stay current and you keep no player data.
+
+```ts
+await bot.boards.set([
+  { id: "fastest", name: "Fastest finish", format: "time", variants: [{ id: "meadow", name: "Sunny Meadow" }, { id: "lava", name: "Lava Run" }] },
+  { id: "no-hit", name: "Fastest no-hit run", format: "time", period: "week" },
+  { id: "wins", name: "Total wins", keep: "sum" },
+  { id: "jump", name: "Longest jump", decimals: 2, unit: "m" },
+]);
+
+bot.mode({ client: new URL("./client", import.meta.url) }, (game) => {
+  game.on("input", ({ player, name, data }) => {
+    if (name === "finish" && typeof data === "number") void bot.boards.submit("fastest", player, data, { variant: "meadow" });
+  });
+});
+
+const page = await bot.boards.top("fastest", { variant: "meadow", limit: 5 });
+for (const e of page.entries) console.log(e.rank, e.hidden ? "(hidden)" : e.name, e.text);
+```
+
+**Defining boards:** `bot.boards.set(defs, { reset })` replaces the application's whole set and resolves it as `Board[]` with every default filled in. Sending the same set again changes nothing, so call it on every start. A `BoardDef` is:
+
+| Field | |
+|---|---|
+| `id` | 1 to 24 of `a-z 0-9 -`, unique |
+| `name` | 1 to 40 characters, shown on the profile; no links |
+| `format` | `"number"` (the default) or `"time"`: values are milliseconds, shown as `1:02.35` (`1:02:03.45` past an hour) |
+| `order` | `"desc"`, higher is better (the default for numbers), or `"asc"`, lower is better (the default for times) |
+| `keep` | `"best"` (the default) keeps each player's best value, `"last"` their newest, and `"sum"` adds every value up, for totals like wins (a total stops at 10^15 either way) |
+| `period` | `"all"` (the default), `"day"`, `"week"` (Monday to Sunday) or `"month"`, in UTC. A periodic board starts empty each period; the one before stays readable with `period: "previous"`, and older ones are deleted |
+| `decimals` | 0 to 3. Numbers are rounded to that many places (default 0, so `12.345` with 2 is kept as `12.35`); for times it's how many digits of the second show (default 2) |
+| `unit` | up to 12 characters shown after a number, like `"m"`, `"pts"` or `"%"`; numbers only |
+| `variants` | 1 to 20 `{ id, name }` (`id` as above, `name` 1 to 40) for one ranking per level, course or map. Every score names one, and the profile shows a picker |
+
+A board measures one thing. To rank something with a condition, like the fastest run without a hit, give it its own board and only submit the runs that qualify.
+
+Entries are never deleted by accident. Renaming a board or a variant keeps them. A board or variant left out of the set stops showing, and its entries come back if you put it back within 30 days; after that they're deleted. Changing a board's `format`, `order`, `keep` or `period` (or a number board's `decimals`) would make its entries mean something else, so `set` throws `INVALID` unless you pass `{ reset: true }`, which clears that board's entries and deletes left-out boards and variants at once. Boards that didn't change keep their entries either way; to start a board over, give it a new `id`.
+
+**Saving scores:** `bot.boards.submit(board, player, value, { variant })` takes a user id or a `HostedPlayer` (`game.players`). It resolves a `BoardResult` and never rejects:
+
+- `"saved"`: stored, as a new best, the newest value or added to the total.
+- `"kept"`: a `best` board already has a value as good or better for that player.
+- `"skipped"`: not a registered player: a guest, a bot account, a banned or unknown id. Guests are skipped before anything is sent.
+- `"invalid"`: the server refused this score (an undefined board or variant, say) and saved the others; the reason also goes to `error`.
+- `"failed"`: it couldn't be saved; the error also goes to `error`.
+
+Arguments that can't be right throw `INVALID` at once: a board id or value that breaks the rules, and, once the package knows the set (after `set` or your own `list`), a board that isn't in it, a missing or unknown variant or a negative time. Calls are batched: everything queued goes out together, up to 100 scores a request and at most one request a second, and a failed request is retried up to 3 times when the server was down, didn't answer within 20 seconds or asked to wait. Each request carries a batch id and a retry sends the same batch again, so the server never counts a score twice, not even on a `sum` board. `await bot.boards.flush()` waits until everything queued is sent, and `bot.close()` sends what's left.
+
+**Reading boards:**
+
+- `bot.boards.top(board, { variant, period, offset, limit, app })` resolves a `BoardPage` `{ board, variant, period, entries, hasMore }`. `limit` is 1 to 50 (default 10) and `offset` 0 to 10,000. `variant` defaults to the board's first, `period` is `"current"` (the default) or `"previous"`, and `period` in the result is `{ start, end }` in ms for a periodic board, else null. The package keeps each page for 10 seconds, as the server does, and drops it when you submit to that board.
+- A `BoardEntry` is `{ rank, id, name, avatar, look, hidden, value, text }`. `text` is the value as the profile shows it. `avatar` is the raw avatar field: `avatarUrl(id, avatar)` makes an image URL of it. `look` is the player's avatar code, the same as `look` in `game.players` and `wb.player(sid).look`, so your client can draw anyone on the board. A player who hides from leaderboards or their stats keeps their place with `hidden` true, `id` null and no name, avatar or look. Banned players are left out.
+- `bot.boards.rank(board, user, { variant, period, app })` resolves `{ rank, capped, value, text }`, or null when the player has no entry or hides from leaderboards. Ranks are counted up to 10,000: past that `rank` is 10001 and `capped` is true, shown as "10,000+".
+- `bot.boards.list(app?)` resolves the boards as `Board[]`.
+- `app` reads another application's boards; every board is public.
+
+**Removing entries:** `bot.boards.remove(board, user)` deletes a player's entries on that board, in every variant and period, and resolves how many went. Use it for cheated scores. The application's owner and Word Bomb moderators can remove entries from the profile too.
+
+**In your game:** your process reads the board and puts what to show in `game.state`, like `{ name, look, text }` per row, and the client draws each `look` the way it draws players in the room. A game client loads only its own files, so it can't load `avatar` images.
+
 ## Rules and limits
 
 The server enforces these:
@@ -1324,7 +1386,7 @@ The server enforces these:
 - Rooms don't allow bots by default. A host turns "bot accounts" on, or invites the application, which turns it on. Joining anywhere else fails with `BOTS_NOT_ALLOWED`. The lobby doesn't say which rooms allow bots, so don't crawl it: create a room or wait for invites. A room your application creates allows it, so it gets back in after a drop or a restart.
 - Applications only reach people who opted in. With Bot it can DM, invite and comment on the profiles of its friends; with Events it can DM and notify players who installed it; either way it can DM anyone who messaged it first. It never sends friend requests. Anything else fails with `FORBIDDEN`.
 - Rooms, friends, invites, profile comments, group chats and chat games need Bot. Watched rooms and `bot.notify` need Events. Game modes and the game Words API need Game mode.
-- A game your application runs gives players nothing: no coins, items, keys, cards, XP, achievements or leaderboard places. Its matches do show in match history. Hosts can't pick App mode in ranked, placement, tournament or event rooms. Never promise players rewards.
+- A game your application runs gives players nothing: no coins, items, keys, cards, XP, achievements or places on Word Bomb's leaderboards (your own boards are fine, see Leaderboards). Its matches do show in match history. Hosts can't pick App mode in ranked, placement, tournament or event rooms. Never promise players rewards.
 - Game state is public: every player and spectator in the room gets all of it. Put what only one player may see (their typed word, a hidden answer) in their view.
 - Games get their words from `bot.words` and the submit checks, or from the application's own list with `bot.language`. There is no dictionary search.
 - Game clients run sandboxed and may only load their own files (see Your client). Guests play App mode rooms like anyone else, and bot accounts can't join them.
@@ -1364,6 +1426,7 @@ Limits per application:
 | Word checks | an answer within 2 seconds, or the word counts as wrong |
 | Ending a match | 2 per 5 seconds per game |
 | Client uploads | 60 an hour, 300 files and 20 MB a bundle, 4 MB a file |
+| Leaderboards | 5 boards of up to 20 variants. Saving: 100 scores a request, 60 requests a minute (the package sends at most one a second) and 50,000 scores a day; a value is at most 10^15 once its decimals are applied. Reading: 600 pages and 600 ranks a minute, apart from the 120 requests a minute |
 | Words API | 20 calls per 2 seconds, 2 at a time (the package paces and queues them), and each UTC day 5,000 syllables, 5,000 anchors, 10,000 picks and 10,000 counts |
 
 Players can run your commands and press your buttons 8 times per 10 seconds each, and send each of your games 60 inputs a second, submits included, and 10 submits a second. Going over a limit throws `RATE_LIMITED` (or `JOIN_TOO_FAST` for joins) with `retryAfterMs` when the server says how long. Back off; don't retry in a loop.
@@ -1412,7 +1475,7 @@ Everything throws `WordBombError` with a `code` (and `status` and `retryAfterMs`
 | `ROOM_NOT_FOUND` / `JOIN_FAILED` / `KICKED` / `NOT_IN_ROOM` | Room problems. `NOT_IN_ROOM` also means a closed room, chat game or hosted game, or a room whose key hasn't arrived yet. |
 | `ALREADY_RUNNING` | Another process is already running with the same key, so Word Bomb refused this one (close code 4409). Refused on the live connection, it gets no DMs, invites, commands, chat games, watched rooms or `bot.words`. Refused on the game connection (`status` 4409), it hosts no games, feeds no prompts and checks no words. Either way it tries again every minute (`retryAfterMs` 60000), says so once until it's in, and takes over once the other process has stopped. A process that died without closing its connections holds the key for up to about two minutes more, until Word Bomb drops them. Run one process per key. |
 | `REPLACED` | Another process took the game connection with the same key (`status` 4001), on a game server that still allows that, so this one stopped hosting games, feeding prompts and checking words. It takes the connection back a minute later (`retryAfterMs` 60000). On the live connection (`realtime.down` with code 4001 or 4009) it stops for good instead, so two processes don't keep taking it from each other. Run one process per key. |
-| `REALTIME_DOWN` / `TIMEOUT` | The live connection is reconnecting; try again shortly. Calls made while it connects wait up to 8 seconds first. `TIMEOUT` also means an interaction's answer window passed, a language `check` took over 1.5 seconds, or `game.end` or `game.abort` got no answer within 8 seconds. |
+| `REALTIME_DOWN` / `TIMEOUT` | The live connection is reconnecting; try again shortly. Calls made while it connects wait up to 8 seconds first. `TIMEOUT` also means an interaction's answer window passed, a language `check` took over 1.5 seconds, or `game.end` or `game.abort` got no answer within 8 seconds, or a `bot.boards` call got no answer within 20 seconds. |
 | `LINK_DROPPED` | DMs can't contain links. |
 | `HTTP` | Anything else. `status` is set when the server answered. |
 
@@ -1454,4 +1517,4 @@ An agent loop that works: call `status`, then `events` with `wait_seconds: 30`, 
 
 Values: `WordBomb`, `WordBombError`, `WordList`, `solves`, `MODES`, `modeName`, `COSMETIC_KINDS`, `CHAT_GAME_KINDS`, `avatarUrl`, `VERSION`.
 
-Everything else is a type. The objects you reach through `bot` (`GameRoom`, `WatchedRoom`, `HostedGame`, `Rooms`, `Commands`, `Users`, `Dms`, `Friends`, `Comments`, `OwnProfile`, `Notifications`, `Matches`, `Leaderboards`, `Clans`, `Cosmetics`, `Words`, `ChatGames`, `ChatGame`, `Autoplayer`, `ImageSlot`) are exported as types only and have no public constructors. Payload and option types include `Room`, `Player`, `Turn`, `SubmitOutcome`, `PlayOptions`, `Typing`, `AutoplayOptions`, `Friend`, `BotEvents`, `ConnectOptions`, `CommandDef`, `CommandInteraction`, `ButtonInteraction`, `BotEmbed`, `BotSelect`, `MessageInput`, `BotReply`, `DirectMessage`, `Profile`, `ProfilePage`, `Match`, `MatchSummary`, `LeaderboardRow`, `Clan`, `ChatGameState`, `ChatGameAction`, `ModeDef`, `ModeHandler`, `HostedPlayer`, `HostedGameEvents`, `HostedSubmit`, `HostedBytes`, `HostedOptionsChange`, `HostedLanguagesChange`, `MatchResult`, `OptionDefs`, `OptionDef`, `OptionChoice`, `OptionLabel`, `OptionValues`, `EmitOptions`, `PromptFeeder`, `PromptAsk`, `FedPrompt`, `FedSyllable`, `FedQuestion`, `FeedMatch`, `LanguageDef`, `LetterCase`, `WordCheck`, `WordChecker`, `SyllableQuery`, `SyllableRoll`, `WordRange`, `PoolQuery`, `SyllablePool`, `AnchorQuery`, `AnchorRoll`, `PickQuery`, `CountQuery`, `WordsInfo`, `WorldDef`, `HostWorld` and `ErrorCode`. The game client's runtime types are a separate entry, `@wordbombio/sdk/wordbomb` (see Your client), so is the world library, `@wordbombio/sdk/world` (see Real-time multiplayer), and so is the testing kit, `@wordbombio/sdk/testing`, with the values `createTestGame`, `createTestFeed` and `createTestWords` and the types `TestGame`, `TestGameOptions`, `TestFeed`, `TestFeedOptions`, `TestPlayer`, `TestEvent`, `TestResult`, `TestSubmit`, `TestWords`, `TestWordsOptions`, `TestWordsCall` and `TestWorldClient` (see Testing a mode).
+Everything else is a type. The objects you reach through `bot` (`GameRoom`, `WatchedRoom`, `HostedGame`, `Rooms`, `Commands`, `Users`, `Dms`, `Friends`, `Comments`, `OwnProfile`, `Notifications`, `Matches`, `Leaderboards`, `Boards`, `Clans`, `Cosmetics`, `Words`, `ChatGames`, `ChatGame`, `Autoplayer`, `ImageSlot`) are exported as types only and have no public constructors. Payload and option types include `Room`, `Player`, `Turn`, `SubmitOutcome`, `PlayOptions`, `Typing`, `AutoplayOptions`, `Friend`, `BotEvents`, `ConnectOptions`, `CommandDef`, `CommandInteraction`, `ButtonInteraction`, `BotEmbed`, `BotSelect`, `MessageInput`, `BotReply`, `DirectMessage`, `Profile`, `ProfilePage`, `Match`, `MatchSummary`, `LeaderboardRow`, `Board`, `BoardDef`, `BoardVariant`, `BoardFormat`, `BoardOrder`, `BoardKeep`, `BoardPeriod`, `BoardPlayer`, `BoardSubmitOptions`, `BoardResult`, `BoardQuery`, `BoardRankQuery`, `BoardPage`, `BoardEntry`, `BoardRank`, `Clan`, `ChatGameState`, `ChatGameAction`, `ModeDef`, `ModeHandler`, `HostedPlayer`, `HostedGameEvents`, `HostedSubmit`, `HostedBytes`, `HostedOptionsChange`, `HostedLanguagesChange`, `MatchResult`, `OptionDefs`, `OptionDef`, `OptionChoice`, `OptionLabel`, `OptionValues`, `EmitOptions`, `PromptFeeder`, `PromptAsk`, `FedPrompt`, `FedSyllable`, `FedQuestion`, `FeedMatch`, `LanguageDef`, `LetterCase`, `WordCheck`, `WordChecker`, `SyllableQuery`, `SyllableRoll`, `WordRange`, `PoolQuery`, `SyllablePool`, `AnchorQuery`, `AnchorRoll`, `PickQuery`, `CountQuery`, `WordsInfo`, `WorldDef`, `HostWorld` and `ErrorCode`. The game client's runtime types are a separate entry, `@wordbombio/sdk/wordbomb` (see Your client), so is the world library, `@wordbombio/sdk/world` (see Real-time multiplayer), and so is the testing kit, `@wordbombio/sdk/testing`, with the values `createTestGame`, `createTestFeed` and `createTestWords` and the types `TestGame`, `TestGameOptions`, `TestFeed`, `TestFeedOptions`, `TestPlayer`, `TestEvent`, `TestResult`, `TestSubmit`, `TestWords`, `TestWordsOptions`, `TestWordsCall` and `TestWorldClient` (see Testing a mode).

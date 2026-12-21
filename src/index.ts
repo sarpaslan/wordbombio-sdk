@@ -74,6 +74,25 @@ export type {
   MatchSummary,
 } from "./reads.js";
 export type {
+  Board,
+  BoardDef,
+  BoardEntry,
+  BoardFormat,
+  BoardKeep,
+  BoardOrder,
+  BoardPage,
+  BoardPeriod,
+  BoardPlayer,
+  BoardQuery,
+  BoardRank,
+  BoardRankQuery,
+  BoardResult,
+  Boards,
+  BoardSetOptions,
+  BoardSubmitOptions,
+  BoardVariant,
+} from "./boards.js";
+export type {
   BombState,
   ChatGame,
   ChatGameAction,

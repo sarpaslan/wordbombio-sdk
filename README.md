@@ -184,6 +184,14 @@ wb.setButtons([
 wb.playSound("success");
 ```
 
+**Keeping leaderboards:** up to 5 per application, shown on its Word Bomb profile.
+
+```ts
+await bot.boards.set([{ id: "fastest", name: "Fastest finish", format: "time" }]);
+void bot.boards.submit("fastest", player, 61_234);
+const { entries } = await bot.boards.top("fastest", { limit: 5 });
+```
+
 **Feeding prompts to the classic game:** no client needed.
 
 ```ts

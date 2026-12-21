@@ -14,7 +14,10 @@ export function withQuery(route: string, query: Query): string {
 }
 
 export class Http {
-  constructor(private readonly session: Session) {}
+  constructor(
+    private readonly session: Session,
+    private readonly timeoutMs?: number,
+  ) {}
 
   async request<T>(service: Service, route: string, method = "GET", body?: unknown): Promise<T> {
     let res = await this.send(service, route, method, body);
@@ -52,8 +55,11 @@ export class Http {
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const url = `${this.session.target[service]}${route}`;
     try {
-      return await fetch(url, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+      const init: RequestInit = { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined };
+      if (this.timeoutMs) init.signal = AbortSignal.timeout(this.timeoutMs);
+      return await fetch(url, init);
     } catch (e) {
+      if (this.timeoutMs && e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) throw new WordBombError("TIMEOUT", `${url.split("?")[0]} took over ${this.timeoutMs / 1000} seconds`);
       throw new WordBombError("HTTP", `could not reach ${url}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
