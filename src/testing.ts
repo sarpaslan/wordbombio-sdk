@@ -7,6 +7,7 @@ import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
 import { AppBudget, Window, WINDOW_MS } from "./pace.js";
 import { applyPatch, Differ, type Patch } from "./patch.js";
 import { MATCHES, type FedPrompt, type FeedMatch, type PromptFeeder } from "./prompts.js";
+import { strictWorld } from "./strict.js";
 import { list, REAL_CLOCK, record, str, wholeNumber, type GameClock } from "./util.js";
 import { joinWorld, type ClientPort, type ClientWorld, type WorldDef } from "./world/index.js";
 import {
@@ -55,6 +56,8 @@ export interface TestPlayer {
   name: string;
   language?: string;
   spectating?: boolean;
+  guest?: boolean;
+  look?: string;
 }
 
 export interface TestGameOptions<O extends OptionDefs = {}, D = unknown> {
@@ -103,7 +106,7 @@ export interface TestGame<S extends object = Shape, V extends object = Shape, O 
   settle(): Promise<void>;
   join(player: TestPlayer): HostedPlayer;
   leave(sid: string): void;
-  change(sid: string, next: { spectating?: boolean; language?: string }): HostedPlayer;
+  change(sid: string, next: { spectating?: boolean; language?: string; look?: string }): HostedPlayer;
   start(): void;
   stop(): void;
   setOptions(values: Partial<OptionValues<O>>): void;
@@ -208,7 +211,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.lateJoin = opts.lateJoin !== false;
     if (opts.words !== undefined && !(opts.words instanceof FakeWords)) throw invalid("words", "is what createTestWords returned");
     if (opts.world !== undefined && (typeof opts.world !== "object" || opts.world === null)) throw invalid("world", "is the world definition your client's world.js exports");
-    this.def = opts.world ?? null;
+    this.def = opts.world ? strictWorld(opts.world, (e) => this.fail(e)) : null;
     this.language = opts.language?.trim() || "en-US";
     this.options = ModeOptions.of(opts.options?.defs);
     const values = this.options.merge(this.options.defaults, opts.options?.values ?? {});
@@ -296,13 +299,13 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.disconnect(sid);
   }
 
-  change(sid: string, next: { spectating?: boolean; language?: string }): HostedPlayer {
+  change(sid: string, next: { spectating?: boolean; language?: string; look?: string }): HostedPlayer {
     this.answer();
     const player = this.player(sid);
     const language = next.language ?? player.language;
     const spectating = next.spectating ?? player.spectating;
     if (player.spectating && !spectating && this.game.started && !this.lateJoin) throw new WordBombError("INVALID", "late join is off, so a spectator takes a seat only between matches");
-    this.handle.receive("join", { k: KEY, p: { s: sid, u: player.userId, n: player.name, l: language, sp: spectating ? 1 : 0 } });
+    this.handle.receive("join", { k: KEY, p: { s: sid, u: player.userId, n: player.name, l: language, sp: spectating ? 1 : 0, g: player.guest ? 1 : 0, lk: next.look ?? player.look } });
     return this.player(sid);
   }
 
@@ -443,10 +446,11 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     }
   }
 
-  private seat(player: TestPlayer): { s: string; u: string; n: string; l: string; sp: number } {
+  private seat(player: TestPlayer): { s: string; u: string; n: string; l: string; sp: number; g: number; lk: string } {
     if (typeof player?.name !== "string" || !player.name.trim()) throw invalid("player name", "is a name");
+    if (player.look !== undefined && typeof player.look !== "string") throw invalid("player look", "is a look code like 5.2.0.1");
     this.players++;
-    return { s: `s${this.players}`, u: `u${this.players}`, n: player.name, l: player.language ?? this.language, sp: player.spectating === true ? 1 : 0 };
+    return { s: `s${this.players}`, u: `u${this.players}`, n: player.name, l: player.language ?? this.language, sp: player.spectating === true ? 1 : 0, g: player.guest === true ? 1 : 0, lk: player.look ?? "" };
   }
 
   private player(sid: string): HostedPlayer {

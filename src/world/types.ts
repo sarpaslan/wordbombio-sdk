@@ -63,6 +63,7 @@ export interface KindDef<D = unknown> {
   fields?: Record<string, FieldType>;
   own?: Record<string, FieldType>;
   authority?: "app" | "player";
+  awake?: boolean;
   slack?: number;
   snap?: number;
   speed?: number;
@@ -78,6 +79,7 @@ export interface WorldDef<D = unknown> {
   rate?: number;
   up?: number;
   unit?: number;
+  size?: number;
   input?: Record<string, InputType>;
   cues?: readonly string[];
   kinds: Record<string, KindDef<D>>;

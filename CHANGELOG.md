@@ -8,10 +8,19 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 - `wb.profile(sid)` opens that player's Word Bomb profile from your game, the one players see when they click someone in a room.
 - `wb.locale` is the language the player reads Word Bomb in, which can differ from `wb.language`, the one they play in. Translate your game's text with it.
+- Worlds take a `size`: a world bigger than its `unit` reaches (about 256 units at the default) sends positions and `num` fields as whole numbers of 1 to 5 bytes, so a long course no longer needs folding to stay in range. Positions are still 32-bit floats, so they stay as fine as `unit` up to 16,777,216 steps from the origin, and the console warns when `size` goes past that. Without it, nothing changes.
+- A world kind with `awake: true` steps (or ticks) every tick and never rests, for entities that change with time alone, like falling or riding a moving platform, without a timer kept running.
+- `game.players` has `guest` and `look`: whether a player isn't signed in, and their avatar code in a mode with `avatars: true`, so your process can keep a player's look without asking their client. Looks need a game server that sends them; until then `look` is `""` and `guest` comes from the user id. A look that arrives later fires `change`. Test players take `guest` and `look` too.
+- `createTestGame` with a world reports shared code that calls `Math.sin`, `Math.hypot`, `Math.random`, `Date.now` and the other calls browsers answer differently, once each in `errors`, with what to use instead.
+- The preview's `--file path=local` takes a package path, like `avatar-toolkit=@wordbombio/avatar-toolkit/dist/client`, found in `node_modules` from the current folder up, so it works in a workspace without a wrapper script.
 
 ### Changed
 
 - `bot.avatar.upload` and `bot.banner.upload` shrink PNG and JPEG images before uploading them, like Word Bomb's page: avatars to 256x256 and banners to 1280x480, cropped from the middle, as JPEG or as PNG when the image is see-through. Your file goes up as it is when it is already smaller, and WebP images and backgrounds are not touched.
+
+### Fixed
+
+- A page whose player owns many `authority: "player"` entities splits their reports over several frames instead of sending one too big for the game server, which left those entities standing still for everyone else. An entity whose report alone is too big fires the world's `error`.
 
 ## 5.5.1 - 2026-12-16
 

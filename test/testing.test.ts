@@ -302,7 +302,7 @@ describe("@wordbombio/sdk/testing", () => {
     t.game.on("languages", ({ languages }) => seen.push(languages.join(",")));
     assert.deepEqual(t.game.languages, ["fr-FR"]);
     const ann = t.join({ name: "Ann", language: "tr-TR" });
-    assert.deepEqual(ann, { sid: "s1", userId: "u1", name: "Ann", language: "tr-TR", spectating: false });
+    assert.deepEqual(ann, { sid: "s1", userId: "u1", name: "Ann", language: "tr-TR", spectating: false, guest: false, look: "" });
     const bob = t.join({ name: "Bob", spectating: true });
     assert.equal(bob.language, "fr-FR");
     t.change("s2", { spectating: false });
@@ -313,6 +313,22 @@ describe("@wordbombio/sdk/testing", () => {
     assert.throws(() => t.submit("s9", "word"), { code: "NOT_FOUND" });
     assert.throws(() => t.input("s1", "Bad Name"), { code: "INVALID" });
     assert.throws(() => t.submit("s1", "  "), { code: "INVALID" });
+  });
+
+  it("gives test players a guest flag and a look, and fires change when a look arrives", () => {
+    const t = createTestGame(() => {}, { players: [{ name: "Ann" }, { name: "Cat", guest: true, look: "5.2.0.1" }] });
+    const cat = t.game.players.get("s2");
+    assert.equal(cat?.guest, true);
+    assert.equal(cat?.look, "5.2.0.1");
+    const changes: string[] = [];
+    t.game.on("change", ({ player, previous }) => changes.push(`${player.sid} ${previous.look}>${player.look}`));
+    assert.equal(t.change("s1", { look: "7.b.1.0" }).look, "7.b.1.0");
+    assert.equal(t.change("s1", { language: "tr-TR" }).look, "7.b.1.0");
+    assert.equal(t.change("s2", { spectating: true }).guest, true);
+    assert.equal(t.change("s2", { look: "not a look" }).look, "");
+    assert.deepEqual(changes, ["s1 >7.b.1.0", "s1 7.b.1.0>7.b.1.0", "s2 5.2.0.1>5.2.0.1", "s2 5.2.0.1>"]);
+    assert.throws(() => t.join({ name: "Dan", look: 5 as unknown as string }), { code: "INVALID" });
+    t.close();
   });
 
   it("keeps spectators out of a running match while late join is off, and lets them in once the game turns it on", () => {
@@ -766,5 +782,99 @@ describe("createTestGame with a world", () => {
     assert.deepEqual(seen, host);
     assert.notEqual(seen, host);
     t.close();
+  });
+
+  it("reports Math calls in shared code that browsers answer differently, once each, without changing what they return", () => {
+    const hypot = Math.hypot;
+    const sin = Math.sin;
+    const now = Date.now;
+    const loose = {
+      axes: "xz",
+      input: { move: "stick" },
+      kinds: {
+        runner: {
+          fields: { far: "num", wave: "num" },
+          own: { vx: "num", vz: "num" },
+          step(me, input, w) {
+            walk(me, input.move, w.dt, { speed: 6.4 });
+            me.far = Math.hypot(me.x, me.z);
+            me.wave = Math.sin(w.tick) + w.kit.sin(0) + Math.sqrt(4);
+          },
+        },
+      },
+    } satisfies WorldDef;
+    const t = createTestGame(
+      (game) => {
+        game.on("join", ({ player }) => game.world.spawn("runner", { owner: player.sid }));
+      },
+      { world: loose, players: [{ name: "Ann" }] },
+    );
+    t.advance(500);
+    const ann = t.client("s1").world;
+    ann.input.hold("move", { x: 0.6, y: 0.8 }, 800);
+    t.advance(1500);
+    const e = t.game.world.all("runner")[0];
+    assert.ok(e && e.x > 1);
+    assert.equal(e.far, Math.fround(Math.hypot(e.x, e.z)));
+    assert.deepEqual(
+      t.errors.map((err) => err.message),
+      [
+        'world kind "runner" step called Math.hypot, which can give other numbers in players\' browsers than in your process, so players get corrected; use Math.sqrt(x * x + y * y)',
+        'world kind "runner" step called Math.sin, which can give other numbers in players\' browsers than in your process, so players get corrected; use w.kit.sin',
+      ],
+    );
+    assert.equal(Math.hypot, hypot);
+    assert.equal(Math.sin, sin);
+    assert.equal(Date.now, now);
+    assert.equal(Object.hasOwn(performance, "now"), false);
+    assert.equal(loose.kinds.runner.step.name, "step");
+    t.close();
+  });
+
+  it("watches whatever Math.random a test installed, and puts exactly that back", () => {
+    const real = Math.random;
+    const values: number[] = [];
+    const drawing = {
+      axes: "xz",
+      input: { move: "stick" },
+      kinds: {
+        runner: {
+          awake: true,
+          step(me, _input, w) {
+            me.x = w.tick * 0.01;
+            if (w.app) values.push(Math.random());
+          },
+        },
+      },
+    } satisfies WorldDef;
+    const game = () =>
+      createTestGame(
+        (g) => {
+          g.on("join", ({ player }) => g.world.spawn("runner", { owner: player.sid }));
+        },
+        { world: drawing, players: [{ name: "Ann" }] },
+      );
+    const first = game();
+    first.advance(500);
+    const stub = () => 0.42;
+    Math.random = stub;
+    try {
+      values.length = 0;
+      first.advance(500);
+      assert.equal(Math.random, stub);
+      assert.ok(values.length > 0 && values.every((v) => v === 0.42));
+    } finally {
+      Math.random = real;
+      first.close();
+    }
+    const other = () => 0.13;
+    Math.random = other;
+    const second = game();
+    second.advance(500);
+    Math.random = real;
+    second.advance(500);
+    assert.equal(Math.random, real);
+    assert.equal(Object.hasOwn(Math, "random"), true);
+    second.close();
   });
 });

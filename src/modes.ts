@@ -55,6 +55,8 @@ export interface HostedPlayer {
   readonly name: string;
   readonly language: string;
   readonly spectating: boolean;
+  readonly guest: boolean;
+  readonly look: string;
 }
 
 export interface HostedPlayerEvent<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> {
@@ -227,17 +229,29 @@ export interface HostedHandle {
 }
 
 const flag = (value: unknown) => value === 1 || value === true;
+const LOOK = /^[a-z0-9]{1,8}(?:\.[a-z0-9]{1,8}){1,7}$/i;
+const GUEST_ID = 10;
 const counter = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null);
 
 function playerOf(value: unknown, language: string): HostedPlayer | null {
   const p = record(value);
   const sid = str(p.s);
   if (!sid) return null;
-  return Object.freeze({ sid, userId: str(p.u), name: str(p.n) || "Guest", language: str(p.l) || language, spectating: flag(p.sp) });
+  const userId = str(p.u);
+  const look = str(p.lk);
+  return Object.freeze({
+    sid,
+    userId,
+    name: str(p.n) || "Guest",
+    language: str(p.l) || language,
+    spectating: flag(p.sp),
+    guest: p.g === undefined ? userId.length < GUEST_ID : flag(p.g),
+    look: LOOK.test(look) ? look : "",
+  });
 }
 
 function samePlayer(a: HostedPlayer, b: HostedPlayer): boolean {
-  return a.userId === b.userId && a.name === b.name && a.language === b.language && a.spectating === b.spectating;
+  return a.userId === b.userId && a.name === b.name && a.language === b.language && a.spectating === b.spectating && a.guest === b.guest && a.look === b.look;
 }
 
 function doc(): Doc {

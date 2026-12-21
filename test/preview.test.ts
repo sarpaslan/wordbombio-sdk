@@ -173,4 +173,17 @@ describe("preview", () => {
     await assert.rejects(() => startPreview({ dir, port: 0, host: join(dir, "main.js") }), /outside/);
     await assert.rejects(() => startPreview({ dir, port: 0, lag: -1 }), { code: "INVALID" });
   });
+
+  it("serves a --file that names a package's folder from node_modules, from the current folder up", async () => {
+    const own = await startPreview({ dir, port: 0, files: { lib: "msgpackr", "pkg/sdk.json": "@colyseus/sdk/package.json", levels: join(dir, "levels"), gone: "no-such-package-here/x.js" } });
+    try {
+      const at = (path: string) => fetch(new URL(path, own.url));
+      assert.equal(JSON.parse(await (await at("/lib/package.json")).text()).name, "msgpackr");
+      assert.equal(JSON.parse(await (await at("/pkg/sdk.json")).text()).name, "@colyseus/sdk");
+      assert.equal(await (await at("/levels/one.json")).text(), "{}");
+      assert.equal((await at("/gone")).status, 404);
+    } finally {
+      await own.close();
+    }
+  });
 });

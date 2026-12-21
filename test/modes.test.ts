@@ -215,15 +215,19 @@ describe("bot.mode", () => {
 describe("HostedGame", () => {
   it("opens once per room with its players", async (t) => {
     const { opened, open } = await setup(t);
-    const game = open({ locale: "tr-TR", players: [ANN, BOB] });
+    const CAT = { s: "s3", u: "123456789012345678", n: "Cat", l: "en-US", lk: "5.2.0.1" };
+    const DAN = { s: "s4", u: "998877665544332211", n: "Dan", l: "en-US", g: 1, lk: "5.2/0" };
+    const game = open({ locale: "tr-TR", players: [ANN, BOB, CAT, DAN] });
     assert.equal(opened.length, 1);
     assert.equal(game.key, "K1");
     assert.equal(game.language, "tr-TR");
     assert.equal(game.started, false);
     assert.equal(game.resumed, false);
     assert.equal(game.isOpen, true);
-    assert.deepEqual(game.players.get("s2"), { sid: "s2", userId: "u2", name: "Bob", language: "tr-TR", spectating: true });
-    assert.deepEqual(game.players.get("s1"), { sid: "s1", userId: "u1", name: "Ann", language: "en-US", spectating: false });
+    assert.deepEqual(game.players.get("s2"), { sid: "s2", userId: "u2", name: "Bob", language: "tr-TR", spectating: true, guest: true, look: "" });
+    assert.deepEqual(game.players.get("s1"), { sid: "s1", userId: "u1", name: "Ann", language: "en-US", spectating: false, guest: true, look: "" });
+    assert.deepEqual(game.players.get("s3"), { sid: "s3", userId: "123456789012345678", name: "Cat", language: "en-US", spectating: false, guest: false, look: "5.2.0.1" });
+    assert.deepEqual(game.players.get("s4"), { sid: "s4", userId: "998877665544332211", name: "Dan", language: "en-US", spectating: false, guest: true, look: "" });
   });
 
   it("tracks joins, changes, leaves, starts and stops", async (t) => {

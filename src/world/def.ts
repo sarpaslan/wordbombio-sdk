@@ -20,6 +20,7 @@ export interface KindSpec {
   authority: "app" | "player";
   controlled: boolean;
   computed: boolean;
+  awake: boolean;
   slack: number;
   snap: number;
   speed: number;
@@ -41,6 +42,7 @@ export interface Spec {
   rate: number;
   up: number;
   unit: number;
+  wide: boolean;
   buttons: InputSpec[];
   inputs: InputSpec[];
   inputSize: number;
@@ -56,6 +58,9 @@ export const LATE_MS = 2000;
 export const STALL_MS = 1000;
 export const RING = 128;
 export const ANGLE_STEP = Math.PI / 128;
+export const Q16 = 32767;
+export const FINE = 16777216;
+const Q32 = 2147483647;
 const FIELD_TYPES: readonly FieldType[] = ["num", "angle", "u8", "flag", "ref", "int"];
 const INPUT_TYPES: readonly InputType[] = ["stick", "axis", "angle", "button", "point"];
 const RESERVED = new Set(["id", "kind", "owner", "parent", "x", "y", "z", "mine", "fields", "yaw", "speed"]);
@@ -90,6 +95,7 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
   const rate = clampInt(def.rate, 1, 30, 10);
   const up = clampInt(def.up, 1, 30, 10);
   const unit = typeof def.unit === "number" && def.unit > 0 && Number.isFinite(def.unit) ? def.unit : 1 / 128;
+  const wide = typeof def.size === "number" && def.size / unit > Q16;
   const buttons: InputSpec[] = [];
   const inputs: InputSpec[] = [];
   for (const [name, type] of Object.entries(def.input ?? {})) {
@@ -98,13 +104,13 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
     else inputs.push({ name, type });
   }
   let inputSize = Math.ceil(buttons.length / 8);
-  for (const i of inputs) inputSize += inputBytes(i.type, dims.length);
+  for (const i of inputs) inputSize += inputBytes(i.type, dims.length, wide);
   const names = Object.keys(def.kinds).sort();
   if (names.length === 0) throw new TypeError("world definition needs at least one kind");
   if (names.length > 255) throw new TypeError("world definition has more than 255 kinds");
   const kinds: KindSpec[] = [];
   const kindMap = new Map<string, KindSpec>();
-  let shapeText = `${axes}|${tick}|${rate}|${up}|${unit}|${buttons.map((b) => b.name).join(",")}|${inputs.map((i) => `${i.name}:${i.type}`).join(",")}|${(def.cues ?? []).join(",")}`;
+  let shapeText = `${axes}|${tick}|${rate}|${up}|${unit}${wide ? "w" : ""}|${buttons.map((b) => b.name).join(",")}|${inputs.map((i) => `${i.name}:${i.type}`).join(",")}|${(def.cues ?? []).join(",")}`;
   let sourceText = "";
   for (let index = 0; index < names.length; index++) {
     const name = names[index] ?? "";
@@ -136,13 +142,14 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
       authority,
       controlled: typeof kd.step === "function",
       computed: typeof kd.at === "function",
+      awake: kd.awake === true,
       slack: typeof kd.slack === "number" && kd.slack > 0 ? kd.slack : 0,
       snap: typeof kd.snap === "number" && kd.snap > 0 ? kd.snap : 4,
       speed: typeof kd.speed === "number" && kd.speed > 0 ? kd.speed : Infinity,
     };
     kinds.push(spec);
     kindMap.set(name, spec);
-    shapeText += `|${name}:${authority}:${spec.controlled ? 1 : 0}${spec.computed ? 1 : 0}:${fields.map((f) => `${f.name}=${f.type}`).join(",")}:${own.map((f) => `${f.name}=${f.type}`).join(",")}`;
+    shapeText += `|${name}:${authority}:${spec.controlled ? 1 : 0}${spec.computed ? 1 : 0}${spec.awake ? "a" : ""}:${fields.map((f) => `${f.name}=${f.type}`).join(",")}:${own.map((f) => `${f.name}=${f.type}`).join(",")}`;
     sourceText += `|${name}:${source(kd.step)}:${source(kd.tick)}:${source(kd.at)}:${source(kd.limit)}`;
   }
   const cues = [...(def.cues ?? [])].slice(0, 32);
@@ -159,6 +166,7 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
     rate,
     up,
     unit,
+    wide,
     buttons,
     inputs,
     inputSize,
@@ -171,9 +179,9 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
   };
 }
 
-function inputBytes(type: InputType, dims: number): number {
+function inputBytes(type: InputType, dims: number, wide: boolean): number {
   if (type === "stick") return 2;
-  if (type === "point") return dims * 2;
+  if (type === "point") return dims * (wide ? 4 : 2);
   return 1;
 }
 
@@ -217,7 +225,11 @@ export function packInput(spec: Spec, input: Readonly<Record<string, unknown>>, 
       out[o++] = Math.round(a / ANGLE_STEP) & 255;
     } else {
       for (const d of spec.dims) {
-        const q = clamp(Math.round(numOf(prop(v, d)) / spec.unit), -32768, 32767);
+        const q = qpos(numOf(prop(v, d)), spec);
+        if (spec.wide) {
+          out[o++] = (q >> 24) & 255;
+          out[o++] = (q >> 16) & 255;
+        }
         out[o++] = (q >> 8) & 255;
         out[o++] = q & 255;
       }
@@ -263,10 +275,15 @@ export function decodeInput(spec: Spec, bytes: Uint8Array, at: number, into: Inp
       v.y = 0;
       v.z = 0;
       for (const d of spec.dims) {
-        const hi = bytes[o++] ?? 0;
-        const lo = bytes[o++] ?? 0;
-        let q = (hi << 8) | lo;
-        if (q >= 32768) q -= 65536;
+        let q: number;
+        if (spec.wide) {
+          q = ((bytes[o] ?? 0) << 24) | ((bytes[o + 1] ?? 0) << 16) | ((bytes[o + 2] ?? 0) << 8) | (bytes[o + 3] ?? 0);
+          o += 4;
+        } else {
+          q = ((bytes[o] ?? 0) << 8) | (bytes[o + 1] ?? 0);
+          if (q >= 32768) q -= 65536;
+          o += 2;
+        }
         v[d] = q * spec.unit;
       }
     }
@@ -292,8 +309,25 @@ export function sameBytes(a: Uint8Array, ai: number, b: Uint8Array, bi: number, 
   return true;
 }
 
-export function qpos(v: number, unit: number): number {
-  return clamp(Math.round(v / unit), -32768, 32767);
+export interface Grid {
+  unit: number;
+  wide: boolean;
+}
+
+export function qpos(v: number, grid: Grid): number {
+  const max = grid.wide ? Q32 : Q16;
+  return clamp(Math.round(v / grid.unit), -max - 1, max);
+}
+
+export function writeQ(w: Writer, q: number, grid: Grid): void {
+  if (grid.wide) w.varint(((q << 1) ^ (q >> 31)) >>> 0);
+  else w.i16(q);
+}
+
+export function readQ(r: Reader, grid: Grid): number {
+  if (!grid.wide) return r.i16();
+  const u = r.varint();
+  return (u >>> 1) ^ -(u & 1);
 }
 
 export function int32(v: number): number {
@@ -301,8 +335,8 @@ export function int32(v: number): number {
   return n < -2147483648 ? -2147483648 : n > 2147483647 ? 2147483647 : n;
 }
 
-export function quantField(type: FieldType, v: number, unit: number): number {
-  if (type === "num") return qpos(v, unit) * unit;
+export function quantField(type: FieldType, v: number, grid: Grid): number {
+  if (type === "num") return qpos(v, grid) * grid.unit;
   if (type === "int") return int32(v);
   if (type === "angle") return i8(Math.round(v / ANGLE_STEP) & 255) * ANGLE_STEP;
   if (type === "u8") return clamp(Math.round(v), 0, 255);
@@ -310,8 +344,8 @@ export function quantField(type: FieldType, v: number, unit: number): number {
   return clamp(Math.round(v), 0, 32767);
 }
 
-export function writeField(w: Writer, type: FieldType, v: number, unit: number): void {
-  if (type === "num") w.i16(qpos(v, unit));
+export function writeField(w: Writer, type: FieldType, v: number, grid: Grid): void {
+  if (type === "num") writeQ(w, qpos(v, grid), grid);
   else if (type === "int") {
     const q = int32(v);
     w.varint(((q << 1) ^ (q >> 31)) >>> 0);
@@ -322,8 +356,8 @@ export function writeField(w: Writer, type: FieldType, v: number, unit: number):
   else w.id(clamp(Math.round(v), 0, 32767));
 }
 
-export function readField(r: Reader, type: FieldType, unit: number): number {
-  if (type === "num") return r.i16() * unit;
+export function readField(r: Reader, type: FieldType, grid: Grid): number {
+  if (type === "num") return readQ(r, grid) * grid.unit;
   if (type === "int") {
     const u = r.varint();
     return (u >>> 1) ^ -(u & 1);

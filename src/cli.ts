@@ -18,7 +18,7 @@ usage: npx @wordbombio/sdk <command>
   preview [dir]   serve a game mode's client folder (default ./client) on 127.0.0.1 with a stand-in wb, to see it without a room
                   --port n (default 8790), --host file.js (its default export (world, wb) sets up the world), --lag ms,
                   --players n (1 to 8: you and simulated players who wander),
-                  --file path=local (serve a file or folder at path, like bot.mode's files; repeat it for more)
+                  --file path=local (serve a file or folder at path, like bot.mode's files; local may start with a package name from node_modules; repeat it for more)
 
 environment (read from .env in the current folder too):
   ${ENV.key}          your application key from the Applications tab at https://wordbomb.io/bots

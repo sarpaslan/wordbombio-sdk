@@ -30,6 +30,7 @@ import {
 } from "./codec.js";
 import {
   decodeInput,
+  FINE,
   LATE_MS,
   makeEnt,
   makeInput,
@@ -44,12 +45,14 @@ import {
   quantField,
   readExact as readKey,
   readField,
+  readQ,
   readValues,
   sameValues,
   settle,
   STALL_MS,
   writeExact as writeKey,
   writeField,
+  writeQ,
   type KindSpec,
   type Spec,
 } from "./def.js";
@@ -224,6 +227,7 @@ class Host<D> implements HostWorld<D> {
 
   constructor(def: WorldDef<D>, private readonly port: HostPort) {
     this.spec = makeSpec(def);
+    if (typeof def.size === "number" && def.size > this.spec.unit * FINE) console.warn(`[wordbomb world] size ${def.size} is past ${this.spec.unit * FINE}, where positions, kept as 32-bit floats, start moving in steps coarser than unit ${this.spec.unit}; keep the world inside that or use a bigger unit`);
     this.kit = new KitState(this.spec);
     this.input = makeInput(this.spec);
     let size = 3;
@@ -828,12 +832,12 @@ class Host<D> implements HostWorld<D> {
       if (!e) throw new RangeError("report for an unknown entity");
       const k = e.kind;
       const pos = [0, 0, 0];
-      for (const d of spec.dims) pos[d === "x" ? 0 : d === "y" ? 1 : 2] = r.i16() * spec.unit;
+      for (const d of spec.dims) pos[d === "x" ? 0 : d === "y" ? 1 : 2] = readQ(r, spec) * spec.unit;
       const mask = this.readMask(r, k);
       const fields: number[] = [];
       for (let j = 0; j < k.fields.length; j++) {
         const f = k.fields[j];
-        if (f && mask & (1 << j)) fields[j] = readField(r, f.type, spec.unit);
+        if (f && mask & (1 << j)) fields[j] = readField(r, f.type, spec);
       }
       if (gen !== p.gen || e.removed || e.me.owner !== p.sid || k.authority !== "player") continue;
       if (t <= e.reportTick || t < now - this.lateTicks() || t > now + 2) continue;
@@ -948,7 +952,7 @@ class Host<D> implements HostWorld<D> {
       this.keepDirty = true;
       if (touched || cues || spawned || p) e.force = true;
     }
-    e.rest = !changed && neutral(bytes, 0, bytes.length) && !touched && !cues && !busy;
+    e.rest = !changed && neutral(bytes, 0, bytes.length) && !touched && !cues && !busy && !k.awake;
     this.cues(e, cues, p ? p.sid : null, t);
     return changed;
   }
@@ -1132,7 +1136,7 @@ class Host<D> implements HostWorld<D> {
       e.dirty = true;
       this.dirty.add(e);
       this.keepDirty = true;
-    } else if (!busy) e.awake = false;
+    } else if (!busy && !k.awake) e.awake = false;
     this.cues(e, cues, null, tick);
   }
 
@@ -1257,15 +1261,15 @@ class Host<D> implements HostWorld<D> {
 
   private record(e: HEnt, T: number): Rec | null {
     const k = e.kind;
-    const unit = this.spec.unit;
+    const grid = this.spec;
     this.clampStamp(e, T);
-    const q: [number, number, number] = [qpos(e.me.x, unit), qpos(e.me.y, unit), qpos(e.me.z, unit)];
+    const q: [number, number, number] = [qpos(e.me.x, grid), qpos(e.me.y, grid), qpos(e.me.z, grid)];
     const f = new Float64Array(k.fields.length);
     let mask = 0;
     for (let i = 0; i < k.fields.length; i++) {
       const fs = k.fields[i];
       if (!fs) continue;
-      f[i] = quantField(fs.type, numValue(e.me[fs.name]), unit);
+      f[i] = quantField(fs.type, numValue(e.me[fs.name]), grid);
       if (f[i] !== e.sentF[i] || !e.born) mask |= 1 << i;
     }
     let moved = false;
@@ -1295,7 +1299,7 @@ class Host<D> implements HostWorld<D> {
     for (const d of spec.dims) {
       const i = d === "x" ? 0 : d === "y" ? 1 : 2;
       const q = rec.q[i] ?? 0;
-      if (far) w.i16(q);
+      if (far) writeQ(w, q, spec);
       else w.i8(q - (rec.e.sentQ[i] ?? 0));
     }
   }
@@ -1344,7 +1348,7 @@ class Host<D> implements HostWorld<D> {
       this.writeMask(w, k, mask);
       for (let i = 0; i < k.fields.length; i++) {
         const fs = k.fields[i];
-        if (fs && mask & (1 << i)) writeField(w, fs.type, rec.f[i] ?? 0, this.spec.unit);
+        if (fs && mask & (1 << i)) writeField(w, fs.type, rec.f[i] ?? 0, this.spec);
       }
     }
     if (e.cues) w.varint(e.cues);
@@ -1447,14 +1451,14 @@ class Host<D> implements HostWorld<D> {
 
   private fullRec(e: HEnt, T: number): Rec {
     this.clampStamp(e, T);
-    const unit = this.spec.unit;
+    const grid = this.spec;
     const k = e.kind;
     const f = new Float64Array(k.fields.length);
     for (let i = 0; i < k.fields.length; i++) {
       const fs = k.fields[i];
-      if (fs) f[i] = quantField(fs.type, numValue(e.me[fs.name]), unit);
+      if (fs) f[i] = quantField(fs.type, numValue(e.me[fs.name]), grid);
     }
-    return { e, q: [qpos(e.me.x, unit), qpos(e.me.y, unit), qpos(e.me.z, unit)], f, mask: 0, moved: false, far: false, parent: false };
+    return { e, q: [qpos(e.me.x, grid), qpos(e.me.y, grid), qpos(e.me.z, grid)], f, mask: 0, moved: false, far: false, parent: false };
   }
 
   private flush(): void {
@@ -1611,7 +1615,7 @@ class Host<D> implements HostWorld<D> {
     const list: HEnt[] = [];
     for (const e of this.ents.values()) if (!e.removed && e.born && aud.known.has(e.id)) list.push(e);
     w.varint(list.length);
-    const unit = this.spec.unit;
+    const grid = this.spec;
     for (const e of list) {
       this.writeAdd(w, e);
       const k = e.kind;
@@ -1620,10 +1624,10 @@ class Host<D> implements HostWorld<D> {
       const frame = n >= 0 ? e.trail.frame(n) : T;
       w.u16(stamp);
       w.u16(frame);
-      for (const d of this.spec.dims) w.i16(e.sentQ[d === "x" ? 0 : d === "y" ? 1 : 2] ?? 0);
+      for (const d of this.spec.dims) writeQ(w, e.sentQ[d === "x" ? 0 : d === "y" ? 1 : 2] ?? 0, grid);
       for (let i = 0; i < k.fields.length; i++) {
         const fs = k.fields[i];
-        if (fs) writeField(w, fs.type, e.sentF[i] ?? 0, unit);
+        if (fs) writeField(w, fs.type, e.sentF[i] ?? 0, grid);
       }
       if (e.me.owner === p.sid && k.controlled) {
         w.u8(1);

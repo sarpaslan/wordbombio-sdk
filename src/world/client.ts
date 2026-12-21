@@ -43,6 +43,7 @@ import {
   qpos,
   readExact as readKey,
   readField,
+  readQ,
   readValues,
   RING,
   sameBytes,
@@ -50,6 +51,7 @@ import {
   settle,
   writeExact as writeKey,
   writeField,
+  writeQ,
   type KindSpec,
   type Spec,
 } from "./def.js";
@@ -194,6 +196,7 @@ class Client<D> implements ClientWorld<D> {
   private lastClaimAt = -Infinity;
   private claimDue = false;
   private lastReportAt = -Infinity;
+  private readonly reportedAt = new WeakMap<CEnt, number>();
   private askAt = -Infinity;
   private frameAt = -Infinity;
   private offline = false;
@@ -488,7 +491,7 @@ class Client<D> implements ClientWorld<D> {
             const mask = this.readMask(r, c.kind);
             for (let j = 0; j < c.kind.fields.length; j++) {
               const f = c.kind.fields[j];
-              if (f && mask & (1 << j)) c.fields[j] = readField(r, f.type, this.spec.unit);
+              if (f && mask & (1 << j)) c.fields[j] = readField(r, f.type, this.spec);
             }
           }
           let bits = 0;
@@ -547,7 +550,7 @@ class Client<D> implements ClientWorld<D> {
   private readPos(r: Reader, c: CEnt, far: boolean): void {
     for (const d of this.spec.dims) {
       const i = d === "x" ? 0 : d === "y" ? 1 : 2;
-      if (far) c.refQ[i] = r.i16();
+      if (far) c.refQ[i] = readQ(r, this.spec);
       else c.refQ[i] = (c.refQ[i] ?? 0) + r.i8();
     }
   }
@@ -806,10 +809,10 @@ class Client<D> implements ClientWorld<D> {
       c.disp = null;
       keep.add(id);
       listed.push(c);
-      for (const d of this.spec.dims) c.refQ[d === "x" ? 0 : d === "y" ? 1 : 2] = r.i16();
+      for (const d of this.spec.dims) c.refQ[d === "x" ? 0 : d === "y" ? 1 : 2] = readQ(r, this.spec);
       for (let j = 0; j < k.fields.length; j++) {
         const f = k.fields[j];
-        if (f) c.fields[j] = readField(r, f.type, this.spec.unit);
+        if (f) c.fields[j] = readField(r, f.type, this.spec);
       }
       const unit = this.spec.unit;
       const v = this.vals;
@@ -1150,7 +1153,7 @@ class Client<D> implements ClientWorld<D> {
     }
     if (call.moving) this.claimDue = true;
     if (call.count > 0 && !replay) this.reads = true;
-    c.rest = !changed && neutral(bytes, 0, bytes.length) && !call.touched && !call.cues && !busy;
+    c.rest = !changed && neutral(bytes, 0, bytes.length) && !call.touched && !call.cues && !busy && !k.awake;
     return changed || call.touched || call.cues !== 0 || call.spawned > 0;
   }
 
@@ -1474,30 +1477,67 @@ class Client<D> implements ClientWorld<D> {
       list.push(c);
     }
     if (list.length === 0) return;
-    const w = new Writer(64);
-    w.u8(UP_REPORT);
-    w.u16(Number.isFinite(this.ct) ? this.ct : 0);
-    w.u8(this.gen);
-    w.u8(list.length);
+    list.sort((a, b) => (this.reportedAt.get(a) ?? -Infinity) - (this.reportedAt.get(b) ?? -Infinity));
+    const max = this.limits().bytes;
+    const tick = Number.isFinite(this.ct) ? this.ct : 0;
+    const one = new Writer(64);
+    const w = new Writer(128);
+    const batch: CEnt[] = [];
+    const flush = (): boolean => {
+      if (batch.length === 0) return true;
+      w.patch8(4, batch.length);
+      if (!this.out(w.finish())) return false;
+      this.lastReportAt = now;
+      this.stats.uploads++;
+      for (const c of batch) this.reported(c, now);
+      batch.length = 0;
+      return true;
+    };
+    const start = () => {
+      w.reset();
+      w.u8(UP_REPORT);
+      w.u16(tick);
+      w.u8(this.gen);
+      w.u8(0);
+    };
+    start();
     for (const c of list) {
-      const me = c.me;
-      if (!me) continue;
-      w.id(c.id);
-      for (const d of this.spec.dims) w.i16(qpos(numValue(me[d]), this.spec.unit));
-      for (let i = 0; i < c.kind.maskBytes; i++) w.u8(i === c.kind.maskBytes - 1 && c.kind.fields.length % 8 ? (1 << c.kind.fields.length % 8) - 1 : 255);
-      for (const f of c.kind.fields) writeField(w, f.type, numValue(me[f.name]), this.spec.unit);
+      if (batch.length === 255) {
+        if (!flush()) return;
+        start();
+      }
+      this.writeReport(one.reset(), c);
+      if (one.n + 5 > max) {
+        this.codeFailed(new RangeError(`world kind "${c.kind.name}": one entity's report is ${one.n + 5} bytes, over the ${max} a frame can carry, so its player's moves stop reaching your process; give the kind fewer fields`));
+        continue;
+      }
+      if (w.n + one.n > max) {
+        if (!flush()) return;
+        start();
+      }
+      w.bytes(one.buf.subarray(0, one.n));
+      batch.push(c);
     }
-    if (!this.out(w.finish())) return;
-    this.lastReportAt = now;
-    this.stats.uploads++;
-    for (const c of list) {
-      const me = c.me;
-      if (!me) continue;
-      const n = 3 + c.kind.fields.length;
-      c.report ??= new Float64Array(n);
-      readValues(me, c.kind, this.after);
-      c.report.set(this.after.subarray(0, n));
-    }
+    flush();
+  }
+
+  private writeReport(w: Writer, c: CEnt): void {
+    const me = c.me;
+    if (!me) return;
+    w.id(c.id);
+    for (const d of this.spec.dims) writeQ(w, qpos(numValue(me[d]), this.spec), this.spec);
+    for (let i = 0; i < c.kind.maskBytes; i++) w.u8(i === c.kind.maskBytes - 1 && c.kind.fields.length % 8 ? (1 << c.kind.fields.length % 8) - 1 : 255);
+    for (const f of c.kind.fields) writeField(w, f.type, numValue(me[f.name]), this.spec);
+  }
+
+  private reported(c: CEnt, now: number): void {
+    const me = c.me;
+    if (!me) return;
+    this.reportedAt.set(c, now);
+    const n = 3 + c.kind.fields.length;
+    c.report ??= new Float64Array(n);
+    readValues(me, c.kind, this.after);
+    c.report.set(this.after.subarray(0, n));
   }
 
   private drawAll(now: number, dt: number): void {

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
-import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { worldFile } from "./bundle.js";
 import { WordBombError } from "./errors.js";
 
@@ -322,6 +322,28 @@ window.wb = wb;
 `;
 }
 
+const PACKAGE = /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:\/(.+))?$/i;
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function localFile(local: string, root: string): Promise<string> {
+  const direct = resolve(root, local);
+  const m = PACKAGE.exec(local);
+  if (!m || (await exists(direct))) return direct;
+  for (let dir = root; ; dir = dirname(dir)) {
+    const base = join(dir, "node_modules", m[1] ?? "");
+    if (await exists(base)) return m[2] ? join(base, m[2]) : base;
+    if (dirname(dir) === dir) return direct;
+  }
+}
+
 async function fileAt(path: string): Promise<string | null> {
   try {
     const info = await stat(path);
@@ -352,10 +374,12 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     hostUrl = ROOT_PATH + urlPath(root, host);
   }
   const runtime = previewRuntime({ host: hostUrl, lag, players });
-  const extra = Object.entries(options.files ?? {}).map(([p, local]) => {
-    if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(p)) throw invalid("--file", `${p} isn't a bundle path: letters, digits, _ . - and /`);
-    return { at: `/${p}`, local: resolve(local) };
-  });
+  const extra = await Promise.all(
+    Object.entries(options.files ?? {}).map(async ([p, local]) => {
+      if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(p)) throw invalid("--file", `${p} isn't a bundle path: letters, digits, _ . - and /`);
+      return { at: `/${p}`, local: await localFile(local, root) };
+    }),
+  );
   const loadWorld = options.world ?? worldFile;
   const send = (res: ServerResponse, status: number, type: string, body: string | Uint8Array): void => {
     res.writeHead(status, { "content-type": type, "cache-control": "no-store" });

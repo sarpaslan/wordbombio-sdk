@@ -38,15 +38,17 @@ const timed: WorldDef = {
   },
 };
 
+const GRID = { unit: 1 / 128, wide: false };
+
 describe("world int fields", () => {
   it("keeps whole numbers exact on the wire, in settle and in kept bytes", () => {
     const w = new Writer(4);
-    for (const v of [0, 1, -1, 300, -70000, BIG, -2147483648, 2147483647]) writeField(w, "int", v, 1 / 128);
-    writeField(w, "int", 2.6, 1 / 128);
-    writeField(w, "int", 5e12, 1 / 128);
+    for (const v of [0, 1, -1, 300, -70000, BIG, -2147483648, 2147483647]) writeField(w, "int", v, GRID);
+    writeField(w, "int", 2.6, GRID);
+    writeField(w, "int", 5e12, GRID);
     const r = new Reader(w.finish());
     const back: number[] = [];
-    for (let i = 0; i < 10; i++) back.push(readField(r, "int", 1 / 128));
+    for (let i = 0; i < 10; i++) back.push(readField(r, "int", GRID));
     assert.deepEqual(back, [0, 1, -1, 300, -70000, BIG, -2147483648, 2147483647, 3, 2147483647]);
     const spec = makeSpec(timed);
     const kind = spec.kindMap.get("runner");
