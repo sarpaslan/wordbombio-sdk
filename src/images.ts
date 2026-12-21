@@ -354,19 +354,51 @@ export function cover(image: Raster, width: number, height: number): Raster {
   return { width, height, data: out };
 }
 
+function fillClear(data: Uint8Array, width: number, height: number): void {
+  const source = new Int32Array(width * height).fill(-1);
+  const clear: number[] = [];
+  for (let i = 0; i < source.length; i++) {
+    if ((data[i * 4 + 3] ?? 0) < CLEAR_ALPHA) clear.push(i);
+    else source[i] = i;
+  }
+  const near = (i: number, x: number): number =>
+    Math.max(x > 0 ? (source[i - 1] ?? -1) : -1, x < width - 1 ? (source[i + 1] ?? -1) : -1, source[i - width] ?? -1, source[i + width] ?? -1);
+  let left = clear;
+  while (left.length > 0) {
+    const found = left.map((i) => near(i, i % width));
+    const next: number[] = [];
+    left.forEach((i, n) => {
+      const from = found[n] ?? -1;
+      if (from < 0) next.push(i);
+      else source[i] = from;
+    });
+    if (next.length === left.length) return;
+    left = next;
+  }
+  for (const i of clear) {
+    const alpha = (data[i * 4 + 3] ?? 0) / 255;
+    const from = (source[i] ?? i) * 4;
+    for (let c = 0; c < 3; c++) data[i * 4 + c] = Math.round((data[i * 4 + c] ?? 0) * alpha + (data[from + c] ?? 0) * (1 - alpha));
+  }
+  for (let i = 3; i < data.length; i += 4) data[i] = 255;
+}
+
+function animatedPng(bytes: Uint8Array): boolean {
+  for (let at = 8; at + 8 <= bytes.length; at += 12 + u32(bytes, at)) {
+    const name = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+    if (name === "acTL") return true;
+    if (name === "IDAT" || name === "IEND") return false;
+  }
+  return false;
+}
+
 export function encodeStill(image: Raster): Encoded {
   const { width, height, data } = image;
   let clear = 0;
   for (let i = 3; i < data.length; i += 4) if ((data[i] ?? 0) < CLEAR_ALPHA) clear++;
   if (clear > width * height * MAX_CLEAR_SHARE) return { bytes: encodePng(image), type: "image/png" };
-  const flat = new Uint8Array(data.length);
-  for (let i = 0; i < data.length; i += 4) {
-    const alpha = (data[i + 3] ?? 0) / 255;
-    flat[i] = Math.round((data[i] ?? 0) * alpha);
-    flat[i + 1] = Math.round((data[i + 1] ?? 0) * alpha);
-    flat[i + 2] = Math.round((data[i + 2] ?? 0) * alpha);
-    flat[i + 3] = 255;
-  }
+  const flat = data.slice();
+  fillClear(flat, width, height);
   return { bytes: new Uint8Array(jpeg.encode({ width, height, data: flat }, JPEG_QUALITY).data), type: "image/jpeg" };
 }
 
@@ -381,7 +413,7 @@ export function decode(bytes: Uint8Array, type: string): Raster | null {
 
 export function optimize(kind: ImageKind, bytes: Uint8Array<ArrayBuffer>, type: string): Encoded {
   const size = OUTPUT[kind];
-  if (!size) return { bytes, type };
+  if (!size || (type === "image/png" && animatedPng(bytes))) return { bytes, type };
   let image: Raster | null;
   try {
     image = decode(bytes, type);

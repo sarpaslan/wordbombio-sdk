@@ -169,9 +169,31 @@ describe("optimize", () => {
     assert.ok(out.bytes.byteLength < original.byteLength);
   });
 
-  it("saves a jpeg when only a sliver is see-through", () => {
-    const image = raster(512, 512, (x, y) => [...noisy(x, y), x < 4 ? 0 : 255]);
-    assert.equal(optimize("avatar", encodePng(image), "image/png").type, "image/jpeg");
+  it("saves a jpeg when only a sliver is see-through, without turning it black", () => {
+    const red = (x: number, y: number): [number, number, number, number] => [180 + (noisy(x, y)[0] >> 3), 30 + (noisy(x, y)[1] >> 3), 30 + (noisy(x, y)[2] >> 3), 255];
+    const sliver = raster(512, 512, (x, y) => (x < 4 ? [0, 0, 0, 0] : red(x, y)));
+    const icon = raster(512, 512, (x, y) => {
+      const dx = Math.max(60 - x, x - 451, 0);
+      const dy = Math.max(60 - y, y - 451, 0);
+      return dx * dx + dy * dy > 60 * 60 ? [0, 0, 0, 0] : red(x, y);
+    });
+    const hole = raster(512, 512, (x, y) => ((x - 256) ** 2 + (y - 256) ** 2 < 36 * 36 ? [0, 0, 0, 0] : red(x, y)));
+    for (const image of [sliver, icon, hole]) {
+      const out = optimize("avatar", encodePng(image), "image/png");
+      assert.equal(out.type, "image/jpeg");
+      const saved = jpeg.decode(out.bytes, { useTArray: true, formatAsRGBA: true });
+      for (const [x, y] of [[0, 0], [255, 0], [0, 128], [128, 128], [255, 255]] as const) close(pixel(saved, x, y), [196, 46, 46], 30);
+    }
+  });
+
+  it("uploads an animated png as it is", () => {
+    const still = encodePng(photo);
+    const body = Buffer.alloc(20);
+    body.writeUInt32BE(8, 0);
+    body.write("acTL", 4, "latin1");
+    body.writeUInt32BE(2, 8);
+    const animated = new Uint8Array([...still.subarray(0, 33), ...body, ...still.subarray(33)]);
+    assert.ok(optimize("avatar", animated, "image/png").bytes === animated);
   });
 
   it("crops a banner to 1280 by 480", () => {

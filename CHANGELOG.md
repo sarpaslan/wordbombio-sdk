@@ -2,6 +2,17 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Changed
+
+- An application can save 10,000 scores a day, down from 50,000.
+
+### Fixed
+
+- `bot.avatar.upload` and `bot.banner.upload` no longer paint small see-through parts black, like the rounded corners of an app icon. They take the color next to them.
+- An animated PNG goes up as it is instead of turning into a still image.
+
 ## 5.7.0 - 2026-12-21
 
 ### Added
