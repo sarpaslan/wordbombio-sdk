@@ -64,6 +64,7 @@
   },
   "dependencies": {
     "@colyseus/sdk": "^0.18.2",
+    "jpeg-js": "^0.4.4",
     "msgpackr": "^2.0.1"
   },
   "devDependencies": {

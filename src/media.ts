@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { WordBombError } from "./errors.js";
 import type { Http } from "./http.js";
+import { optimize } from "./images.js";
 import type { ImageKind } from "./types.js";
 import { record, str } from "./util.js";
 
@@ -59,7 +60,8 @@ export class ImageSlot {
   ) {}
 
   async upload(input: ImageInput): Promise<string> {
-    const { bytes, type } = await load(input);
+    const loaded = await load(input);
+    const { bytes, type } = optimize(this.kind, loaded.bytes, loaded.type);
     const route = ROUTES[this.kind];
     const signed = record(await this.http.post("player", route.start, { contentType: type }));
     const url = str(signed.url);

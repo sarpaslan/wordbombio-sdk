@@ -9,6 +9,10 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 - `wb.profile(sid)` opens that player's Word Bomb profile from your game, the one players see when they click someone in a room.
 - `wb.locale` is the language the player reads Word Bomb in, which can differ from `wb.language`, the one they play in. Translate your game's text with it.
 
+### Changed
+
+- `bot.avatar.upload` and `bot.banner.upload` shrink PNG and JPEG images before uploading them, like Word Bomb's page: avatars to 256x256 and banners to 1280x480, cropped from the middle, as JPEG or as PNG when the image is see-through. Your file goes up as it is when it is already smaller, and WebP images and backgrounds are not touched.
+
 ## 5.5.1 - 2026-12-16
 
 ### Changed
