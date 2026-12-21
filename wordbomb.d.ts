@@ -136,6 +136,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   readonly started: boolean;
   readonly online: boolean;
   readonly language: string;
+  readonly locale: string;
   readonly volume: number;
   readonly focused: boolean;
   readonly keys: Readonly<Record<string, string>>;
@@ -168,6 +169,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   pick(options: WbPickMany): Promise<string[] | null>;
   pick(options: WbPickOne | WbPickMany): Promise<string | string[] | null>;
   closePopup(): void;
+  profile(sid: string): void;
 }
 
 interface WbTypes {}

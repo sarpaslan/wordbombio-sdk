@@ -128,6 +128,7 @@ const wb = {
   started: true,
   online: true,
   language: "en-US",
+  locale: "en-US",
   volume: 1,
   keys: Object.freeze({ " ": "-", ".": "'" }),
   options: Object.freeze(Object.create(null)),
@@ -256,6 +257,7 @@ const wb = {
   ask(o) { console.info("[preview] wb.ask", textOf(o)); return Promise.resolve(null); },
   pick(o) { console.info("[preview] wb.pick", o); return Promise.resolve(null); },
   closePopup() {},
+  profile(sid) { console.info("[preview] wb.profile", sid); },
 };
 let barEl = null;
 const bar = (buttons) => {

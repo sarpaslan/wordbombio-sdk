@@ -2,6 +2,13 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- `wb.profile(sid)` opens that player's Word Bomb profile from your game, the one players see when they click someone in a room.
+- `wb.locale` is the language the player reads Word Bomb in, which can differ from `wb.language`, the one they play in. Translate your game's text with it.
+
 ## 5.5.1 - 2026-12-16
 
 ### Changed
