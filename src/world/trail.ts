@@ -7,12 +7,13 @@ export interface Hop {
   tick: number;
   ms: number;
   most: number;
+  rest: number;
   room: number;
 }
 
 export function makeHop(speed: number, stepMs: number, rate: number, unit: number): Hop {
   const ms = (speed * HOP_ROOM) / 1000;
-  return { tick: ms * stepMs, ms, most: ms * Math.max(HOP_MS, 2500 / rate), room: 4 * unit };
+  return { tick: ms * stepMs, ms, most: ms * Math.max(HOP_MS, 2500 / rate), rest: (ms * 2500) / rate, room: 4 * unit };
 }
 
 export function hopped(hop: Hop, moving: number, dx: number, dy: number, dz: number): boolean {
@@ -257,7 +258,7 @@ export class Draw {
       this.push(tMs - SPAN_MS, hx, hy, hz, false);
     }
     const o = (this.n - 1) * 3;
-    const far = hop !== null && hopped(hop, Math.min(hop.ms * since, rested ? hop.most : hop.ms * (tMs - (this.t[this.n - 1] ?? 0))), x - (this.d[o] ?? 0), y - (this.d[o + 1] ?? 0), z - (this.d[o + 2] ?? 0));
+    const far = hop !== null && hopped(hop, Math.min(hop.ms * since, !rested ? hop.ms * (tMs - (this.t[this.n - 1] ?? 0)) : since < Infinity ? hop.rest : hop.most), x - (this.d[o] ?? 0), y - (this.d[o + 1] ?? 0), z - (this.d[o + 2] ?? 0));
     this.push(tMs, x, y, z, far);
   }
 

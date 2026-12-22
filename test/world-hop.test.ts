@@ -113,6 +113,18 @@ describe("world jumps", () => {
       assert.deepEqual(seen.filter((x) => x > 10.01 && x < 17.99), []);
     });
 
+    it(`a jump cuts when the whole world was standing still at ${lag} ms`, () => {
+      const def = world(30, 8, []);
+      const r = rig({ ...def, kinds: { ...def.kinds, crate: { speed: 40 } } }, [{ sid: "a", lag, jitter: lag / 5 }], 7);
+      const crate = r.host.spawn("crate", { x: 10, y: 0 });
+      r.run(3000);
+      const seen: number[] = [];
+      r.lane.frame(() => seen.push(r.client("a").get(crate.id)?.x ?? 0));
+      r.host.set(crate, { x: 16 });
+      r.run(600 + lag * 2);
+      assert.deepEqual([...new Set(seen)], [10, 16]);
+    });
+
     it(`an entity's tick is the moment its picture shows at ${lag} ms`, () => {
       const at = (t: number): number => Math.sin(t / 9) * 6;
       const def: WorldDef = {

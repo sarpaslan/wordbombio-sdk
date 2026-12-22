@@ -54,6 +54,7 @@ export interface StepWorld<D = unknown> {
   all(kind?: string): Ent[];
   each(kind: string | null, fn: (entity: Ent) => unknown): void;
   position(entity: Ent, out?: Point): Point;
+  tickOf(entity: Ent | number): number;
   cue(name: string): void;
   spawn(kind: string, init?: SpawnInit): Ent | null;
   remove(target: Ent | number): void;

@@ -120,6 +120,7 @@ interface CEnt {
   veiled: number;
   report: Float64Array | null;
   firstStamp: number;
+  since: number;
   calc: Ent | null;
   heard: number;
   drawn: number;
@@ -137,6 +138,7 @@ interface ViewEntry {
   view: Ent;
   orig: Float64Array;
   parent: number | null;
+  at: number;
   serial: number;
 }
 
@@ -484,7 +486,7 @@ class Client<D> implements ClientWorld<D> {
       const count = r.varint();
       for (let i = 0; i < count; i++) {
         if (type === S_DEL) this.del(r.id(), now, dropped);
-        else if (type === S_ADD) this.add(r);
+        else if (type === S_ADD) this.add(r).since = T;
         else if (type === S_SMALL || type === S_FAR) {
           const id = r.id();
           const stamp = unwrap8(r.u8(), T);
@@ -523,7 +525,7 @@ class Client<D> implements ClientWorld<D> {
         } else if (type === S_DATA) {
           const tick = unwrap16(r.u16(), T);
           const json = r.str();
-          this.dataVersions = this.dataVersions.filter((v) => v.tick >= tick - 120 && v.tick < tick);
+          this.dataVersions = this.dataVersions.filter((v, i, all) => v.tick < tick && (all[i + 1]?.tick ?? tick) > tick - 120);
           this.dataVersions.push({ tick, value: json ? JSON.parse(json) : undefined });
         } else throw new RangeError("unknown world section");
       }
@@ -708,6 +710,7 @@ class Client<D> implements ClientWorld<D> {
       veiled: 0,
       report: null,
       firstStamp: -Infinity,
+      since: -Infinity,
       calc: null,
       heard: -Infinity,
       drawn: -1,
@@ -1134,7 +1137,7 @@ class Client<D> implements ClientWorld<D> {
     c.prev[2] = me.z;
     const hung = me.parent;
     decodeInput(this.spec, bytes, 0, this.inputObj);
-    const data = this.dataAt(t);
+    const data = this.dataAt(Math.max(t, c.since));
     const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, spawned: 0, contested: false, touched: false, moving: false, data });
     call.me = me;
     call.self = c;
@@ -1261,6 +1264,11 @@ class Client<D> implements ClientWorld<D> {
         }
       },
       position: (entity, out) => positionOf(entity, out ?? { x: 0, y: 0, z: 0 }, (id) => this.view(id)),
+      tickOf: (target) => {
+        const id = typeof target === "number" ? target : target.id;
+        const c = this.view(id) ? this.ents.get(id) : undefined;
+        return c?.ve && c.ve.serial === this.call?.serial ? c.ve.at : (this.call?.tick ?? this.ct);
+      },
       cue: (name) => {
         const i = this.spec.cueIndex.get(name);
         if (i !== undefined && this.call) this.call.cues |= 1 << i;
@@ -1333,8 +1341,9 @@ class Client<D> implements ClientWorld<D> {
     const cached = c.ve;
     if (cached && cached.serial === call.serial) return cached.view;
     const k = c.kind;
-    const entry = cached ?? { c, view: makeEnt(k, c.id, c.owner, c.parent), orig: new Float64Array(k.size), parent: null, serial: 0 };
+    const entry = cached ?? { c, view: makeEnt(k, c.id, c.owner, c.parent), orig: new Float64Array(k.size), parent: null, at: 0, serial: 0 };
     c.ve = entry;
+    entry.at = call.tick;
     const view = entry.view;
     view.parent = c.parent;
     const vals = this.vals;
@@ -1352,6 +1361,7 @@ class Client<D> implements ClientWorld<D> {
       if (held && i < 0 && !call.replay) c.held = null;
       if (i >= 0) c.raw.copy(i, vals);
       else if (!c.raw.read(call.seen, call.back, vals, k.hop)) return null;
+      else if (!k.computed) entry.at = Math.min(call.tick, mark);
       view.parent = vals[n] || null;
       if (c.raw.n >= 2) {
         const a = c.raw.n - 1;

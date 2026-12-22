@@ -110,6 +110,7 @@ interface HEnt {
   by: { id: number; c: number; k: number } | null;
   reportTick: number;
   placed: number;
+  since: number;
   stood: Point & { on: number | null };
   refused: boolean;
   ve: ViewEntry | null;
@@ -163,6 +164,7 @@ interface ViewEntry {
   orig: Float64Array;
   parent: number | null;
   n: number;
+  at: number;
   serial: number;
 }
 
@@ -275,7 +277,8 @@ class Host<D> implements HostWorld<D> {
       }
     }
     const tick = this.tick;
-    this.dataVersions = this.dataVersions.filter((v) => v.tick >= tick - this.lateTicks() && v.tick < tick);
+    const late = tick - this.lateTicks();
+    this.dataVersions = this.dataVersions.filter((v, i, all) => v.tick < tick && (all[i + 1]?.tick ?? tick) > late);
     this.dataVersions.push({ tick, json: json ?? "", value: parsed });
     this.dataDirty = true;
     this.keepDirty = true;
@@ -486,6 +489,7 @@ class Host<D> implements HostWorld<D> {
       by,
       reportTick: -Infinity,
       placed: this.tick,
+      since: this.tick,
       stood: { x: 0, y: 0, z: 0, on: null },
       refused: false,
       ve: null,
@@ -944,7 +948,7 @@ class Host<D> implements HostWorld<D> {
     const step = k.def.step;
     if (typeof step !== "function") return false;
     decodeInput(this.spec, bytes, 0, this.input);
-    const call = this.beginCall(e.me, e, p, t, seen, back, this.dataAt(t));
+    const call = this.beginCall(e.me, e, p, t, seen, back, this.dataAt(Math.max(t, e.since)));
     const hung = e.me.parent;
     if (hung !== null && e.stood.on === hung && loops(e.id, hung, this.viewUp)) {
       e.me.parent = null;
@@ -1052,6 +1056,11 @@ class Host<D> implements HostWorld<D> {
         }
       },
       position: (entity, out) => positionOf(entity, out ?? { x: 0, y: 0, z: 0 }, (id) => this.view(id)),
+      tickOf: (target) => {
+        const id = typeof target === "number" ? target : target.id;
+        const h = this.view(id) ? this.ents.get(id) : undefined;
+        return h?.ve && h.ve.serial === this.call?.serial ? h.ve.at : (this.call?.tick ?? this.tick);
+      },
       cue: (name) => {
         const i = this.spec.cueIndex.get(name);
         if (i !== undefined && this.call) this.call.cues |= 1 << i;
@@ -1091,8 +1100,9 @@ class Host<D> implements HostWorld<D> {
     const cached = h.ve;
     if (cached && cached.serial === call.serial) return cached.view;
     const k = h.kind;
-    const entry = cached ?? { h, view: makeEnt(k, h.id, h.me.owner, h.me.parent), orig: new Float64Array(k.size), parent: null, n: 0, serial: 0 };
+    const entry = cached ?? { h, view: makeEnt(k, h.id, h.me.owner, h.me.parent), orig: new Float64Array(k.size), parent: null, n: 0, at: 0, serial: 0 };
     h.ve = entry;
+    entry.at = call.tick;
     const view = entry.view;
     if (view.owner !== h.me.owner) Reflect.set(view, "owner", h.me.owner);
     view.parent = h.me.parent;
@@ -1114,6 +1124,7 @@ class Host<D> implements HostWorld<D> {
     } else {
       if (held) h.held.delete(p.sid);
       if (!h.trail.read(call.seen, call.back, vals, k.hop)) return null;
+      if (!k.computed) entry.at = Math.min(call.tick, mark);
       view.parent = vals[3 + k.fields.length] || null;
     }
     for (let i = 0; i < k.size; i++) view[k.keys[i] ?? ""] = i < n ? (vals[i] ?? 0) : 0;
@@ -1754,6 +1765,7 @@ class Host<D> implements HostWorld<D> {
         by: null,
         reportTick: -Infinity,
         placed: this.base,
+        since: this.base,
         stood: { x: 0, y: 0, z: 0, on: null },
         refused: false,
         ve: null,
