@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.10.2 - 2026-12-23
+
+### Fixed
+
+- Something your own entity's `step` picks up, puts down or hands on by setting its `parent` shows in the right place at once. Until your process answered, the page got the new `x` and `y` with the old `parent`, so a key you just took was drawn near the world's origin for a moment.
+
 ## 5.10.1 - 2026-12-22
 
 ### Fixed
