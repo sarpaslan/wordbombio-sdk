@@ -179,6 +179,10 @@ export class Clock {
     return local + this.shown;
   }
 
+  behind(): number {
+    return Number.isNaN(this.offset) || Number.isNaN(this.shown) ? 0 : this.offset - this.shown;
+  }
+
   now(local: number): number {
     return Number.isNaN(this.offset) ? -Infinity : local + this.offset;
   }

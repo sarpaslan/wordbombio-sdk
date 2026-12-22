@@ -121,6 +121,13 @@ interface CEnt {
   report: Float64Array | null;
   firstStamp: number;
   since: number;
+  swap: boolean;
+  turn: boolean;
+  left: { on: number | null; tick: number; at: Point; slip: Point };
+  under: number;
+  ride: number;
+  want: Point;
+  pace: Point;
   calc: Ent | null;
   heard: number;
   drawn: number;
@@ -219,6 +226,7 @@ class Client<D> implements ClientWorld<D> {
   private lateMax = 0;
   private lateAt = 0;
   private frameTick = -Infinity;
+  private readonly from = { x: 0, y: 0, z: 0 };
   private dataVersions: { tick: number; value: D | undefined }[] = [];
   private nextLocal = -1;
   private pendingCues: { c: number; bits: number; id: number }[] = [];
@@ -711,6 +719,13 @@ class Client<D> implements ClientWorld<D> {
       report: null,
       firstStamp: -Infinity,
       since: -Infinity,
+      swap: false,
+      turn: false,
+      left: { on: null, tick: 0, at: { x: 0, y: 0, z: 0 }, slip: { x: 0, y: 0, z: 0 } },
+      under: -1,
+      ride: 0,
+      want: { x: 0, y: 0, z: 0 },
+      pace: { x: 0, y: 0, z: 0 },
       calc: null,
       heard: -Infinity,
       drawn: -1,
@@ -952,6 +967,7 @@ class Client<D> implements ClientWorld<D> {
     const before = new Float64Array(3);
     this.render(c, before);
     const ready = c.hasShown;
+    const was = me.parent;
     for (let i = 0; i < k.size; i++) me[k.keys[i] ?? ""] = vals[i] ?? 0;
     me.parent = parent;
     c.parent = parent;
@@ -980,7 +996,8 @@ class Client<D> implements ClientWorld<D> {
     const ez = (before[2] ?? 0) - (after[2] ?? 0);
     const gap = Math.max(Math.abs(ex), Math.abs(ey), Math.abs(ez));
     if (!quiet && gap > this.spec.unit) this.stats.corrections++;
-    if (ready && gap <= k.snap) {
+    if (me.parent !== was) this.swapped(c);
+    else if (ready && gap <= k.snap) {
       c.err[0] = ex;
       c.err[1] = ey;
       c.err[2] = ez;
@@ -1136,6 +1153,11 @@ class Client<D> implements ClientWorld<D> {
     c.prev[1] = me.y;
     c.prev[2] = me.z;
     const hung = me.parent;
+    const from = this.from;
+    const known = hung === null || c.stood.on === hung;
+    from.x = hung === null ? me.x : c.stood.x;
+    from.y = hung === null ? me.y : c.stood.y;
+    from.z = hung === null ? me.z : c.stood.z;
     decodeInput(this.spec, bytes, 0, this.inputObj);
     const data = this.dataAt(Math.max(t, c.since));
     const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, spawned: 0, contested: false, touched: false, moving: false, data });
@@ -1173,6 +1195,7 @@ class Client<D> implements ClientWorld<D> {
     if (refuseLoops(me, parentBefore, this.before, call, this.up, this.viewOf)) settle(me, k);
     c.stood.on = me.parent;
     if (me.parent !== null) positionOf(me, c.stood, this.viewOf);
+    if (me.parent !== hung && !replay) this.turned(c, me, hung, t, known);
     this.call = null;
     this.endCall(call);
     if (me.parent !== parentBefore && loops(c.id, me.parent, this.up)) me.parent = parentBefore;
@@ -1181,8 +1204,22 @@ class Client<D> implements ClientWorld<D> {
     if (hung !== me.parent) {
       c.parent = me.parent;
       c.out.parent = me.parent;
-    }
-    if (hung !== me.parent || (k.hop && hopped(k.hop, k.hop.tick, me.x - (c.prev[0] ?? 0), me.y - (c.prev[1] ?? 0), me.z - (c.prev[2] ?? 0)))) {
+      const to = me.parent === null ? me : c.stood;
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const dz = to.z - from.z;
+      const far = k.hop ? hopped(k.hop, k.hop.tick, dx, dy, dz) : Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) > k.snap;
+      if (known && !far) {
+        c.prev[0] = me.x - dx;
+        c.prev[1] = me.y - dy;
+        c.prev[2] = me.z - dz;
+      } else {
+        if (known) c.swap = c.turn = false;
+        c.prev[0] = me.x;
+        c.prev[1] = me.y;
+        c.prev[2] = me.z;
+      }
+    } else if (k.hop && hopped(k.hop, k.hop.tick, me.x - (c.prev[0] ?? 0), me.y - (c.prev[1] ?? 0), me.z - (c.prev[2] ?? 0))) {
       c.prev[0] = me.x;
       c.prev[1] = me.y;
       c.prev[2] = me.z;
@@ -1192,6 +1229,41 @@ class Client<D> implements ClientWorld<D> {
     if (call.count > 0 && !replay) this.reads = true;
     c.rest = !changed && neutral(bytes, 0, bytes.length) && !call.touched && !call.cues && !busy && !k.awake;
     return changed || call.touched || call.cues !== 0 || call.spawned > 0;
+  }
+
+  private turned(c: CEnt, me: Ent, hung: number | null, t: number, known: boolean): void {
+    if (c.swap || c.turn || c.drawn === -1) return;
+    const { left } = c;
+    c.turn = true;
+    left.on = hung;
+    left.tick = t;
+    left.slip.x = left.slip.y = left.slip.z = 0;
+    if (hung === null) return;
+    if (!this.view(hung)) {
+      left.on = null;
+      return;
+    }
+    const { x, y, z, parent } = me;
+    me.x = me.y = me.z = 0;
+    me.parent = hung;
+    positionOf(me, left.at, this.viewOf);
+    me.x = x;
+    me.y = y;
+    me.z = z;
+    me.parent = parent;
+    if (!known) return;
+    left.slip.x = left.at.x - this.from.x + (c.prev[0] ?? 0);
+    left.slip.y = left.at.y - this.from.y + (c.prev[1] ?? 0);
+    left.slip.z = left.at.z - this.from.z + (c.prev[2] ?? 0);
+  }
+
+  private swapped(c: CEnt): void {
+    if (c.swap || c.drawn === -1) return;
+    c.swap = true;
+    c.turn = false;
+    c.want.x = c.wx + c.pace.x;
+    c.want.y = c.wy + c.pace.y;
+    c.want.z = c.wz + c.pace.z;
   }
 
   private endCall(call: Call): void {
@@ -1623,6 +1695,15 @@ class Client<D> implements ClientWorld<D> {
     this.glideKeep = Math.exp(-dt / GLIDE_MS);
     this.smooth = 1 - Math.exp(-dt / REMOTE_SMOOTH_MS);
     const frameId = now;
+    for (const c of this.own) {
+      let on = c.me?.parent ?? null;
+      for (let i = 0; i < 16 && on !== null; i++) {
+        const p = this.ents.get(on);
+        if (!p || p.under === frameId) break;
+        p.under = frameId;
+        on = p.pred ? p.me?.parent ?? null : p.parent;
+      }
+    }
     for (const c of this.ents.values()) {
       if (c.removeAt <= now) {
         this.ents.delete(c.id);
@@ -1679,7 +1760,8 @@ class Client<D> implements ClientWorld<D> {
       lz = c.me.z;
       for (const f of k.fields) out.fields[f.name] = numValue(c.me[f.name]);
     } else {
-      const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs;
+      c.ride += ((c.under === frameId ? 1 : 0) - c.ride) * (1 - this.glideKeep);
+      const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs + c.ride * (REMOTE_SMOOTH_MS + c.clock.behind());
       let at = drawAt > -Infinity ? drawAt / this.spec.stepMs : out.tick;
       if (k.computed) at = this.ct + this.alpha();
       let src = 0;
@@ -1813,6 +1895,49 @@ class Client<D> implements ClientWorld<D> {
         wy = c.wy;
         wz = c.wz;
       }
+    }
+    if (c.swap || c.turn) {
+      let ex = 0;
+      let ey = 0;
+      let ez = 0;
+      if (c.swap) {
+        ex = c.want.x - wx;
+        ey = c.want.y - wy;
+        ez = c.want.z - wz;
+      } else {
+        const { left, me } = c;
+        const old = left.on === null ? undefined : this.ents.get(left.on);
+        if (old && old !== c && !old.placing) {
+          c.placing = true;
+          this.place(old, now, dt, frameId);
+          c.placing = false;
+          const f = 1 - this.alpha() - (this.ct - left.tick);
+          ex = old.wx - left.at.x + left.slip.x * f;
+          ey = old.wy - left.at.y + left.slip.y * f;
+          ez = old.wz - left.at.z + left.slip.z * f;
+        }
+        if (me && pid !== null && c.stood.on === pid) {
+          ex += lx - wx + c.stood.x - me.x;
+          ey += ly - wy + c.stood.y - me.y;
+          ez += lz - wz + c.stood.z - me.z;
+        }
+      }
+      c.swap = c.turn = false;
+      if (Math.max(Math.abs(ex), Math.abs(ey), Math.abs(ez)) <= k.snap) {
+        c.err[0] = (c.err[0] ?? 0) + ex;
+        c.err[1] = (c.err[1] ?? 0) + ey;
+        c.err[2] = (c.err[2] ?? 0) + ez;
+        wx += ex;
+        wy += ey;
+        wz += ez;
+      }
+    }
+    if (c.pred) {
+      const { pace } = c;
+      const far = !before || Math.max(Math.abs(wx - c.wx), Math.abs(wy - c.wy), Math.abs(wz - c.wz)) > (k.hop ? k.hop.tick + k.hop.room : k.snap);
+      pace.x = far ? 0 : wx - c.wx;
+      pace.y = far ? 0 : wy - c.wy;
+      pace.z = far ? 0 : wz - c.wz;
     }
     c.wx = wx;
     c.wy = wy;
