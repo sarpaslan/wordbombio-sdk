@@ -2,6 +2,18 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.10.0 - 2026-12-22
+
+### Added
+
+- `w.tickOf(entity)` in `step`, `tick` and `at`: the tick an entity's position and fields are from. Another player's entity is read where this player saw it, and this says how long ago that was.
+
+### Fixed
+
+- A new entity no longer runs commands sent just before it was spawned with the `world.data` of that earlier moment. A player spawned into a new level could fall or die in the old one.
+- A late command reads the `world.data` of its own tick when that data was set more than two seconds earlier. It read the newest data instead, on the screen and in your process.
+- A teleport cuts for everyone when the whole world was standing still before it, instead of sliding there.
+
 ## 5.9.0 - 2026-12-22
 
 ### Added
