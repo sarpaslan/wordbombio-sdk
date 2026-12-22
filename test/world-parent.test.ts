@@ -150,3 +150,103 @@ describe("world parents seen by others", () => {
 function near(a: number, b: number): boolean {
   return Math.abs(a - b) < 1e-3;
 }
+
+const climber: WorldDef = {
+  axes: "xy",
+  tick: 60,
+  rate: 30,
+  up: 30,
+  input: { grab: "button" },
+  kinds: {
+    climber: {
+      step(me, input, w) {
+        const at = w.position(me);
+        const other = w.all("climber").find((e) => e.id !== me.id);
+        if (input.grab === true && other) {
+          const base = w.position(other);
+          me.parent = other.id;
+          me.x = at.x - base.x;
+          me.y = at.y - base.y;
+        } else {
+          me.parent = null;
+          me.x = at.x;
+          me.y = at.y;
+        }
+      },
+    },
+  },
+};
+
+const carrier: WorldDef = {
+  axes: "xy",
+  tick: 60,
+  rate: 30,
+  up: 30,
+  input: { grab: "button" },
+  kinds: {
+    carrier: {
+      step(me, input, w) {
+        const box = w.all("box")[0];
+        if (input.grab !== true || !box) return;
+        const at = w.position(me);
+        const base = w.position(box);
+        if (me.parent === null) {
+          me.parent = box.id;
+          me.x = at.x - base.x;
+          me.y = at.y - base.y;
+          return;
+        }
+        box.parent = me.id;
+        box.x = base.x - at.x;
+        box.y = base.y - at.y;
+      },
+    },
+    box: {},
+  },
+};
+
+describe("world parents that would loop", () => {
+  for (const [lag, jitter] of [[0, 0], [100, 30], [300, 40], [500, 80]] as const) {
+    it(`two entities that grab each other at once both stay where they are at ${lag} ms, ${jitter} ms jitter`, () => {
+      const r = rig(climber, [{ sid: "a", lag, jitter }, { sid: "b", lag, jitter }], 11 + lag);
+      const one = r.host.spawn("climber", { owner: "a", x: 40, y: 7 });
+      const two = r.host.spawn("climber", { owner: "b", x: 43, y: 9 });
+      r.run(1500);
+      let off = 0;
+      r.lane.frame(() => {
+        for (const [e, x, y] of [[one, 40, 7], [two, 43, 9]] as const) {
+          const p = r.host.position(e);
+          assert.ok(p);
+          off = Math.max(off, Math.abs(p.x - x), Math.abs(p.y - y));
+          for (const sid of ["a", "b"]) {
+            const seen = r.client(sid).get(e.id);
+            if (seen) off = Math.max(off, Math.abs(seen.x - x), Math.abs(seen.y - y));
+          }
+        }
+      });
+      for (let i = 0; i < 4; i++) {
+        r.client("a").input.set("grab", true);
+        r.client("b").input.set("grab", true);
+        r.run(700 + lag);
+        assert.ok(one.parent !== two.id || two.parent !== one.id, "never both");
+        r.client("a").input.set("grab", false);
+        r.client("b").input.set("grab", false);
+        r.run(700 + lag);
+      }
+      assert.ok(off < 0.02, `somebody was ${off.toFixed(2)} away from where they stood`);
+    });
+  }
+
+  it("an entity a step hangs on its own rider stays where it is", () => {
+    const r = rig(carrier, [{ sid: "a", lag: 100, jitter: 0 }], 3);
+    const box = r.host.spawn("box", { x: 20, y: 5 });
+    r.host.spawn("carrier", { owner: "a", x: 22, y: 5 });
+    r.run(1000);
+    r.client("a").input.set("grab", true);
+    r.run(1000);
+    assert.equal(box.parent, null);
+    assert.ok(Math.abs(box.x - 20) < 0.01 && Math.abs(box.y - 5) < 0.01, `the box went to ${box.x}, ${box.y}`);
+    const seen = r.client("a").get(box.id);
+    assert.ok(seen && Math.abs(seen.x - 20) < 0.01 && Math.abs(seen.y - 5) < 0.01, `and is drawn at ${seen?.x}, ${seen?.y}`);
+  });
+});

@@ -40,6 +40,7 @@ import {
   numValue,
   loops,
   positionOf,
+  refuseLoops,
   qpos,
   readExact as readKey,
   readField,
@@ -58,7 +59,7 @@ import {
 import { InputState } from "./input.js";
 import { atan2, KitState } from "./kit.js";
 import { Clock, Draw, GAP_MS, Trail } from "./trail.js";
-import type { ClientEvents, ClientPort, ClientStats, ClientWorld, Ent, Input, SpawnInit, StepWorld, WorldDef, WorldEntity } from "./types.js";
+import type { ClientEvents, ClientPort, ClientStats, ClientWorld, Ent, Input, Point, SpawnInit, StepWorld, WorldDef, WorldEntity } from "./types.js";
 
 const MISMATCH = "this world's definition differs from the one the app runs: the game was updated, so reload it";
 
@@ -121,6 +122,7 @@ interface CEnt {
   calc: Ent | null;
   heard: number;
   drawn: number;
+  stood: Point & { on: number | null };
   placing: boolean;
   wx: number;
   wy: number;
@@ -700,6 +702,7 @@ class Client<D> implements ClientWorld<D> {
       calc: null,
       heard: -Infinity,
       drawn: -1,
+      stood: { x: 0, y: 0, z: 0, on: null },
       placing: false,
       wx: 0,
       wy: 0,
@@ -1112,8 +1115,7 @@ class Client<D> implements ClientWorld<D> {
     c.prev[0] = me.x;
     c.prev[1] = me.y;
     c.prev[2] = me.z;
-    readValues(me, k, this.before);
-    const parentBefore = me.parent;
+    const hung = me.parent;
     decodeInput(this.spec, bytes, 0, this.inputObj);
     const data = this.dataAt(t);
     const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, spawned: 0, touched: false, moving: false, data });
@@ -1131,6 +1133,15 @@ class Client<D> implements ClientWorld<D> {
     call.moving = false;
     call.data = data;
     this.call = call;
+    if (hung !== null && c.stood.on === hung && loops(me.id, hung, this.viewUp)) {
+      me.parent = null;
+      me.x = c.stood.x;
+      me.y = c.stood.y;
+      me.z = c.stood.z;
+      settle(me, k);
+    }
+    readValues(me, k, this.before);
+    const parentBefore = me.parent;
     this.kit.begin(t, me.id);
     try {
       step.call(k.def, me, this.inputObj, this.sw);
@@ -1138,13 +1149,16 @@ class Client<D> implements ClientWorld<D> {
       if (!replay) this.codeFailed(err);
     }
     const busy = this.kit.busy;
-    this.call = null;
     settle(me, k);
+    if (refuseLoops(me, parentBefore, this.before, call, this.up, this.viewOf)) settle(me, k);
+    c.stood.on = me.parent;
+    if (me.parent !== null) positionOf(me, c.stood, this.viewOf);
+    this.call = null;
     this.endCall(call);
     if (me.parent !== parentBefore && loops(c.id, me.parent, this.up)) me.parent = parentBefore;
     readValues(me, k, this.after);
-    const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== me.parent;
-    if (parentBefore !== me.parent) {
+    const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== me.parent || hung !== me.parent;
+    if (hung !== me.parent) {
       c.parent = me.parent;
       c.out.parent = me.parent;
       c.prev[0] = me.x;
@@ -1282,6 +1296,10 @@ class Client<D> implements ClientWorld<D> {
     this.bus.emit("add", c.out);
     return me;
   }
+
+  private readonly viewOf = (id: number): Ent | null => this.view(id);
+
+  private readonly viewUp = (id: number): number | null | undefined => (id === this.call?.me.id ? this.call.me.parent : this.view(id)?.parent);
 
   private view(id: number | null | undefined): Ent | null {
     const call = this.call;
@@ -1574,6 +1592,7 @@ class Client<D> implements ClientWorld<D> {
 
   private place(c: CEnt, now: number, dt: number, frameId: number): void {
     if (c.drawn === frameId) return;
+    const before = c.drawn !== -1;
     c.drawn = frameId;
     const k = c.kind;
     const out = c.out;
@@ -1721,6 +1740,10 @@ class Client<D> implements ClientWorld<D> {
         wx += p.wx;
         wy += p.wy;
         wz += p.wz;
+      } else if (p && before) {
+        wx = c.wx;
+        wy = c.wy;
+        wz = c.wz;
       }
     }
     c.wx = wx;

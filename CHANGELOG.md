@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.7.2 - 2026-12-22
+
+### Fixed
+
+- Two entities that took each other as `parent` at the same moment could be thrown far away, for everyone. The refused one now keeps its old parent and stays where its step put it, on both halves and on every screen, and a client that guessed wrong no longer draws or steps the pair in a loop while the answer is on its way.
+
 ## 5.7.1 - 2026-12-22
 
 ### Changed

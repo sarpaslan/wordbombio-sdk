@@ -41,6 +41,7 @@ import {
   loops,
   parentOf,
   positionOf,
+  refuseLoops,
   qpos,
   quantField,
   readExact as readKey,
@@ -940,6 +941,7 @@ class Host<D> implements HostWorld<D> {
     }
     const busy = this.kit.busy;
     settle(e.me, k);
+    if (refuseLoops(e.me, parentBefore, this.before, call, this.up, this.viewOf)) settle(e.me, k);
     this.endCall(call);
     if (e.me.parent !== parentBefore && loops(e.id, e.me.parent, this.up)) e.me.parent = parentBefore;
     const { cues, touched, spawned } = call;
@@ -1049,6 +1051,8 @@ class Host<D> implements HostWorld<D> {
     };
   }
 
+  private readonly viewOf = (id: number): Ent | null => this.view(id);
+
   private view(id: number | null | undefined): Ent | null {
     const call = this.call;
     if (id === null || id === undefined || !call) return null;
@@ -1126,6 +1130,7 @@ class Host<D> implements HostWorld<D> {
     }
     const busy = this.kit.busy;
     settle(e.me, k);
+    if (refuseLoops(e.me, parentBefore, this.before, call, this.up, this.viewOf)) settle(e.me, k);
     this.endCall(call);
     if (e.me.parent !== parentBefore && loops(e.id, e.me.parent, this.up)) e.me.parent = parentBefore;
     const { cues, touched } = call;

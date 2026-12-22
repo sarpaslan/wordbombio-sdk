@@ -433,6 +433,75 @@ export function loops(id: number, parent: number | null, up: (id: number) => num
   return true;
 }
 
+interface Rehung {
+  list: readonly ({ view: Ent; parent: number | null; orig: Float64Array } | undefined)[];
+  count: number;
+}
+
+function rehang(e: Ent, was: number | null, before: Float64Array, get: (id: number) => Ent | null): void {
+  let x = numOf(e.x);
+  let y = numOf(e.y);
+  let z = numOf(e.z);
+  let turned = false;
+  let p = e.parent;
+  for (let i = 0; i < 2 * CHAIN_MAX && typeof p === "number" && p > 0; i++) {
+    if (p === e.id) {
+      if (turned) break;
+      turned = true;
+      x += before[0] ?? 0;
+      y += before[1] ?? 0;
+      z += before[2] ?? 0;
+      p = was;
+      continue;
+    }
+    const q = get(p);
+    if (!q) break;
+    x += numOf(q.x);
+    y += numOf(q.y);
+    z += numOf(q.z);
+    p = q.parent;
+  }
+  p = was;
+  for (let i = 0; i < CHAIN_MAX && typeof p === "number" && p > 0 && p !== e.id; i++) {
+    const q = get(p);
+    if (!q) break;
+    x -= numOf(q.x);
+    y -= numOf(q.y);
+    z -= numOf(q.z);
+    p = q.parent;
+  }
+  e.parent = was;
+  e.x = x;
+  e.y = y;
+  e.z = z;
+}
+
+export function refuseLoops(me: Ent, was: number | null, before: Float64Array, call: Rehung, up: (id: number) => number | null | undefined, get: (id: number) => Ent | null): boolean {
+  let moved = me.parent !== was;
+  for (let i = 0; i < call.count && !moved; i++) {
+    const v = call.list[i];
+    if (v && v.view.parent !== v.parent) moved = true;
+  }
+  if (!moved) return false;
+  const next = (id: number): number | null | undefined => {
+    if (id === me.id) return me.parent;
+    for (let i = 0; i < call.count; i++) {
+      const v = call.list[i];
+      if (v && v.view.id === id) return v.view.parent !== v.parent ? v.view.parent : up(id);
+    }
+    return up(id);
+  };
+  const seen = (id: number): number | null | undefined => (id === me.id ? me.parent : get(id)?.parent);
+  const bad = (e: Ent): boolean => loops(e.id, e.parent, next) || loops(e.id, e.parent, seen);
+  if (me.parent !== was && bad(me)) rehang(me, was, before, get);
+  const count = call.count;
+  for (let i = 0; i < count; i++) {
+    const v = call.list[i];
+    if (v && v.view.parent !== v.parent && bad(v.view)) rehang(v.view, v.parent, v.orig, get);
+  }
+  return true;
+}
+
 export function positionOf(e: Ent, out: Point, get: (id: number) => Ent | null): Point {
   let x = numOf(e.x);
   let y = numOf(e.y);
