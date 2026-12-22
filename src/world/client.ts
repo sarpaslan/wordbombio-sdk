@@ -112,6 +112,7 @@ interface CEnt {
   glide: Float64Array;
   shown: Float64Array;
   hasShown: boolean;
+  on: number | null;
   source: number;
   rest: boolean;
   removeAt: number;
@@ -243,6 +244,7 @@ class Client<D> implements ClientWorld<D> {
   private readonly after: Float64Array;
   private readonly vals: Float64Array;
   private readonly pos = new Float64Array(3);
+  private readonly gap: Point = { x: 0, y: 0, z: 0 };
   private readonly sw: StepWorld<unknown>;
   private warned = false;
   private refused = false;
@@ -545,15 +547,28 @@ class Client<D> implements ClientWorld<D> {
   }
 
   private reframe(c: CEnt, from: number | null, to: number | null): void {
+    const d = this.between(from, to);
+    c.draw.shift(d.x, d.y, d.z);
+    if (c.on === from) this.rehang(c, to);
+  }
+
+  private between(from: number | null, to: number | null): Point {
     const a = from !== null ? this.ents.get(from) : undefined;
     const b = to !== null ? this.ents.get(to) : undefined;
-    const dx = (a ? a.wx : 0) - (b ? b.wx : 0);
-    const dy = (a ? a.wy : 0) - (b ? b.wy : 0);
-    const dz = (a ? a.wz : 0) - (b ? b.wz : 0);
-    c.draw.shift(dx, dy, dz);
-    c.shown[0] = (c.shown[0] ?? 0) + dx;
-    c.shown[1] = (c.shown[1] ?? 0) + dy;
-    c.shown[2] = (c.shown[2] ?? 0) + dz;
+    const d = this.gap;
+    d.x = (a ? a.wx : 0) - (b ? b.wx : 0);
+    d.y = (a ? a.wy : 0) - (b ? b.wy : 0);
+    d.z = (a ? a.wz : 0) - (b ? b.wz : 0);
+    return d;
+  }
+
+  private rehang(c: CEnt, to: number | null): void {
+    if (c.on === to) return;
+    const d = this.between(c.on, to);
+    c.on = to;
+    c.shown[0] = (c.shown[0] ?? 0) + d.x;
+    c.shown[1] = (c.shown[1] ?? 0) + d.y;
+    c.shown[2] = (c.shown[2] ?? 0) + d.z;
   }
 
   private need(id: number): CEnt {
@@ -599,7 +614,8 @@ class Client<D> implements ClientWorld<D> {
     const late = c.clock.saw(ms, now);
     this.noteLate(late, now);
     if (c.firstStamp === -Infinity) c.firstStamp = ms;
-    c.draw.add(ms, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, c.shown[0] ?? 0, c.shown[1] ?? 0, c.shown[2] ?? 0, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : (T - this.frameTick) * this.spec.stepMs);
+    const d = this.between(c.on, c.parent);
+    c.draw.add(ms, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, (c.shown[0] ?? 0) + d.x, (c.shown[1] ?? 0) + d.y, (c.shown[2] ?? 0) + d.z, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : (T - this.frameTick) * this.spec.stepMs);
     return ack;
   }
 
@@ -710,6 +726,7 @@ class Client<D> implements ClientWorld<D> {
       glide: new Float64Array(3),
       shown: new Float64Array(3),
       hasShown: false,
+      on: parent,
       source: 0,
       rest: true,
       removeAt: Infinity,
@@ -1766,16 +1783,23 @@ class Client<D> implements ClientWorld<D> {
       if (k.computed) at = this.ct + this.alpha();
       let src = 0;
       let cut = false;
+      let on = c.parent;
       const h = c.disp;
       const v = this.vals;
       if (h && h.ackFrame < 0) {
         src = 1;
+        on = h.parent;
         for (let i = 0; i < 3 + k.fields.length; i++) v[i] = h.vals[i] ?? 0;
       } else if (h && h.answer && drawAt < h.answer.stamp * this.spec.stepMs) {
         src = 2;
         const i = c.raw.find(h.answer.stamp, h.answer.frame);
-        if (i >= 0) c.raw.copy(i, v);
-        else for (let j = 0; j < 3 + k.fields.length; j++) v[j] = h.vals[j] ?? 0;
+        if (i >= 0) {
+          c.raw.copy(i, v);
+          on = v[3 + k.fields.length] || null;
+        } else {
+          for (let j = 0; j < 3 + k.fields.length; j++) v[j] = h.vals[j] ?? 0;
+          on = h.parent;
+        }
       } else {
         if (h) c.disp = null;
         const { hop } = c.draw;
@@ -1811,7 +1835,10 @@ class Client<D> implements ClientWorld<D> {
         v[1] = view.y;
         v[2] = view.z;
         src = 3;
+        on = c.parent;
       }
+      this.rehang(c, on);
+      out.parent = on;
       for (let j = 0; j < k.fields.length; j++) {
         const f = k.fields[j];
         if (f) out.fields[f.name] = v[3 + j] ?? 0;
@@ -1880,7 +1907,7 @@ class Client<D> implements ClientWorld<D> {
     let wx = lx;
     let wy = ly;
     let wz = lz;
-    const pid = c.parent;
+    const pid = c.pred || c.local ? c.parent : c.on;
     if (pid !== null) {
       const p = this.ents.get(pid);
       if (p && p !== c && !p.placing) {

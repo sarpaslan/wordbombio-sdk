@@ -147,4 +147,123 @@ describe("world held changes", () => {
       assert.ok(Math.max(...counts.app.values()) === 1);
     });
   }
+
+  const carry: WorldDef = {
+    axes: "xy",
+    tick: 60,
+    rate: 30,
+    input: { move: "axis", drop: "button" },
+    kinds: {
+      dog: {
+        speed: 40,
+        awake: true,
+        step(me, input, w) {
+          me.x += Number(input.move ?? 0) * 0.1;
+          for (const key of w.all("key")) {
+            if (key.parent === me.id && input.drop === true) {
+              key.parent = null;
+              key.x = me.x;
+              key.y = me.y;
+            } else if (key.parent === null && input.drop !== true && Math.abs(me.x - key.x) < 0.3) {
+              key.parent = me.id;
+              key.x = 0;
+              key.y = -1.5;
+            }
+          }
+        },
+      },
+      key: { speed: 40 },
+    },
+  };
+
+  for (const lag of [0, 80, 300]) {
+    it(`shows a thing on its taker at once, and back on the ground, at ${lag} ms`, () => {
+      const r = rig(carry, [{ sid: "a", lag, jitter: lag / 5 }, { sid: "b", lag }], 5 + lag);
+      const dog = r.host.spawn("dog", { owner: "a", x: 5, y: 10 });
+      const key = r.host.spawn("key", { x: 7, y: 10 });
+      r.run(1500);
+      const a = r.client("a");
+      const b = r.client("b");
+      let taken = 0;
+      let letGo = 0;
+      let was: number | null = null;
+      const last = new Map<string, { x: number; y: number }>();
+      const step = { a: 0, b: 0 };
+      let off = 0;
+      const stop = r.lane.frame(() => {
+        for (const [sid, w] of [["a", a], ["b", b]] as const) {
+          const k = w.get(key.id);
+          assert.ok(k);
+          const before = last.get(sid);
+          if (before) step[sid] = Math.max(step[sid], Math.hypot(k.x - before.x, k.y - before.y));
+          last.set(sid, { x: k.x, y: k.y });
+        }
+        const k = a.get(key.id);
+        const me = a.get(dog.id);
+        assert.ok(k && me);
+        if (k.parent !== was) {
+          if (k.parent === dog.id) taken++;
+          else letGo++;
+          was = k.parent;
+        }
+        if (k.parent === dog.id) off = Math.max(off, Math.abs(k.x - me.x));
+      });
+      a.input.set("move", 1);
+      r.run(1200);
+      assert.equal(taken, 1, `on its taker ${taken} times`);
+      assert.equal(letGo, 0);
+      a.input.set("move", 0);
+      r.run(1000);
+      const held = a.get(key.id);
+      assert.ok(held && near(held.y, 8.5, 0.02), `carried at ${held?.y}`);
+      a.input.set("drop", true);
+      r.run(2000);
+      stop();
+      const end = r.host.get(key.id);
+      const seen = a.get(key.id);
+      assert.ok(end && seen && end.parent === null && seen.parent === null);
+      assert.ok(near(seen.x, end.x, 0.02) && near(seen.y, 10, 0.02), `at ${seen.x}, ${seen.y}`);
+      assert.equal(taken, 1);
+      assert.equal(letGo, 1);
+      assert.ok(off < 0.5, `${off.toFixed(2)} away from its taker`);
+      assert.ok(step.a < 1, `moved ${step.a.toFixed(2)} in a frame on the taker's screen`);
+      assert.ok(step.b < 1, `moved ${step.b.toFixed(2)} in a frame on the other screen`);
+      assert.equal(a.stats.fixes, 0);
+    });
+  }
+
+  it("moves a thing from the loser to the winner when two take it at once", () => {
+    for (const lag of [80, 200]) {
+      const r = rig(carry, [{ sid: "a", lag }, { sid: "b", lag }], 40 + lag);
+      const one = r.host.spawn("dog", { owner: "a", x: 5, y: 10 });
+      const two = r.host.spawn("dog", { owner: "b", x: 9, y: 10 });
+      const key = r.host.spawn("key", { x: 7, y: 10 });
+      r.run(1500);
+      let far = 0;
+      r.lane.frame(() => {
+        for (const sid of ["a", "b"]) {
+          const w = r.client(sid);
+          const k = w.get(key.id);
+          assert.ok(k);
+          const holder = k.parent === null ? null : w.get(k.parent);
+          if (holder) far = Math.max(far, Math.abs(k.x - holder.x));
+          assert.ok(k.x > 4 && k.x < 10 && k.y > 8.3 && k.y < 10.2, `${sid} sees it at ${k.x.toFixed(2)}, ${k.y.toFixed(2)}`);
+        }
+      });
+      r.client("a").input.set("move", 1);
+      r.client("b").input.set("move", -1);
+      r.run(400);
+      r.client("a").input.set("move", 0);
+      r.client("b").input.set("move", 0);
+      r.run(2000);
+      const end = r.host.get(key.id);
+      assert.ok(end && (end.parent === one.id || end.parent === two.id));
+      for (const sid of ["a", "b"]) {
+        const k = r.client(sid).get(key.id);
+        assert.equal(k?.parent, end.parent);
+        const holder = r.client(sid).get(end.parent ?? 0);
+        assert.ok(k && holder && near(k.x, holder.x, 0.02) && near(k.y, 8.5, 0.02));
+      }
+    }
+  });
 });
