@@ -110,6 +110,8 @@ interface HEnt {
   by: { id: number; c: number; k: number } | null;
   reportTick: number;
   placed: number;
+  stood: Point & { on: number | null };
+  refused: boolean;
   ve: ViewEntry | null;
 }
 
@@ -176,6 +178,7 @@ interface StepCall {
   count: number;
   cues: number;
   spawned: number;
+  contested: boolean;
   touched: boolean;
   data: unknown;
 }
@@ -240,7 +243,7 @@ class Host<D> implements HostWorld<D> {
     this.interval = 1000 / this.spec.rate;
     this.t0 = port.now();
     this.sw = this.makeStepWorld();
-    this.calls = { me: { id: 0, kind: "", owner: null, parent: null, x: 0, y: 0, z: 0 }, self: null, p: null, tick: 0, seen: 0, back: 0, serial: 0, list: [], count: 0, cues: 0, spawned: 0, touched: false, data: undefined };
+    this.calls = { me: { id: 0, kind: "", owner: null, parent: null, x: 0, y: 0, z: 0 }, self: null, p: null, tick: 0, seen: 0, back: 0, serial: 0, list: [], count: 0, cues: 0, spawned: 0, contested: false, touched: false, data: undefined };
     const kept = port.kept();
     if (kept && kept.length > 0) {
       try {
@@ -483,6 +486,8 @@ class Host<D> implements HostWorld<D> {
       by,
       reportTick: -Infinity,
       placed: this.tick,
+      stood: { x: 0, y: 0, z: 0, on: null },
+      refused: false,
       ve: null,
     };
     this.ents.set(id, e);
@@ -770,8 +775,7 @@ class Host<D> implements HostWorld<D> {
       }
     }
     if (i === runs && r.left() > 0) {
-      const count = r.u8();
-      for (let j = 0; j < count; j++) this.claim(p, r, gen);
+      if (r.u8() === 0) while (r.left() > 0) this.claim(p, r, gen);
     }
     if (p.stalled && ran > 0) {
       p.stalled = false;
@@ -781,26 +785,35 @@ class Host<D> implements HostWorld<D> {
 
   private claim(p: Player, r: Reader, gen: number): void {
     const id = r.id();
+    const from = r.u8();
+    const n = r.u8();
     const e = this.ents.get(id);
     const k = e?.kind;
     const spec = this.spec;
     const vals = this.readBuf;
     if (!e || !k) throw new RangeError("claim for an unknown entity");
-    vals[0] = 0;
-    vals[1] = 0;
-    vals[2] = 0;
-    for (const d of spec.dims) vals[d === "x" ? 0 : d === "y" ? 1 : 2] = r.f32();
-    for (let i = 0; i < k.fields.length + k.own.length; i++) vals[3 + i] = readKey(r, k, 3 + i);
-    if (gen !== p.gen || e.removed || e.me.owner !== p.sid) return;
+    const dims = spec.dims;
+    const head = dims.length + 1;
+    if (n === 0 || from + n > head + k.size - 3) throw new RangeError("claim outside the entity");
     readValues(e.me, k, this.after);
+    readValues(e.me, k, vals);
+    const on = parentOf(e.me);
+    let parent = on;
+    for (let i = from; i < from + n; i++) {
+      const d = dims[i];
+      if (d) vals[d === "x" ? 0 : d === "y" ? 1 : 2] = r.f32();
+      else if (i === dims.length) parent = r.id();
+      else vals[i - head + 3] = readKey(r, k, i - head + 3);
+    }
+    if (gen !== p.gen || e.removed || e.me.owner !== p.sid) return;
     let far = 0;
     for (let i = 0; i < k.size; i++) far = Math.max(far, Math.abs((vals[i] ?? 0) - (this.after[i] ?? 0)));
-    if (far <= spec.unit) return;
+    if (far <= spec.unit && parent === on) return;
     let pos = 0;
     for (let i = 0; i < 3; i++) pos = Math.max(pos, Math.abs((vals[i] ?? 0) - (this.after[i] ?? 0)));
     let rest = 0;
     for (let i = 3; i < k.size; i++) rest = Math.max(rest, Math.abs((vals[i] ?? 0) - (this.after[i] ?? 0)));
-    if (k.slack > 0 && rest <= spec.unit && pos <= k.slack) {
+    if (k.slack > 0 && parent === on && rest <= spec.unit && pos <= k.slack) {
       const now = this.port.now();
       p.slack = Math.max(0, p.slack - ((now - p.slackAt) / 1000) * 2 * k.slack);
       p.slackAt = now;
@@ -930,10 +943,18 @@ class Host<D> implements HostWorld<D> {
     const k = e.kind;
     const step = k.def.step;
     if (typeof step !== "function") return false;
-    readValues(e.me, k, this.before);
-    const parentBefore = e.me.parent;
     decodeInput(this.spec, bytes, 0, this.input);
     const call = this.beginCall(e.me, e, p, t, seen, back, this.dataAt(t));
+    const hung = e.me.parent;
+    if (hung !== null && e.stood.on === hung && loops(e.id, hung, this.viewUp)) {
+      e.me.parent = null;
+      e.me.x = e.stood.x;
+      e.me.y = e.stood.y;
+      e.me.z = e.stood.z;
+      settle(e.me, k);
+    }
+    readValues(e.me, k, this.before);
+    const parentBefore = e.me.parent;
     try {
       step.call(k.def, e.me, this.input, this.sw);
     } catch (err) {
@@ -942,11 +963,15 @@ class Host<D> implements HostWorld<D> {
     const busy = this.kit.busy;
     settle(e.me, k);
     if (refuseLoops(e.me, parentBefore, this.before, call, this.up, this.viewOf)) settle(e.me, k);
+    if (call.contested && !e.refused && p) e.fixDue = true;
+    e.refused = call.contested;
+    e.stood.on = e.me.parent;
+    if (e.me.parent !== null) positionOf(e.me, e.stood, this.viewOf);
     this.endCall(call);
     if (e.me.parent !== parentBefore && loops(e.id, e.me.parent, this.up)) e.me.parent = parentBefore;
     const { cues, touched, spawned } = call;
     readValues(e.me, k, this.after);
-    const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== e.me.parent;
+    const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== e.me.parent || hung !== e.me.parent;
     if (e.me.owner) e.stamp = t;
     if (changed || cues || touched || spawned) {
       e.dirty = true;
@@ -1052,6 +1077,8 @@ class Host<D> implements HostWorld<D> {
   }
 
   private readonly viewOf = (id: number): Ent | null => this.view(id);
+
+  private readonly viewUp = (id: number): number | null | undefined => this.view(id)?.parent;
 
   private view(id: number | null | undefined): Ent | null {
     const call = this.call;
@@ -1727,6 +1754,8 @@ class Host<D> implements HostWorld<D> {
         by: null,
         reportTick: -Infinity,
         placed: this.base,
+        stood: { x: 0, y: 0, z: 0, on: null },
+        refused: false,
         ve: null,
       });
     }

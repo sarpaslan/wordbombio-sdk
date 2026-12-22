@@ -436,6 +436,7 @@ export function loops(id: number, parent: number | null, up: (id: number) => num
 interface Rehung {
   list: readonly ({ view: Ent; parent: number | null; orig: Float64Array } | undefined)[];
   count: number;
+  contested: boolean;
 }
 
 function rehang(e: Ent, was: number | null, before: Float64Array, get: (id: number) => Ent | null): void {
@@ -477,6 +478,7 @@ function rehang(e: Ent, was: number | null, before: Float64Array, get: (id: numb
 }
 
 export function refuseLoops(me: Ent, was: number | null, before: Float64Array, call: Rehung, up: (id: number) => number | null | undefined, get: (id: number) => Ent | null): boolean {
+  call.contested = false;
   let moved = me.parent !== was;
   for (let i = 0; i < call.count && !moved; i++) {
     const v = call.list[i];
@@ -493,7 +495,10 @@ export function refuseLoops(me: Ent, was: number | null, before: Float64Array, c
   };
   const seen = (id: number): number | null | undefined => (id === me.id ? me.parent : get(id)?.parent);
   const bad = (e: Ent): boolean => loops(e.id, e.parent, next) || loops(e.id, e.parent, seen);
-  if (me.parent !== was && bad(me)) rehang(me, was, before, get);
+  if (me.parent !== was && bad(me)) {
+    call.contested = !loops(me.id, me.parent, seen);
+    rehang(me, was, before, get);
+  }
   const count = call.count;
   for (let i = 0; i < count; i++) {
     const v = call.list[i];

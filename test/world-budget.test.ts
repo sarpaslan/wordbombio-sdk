@@ -143,10 +143,13 @@ describe("world budget abuse", () => {
       w.u16(t);
       w.u8(0);
       w.u8(0);
-      w.u8(1);
+      w.u8(0);
       w.id(runnerOf.get(sid) ?? 0);
+      w.u8(0);
+      w.u8(runner.size);
       w.f32(n % 30);
       w.f32((n * 7) % 30);
+      w.id(0);
       for (let i = 3; i < runner.size; i++) writeExact(w, runner, i, 1);
       return w.finish();
     };

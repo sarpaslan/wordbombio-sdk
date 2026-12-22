@@ -2,6 +2,15 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.7.3 - 2026-12-22
+
+### Fixed
+
+- A player whose entity has many fields (about 25 or more, counting `own`) could stay out of sync for seconds: the check that finds a wrong guess didn't fit in one upload with their moves and was dropped. It now goes up in parts, position and `parent` first, so any kind is checked about once a second.
+- A player who stopped moving while out of sync stayed that way until they moved again. One last check now goes up after the last move.
+- A `parent` refused because two entities took each other is corrected on that player's screen within a round trip instead of at the next check.
+- An entity whose parent used to ride it could be thrown away in your process when a step read the older positions. It now lets go where it stood, as it already did on the player's screen.
+
 ## 5.7.2 - 2026-12-22
 
 ### Fixed

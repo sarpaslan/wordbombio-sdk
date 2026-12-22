@@ -39,6 +39,7 @@ import {
   neutral,
   numValue,
   loops,
+  parentOf,
   positionOf,
   refuseLoops,
   qpos,
@@ -123,6 +124,7 @@ interface CEnt {
   heard: number;
   drawn: number;
   stood: Point & { on: number | null };
+  refused: boolean;
   placing: boolean;
   wx: number;
   wy: number;
@@ -150,6 +152,7 @@ interface Call {
   count: number;
   cues: number;
   spawned: number;
+  contested: boolean;
   touched: boolean;
   moving: boolean;
   data: unknown;
@@ -196,6 +199,10 @@ class Client<D> implements ClientWorld<D> {
   private lastSent = -Infinity;
   private lastUpAt = -Infinity;
   private lastClaimAt = -Infinity;
+  private claimed = -Infinity;
+  private claimFrom = -Infinity;
+  private claimId = 0;
+  private claimKey = 0;
   private claimDue = false;
   private lastReportAt = -Infinity;
   private readonly reportedAt = new WeakMap<CEnt, number>();
@@ -703,6 +710,7 @@ class Client<D> implements ClientWorld<D> {
       heard: -Infinity,
       drawn: -1,
       stood: { x: 0, y: 0, z: 0, on: null },
+      refused: false,
       placing: false,
       wx: 0,
       wy: 0,
@@ -884,6 +892,9 @@ class Client<D> implements ClientWorld<D> {
     this.lastCmd = -Infinity;
     this.lastEffective = -Infinity;
     this.lastSent = -Infinity;
+    this.claimed = -Infinity;
+    this.claimId = 0;
+    this.claimKey = 0;
   }
 
   private readExact(r: Reader, k: KindSpec, out: Float64Array): number | null {
@@ -909,6 +920,9 @@ class Client<D> implements ClientWorld<D> {
     this.gen = gen;
     this.stats.fixes++;
     this.adopt(c, T, vals, parent, false);
+    this.claimed = -Infinity;
+    this.claimId = 0;
+    this.claimKey = 0;
   }
 
   private render(c: CEnt, out: Float64Array): void {
@@ -1118,7 +1132,7 @@ class Client<D> implements ClientWorld<D> {
     const hung = me.parent;
     decodeInput(this.spec, bytes, 0, this.inputObj);
     const data = this.dataAt(t);
-    const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, spawned: 0, touched: false, moving: false, data });
+    const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, spawned: 0, contested: false, touched: false, moving: false, data });
     call.me = me;
     call.self = c;
     call.tick = t;
@@ -1165,7 +1179,8 @@ class Client<D> implements ClientWorld<D> {
       c.prev[1] = me.y;
       c.prev[2] = me.z;
     }
-    if (call.moving) this.claimDue = true;
+    if (call.moving || hung !== me.parent || (call.contested && !c.refused)) this.claimDue = true;
+    c.refused = call.contested;
     if (call.count > 0 && !replay) this.reads = true;
     c.rest = !changed && neutral(bytes, 0, bytes.length) && !call.touched && !call.cues && !busy && !k.awake;
     return changed || call.touched || call.cues !== 0 || call.spawned > 0;
@@ -1374,7 +1389,8 @@ class Client<D> implements ClientWorld<D> {
 
   private upload(now: number, force: boolean): void {
     const resend = this.lastSent > this.ack && this.overdue(now);
-    if (this.lastCmd <= this.lastSent && !force && !resend) return;
+    const claim = this.claimed < this.lastCmd && (this.claimDue || this.claimId !== 0 || now - this.lastClaimAt >= CLAIM_MS);
+    if (this.lastCmd <= this.lastSent && !force && !resend && !claim) return;
     if (!force && now - this.lastUpAt < 1000 / this.spec.up) return;
     if (resend) this.lastSent = this.ack;
     let appOwn = false;
@@ -1382,40 +1398,49 @@ class Client<D> implements ClientWorld<D> {
     if (!appOwn) return;
     const newest = this.lastCmd;
     if (newest === -Infinity) return;
-    let claim = this.claimDue || now - this.lastClaimAt >= CLAIM_MS;
     let from = Math.max(this.lastSent + 1, this.ack + 1, newest - UPLOAD_SPAN, this.ct - RING + 2);
     const max = this.limits().bytes;
     for (;;) {
-      const frame = this.buildUpload(from, newest, claim);
-      if (!frame) return;
-      if (frame.length > max) {
-        if (claim) claim = false;
-        else if (from >= newest) return;
+      const w = this.buildUpload(from, newest, claim);
+      if (!w) return;
+      if (w.n > max) {
+        if (from >= newest) return;
         else from += Math.max(1, Math.ceil((newest - from) / 4));
         continue;
       }
+      const app = this.own.filter((c) => c.kind.authority === "app" && c.me);
+      const next = claim ? this.writeClaims(w, app, max) : null;
+      const frame = w.finish();
       if (!this.out(frame)) return;
       this.stats.uploads++;
       this.stats.upBytes += frame.length;
       this.lastSent = newest;
       this.lastUpAt = now;
-      if (claim) {
-        this.lastClaimAt = now;
-        this.claimDue = false;
+      if (next) {
+        if (this.claimId === 0) {
+          this.claimFrom = newest;
+          this.claimDue = false;
+        }
+        this.claimId = next.id;
+        this.claimKey = next.key;
+        if (next.id === 0) {
+          this.lastClaimAt = now;
+          this.claimed = this.claimFrom;
+        }
       }
       return;
     }
   }
 
-  private buildUpload(from: number, newest: number, claim: boolean): Uint8Array | null {
+  private buildUpload(from: number, newest: number, claim: boolean): Writer | null {
     const size = this.spec.inputSize;
     const ticks: number[] = [];
     for (let t = from; t <= newest; t++) {
       const slot = ((t % RING) + RING) % RING;
       if (this.ringTick[slot] === t) ticks.push(t);
     }
-    const first = ticks[0];
-    if (first === undefined) return null;
+    if (ticks.length === 0 && !claim) return null;
+    const first = ticks[0] ?? newest;
     const firstSlot = ((first % RING) + RING) % RING;
     const w = new Writer(128);
     w.u8(UP_COMMANDS);
@@ -1471,18 +1496,36 @@ class Client<D> implements ClientWorld<D> {
     }
     if (runs > 255) return null;
     w.patch8(runsAt, runs);
-    if (claim) {
-      const app = this.own.filter((c) => c.kind.authority === "app" && c.me);
-      w.u8(app.length);
-      for (const c of app) {
-        const me = c.me;
-        if (!me) continue;
-        w.id(c.id);
-        for (const d of this.spec.dims) w.f32(numValue(me[d]));
-        for (let i = 3; i < c.kind.size; i++) writeKey(w, c.kind, i, numValue(me[c.kind.keys[i] ?? ""]));
+    return w;
+  }
+
+  private writeClaims(w: Writer, app: readonly CEnt[], max: number): { id: number; key: number } | null {
+    const dims = this.spec.dims;
+    let i = Math.max(0, app.findIndex((c) => c.id === this.claimId));
+    let key = app[i]?.id === this.claimId ? this.claimKey : 0;
+    let wrote = false;
+    for (; i < app.length; i++, key = 0) {
+      const c = app[i];
+      const me = c?.me;
+      if (!c || !me) continue;
+      const head = dims.length + 1;
+      const all = head + c.kind.size - 3;
+      const n = Math.min(all - key, Math.floor((max - w.n - (wrote ? 4 : 5)) / 4));
+      if (n <= 0) return wrote ? { id: c.id, key } : null;
+      if (!wrote) w.u8(0);
+      wrote = true;
+      w.id(c.id);
+      w.u8(key);
+      w.u8(n);
+      for (const end = key + n; key < end; key++) {
+        const d = dims[key];
+        if (d) w.f32(numValue(me[d]));
+        else if (key === dims.length) w.id(parentOf(me));
+        else writeKey(w, c.kind, key - head + 3, numValue(me[c.kind.keys[key - head + 3] ?? ""]));
       }
+      if (key < all) return { id: c.id, key };
     }
-    return w.finish();
+    return { id: 0, key: 0 };
   }
 
   private reportUp(now: number): void {

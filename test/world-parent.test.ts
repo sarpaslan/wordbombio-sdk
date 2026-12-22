@@ -237,6 +237,79 @@ describe("world parents that would loop", () => {
     });
   }
 
+  it("a refused link is corrected within a round trip, not at the next check", () => {
+    const { step } = climber.kinds.climber ?? {};
+    const falling: WorldDef = {
+      ...climber,
+      kinds: {
+        climber: {
+          own: { free: "int" },
+          step(me, input, w) {
+            step?.call(this, me, input, w);
+            if (me.parent === null) me.free = Number(me.free) + 1;
+          },
+        },
+      },
+    };
+    let worst = 0;
+    for (let phase = 0; phase < 1000; phase += 130) {
+      const r = rig(falling, [{ sid: "a", lag: 100, jitter: 0 }, { sid: "b", lag: 100, jitter: 0 }], 9);
+      const one = r.host.spawn("climber", { owner: "a", x: 40, y: 7 });
+      const two = r.host.spawn("climber", { owner: "b", x: 43, y: 9 });
+      r.run(2500 + phase);
+      const before = ["a", "b"].map((sid) => r.client(sid).stats.fixes);
+      let linked = -1;
+      let fixed = -1;
+      let t = 0;
+      r.lane.frame(() => {
+        t += 16;
+        if (linked < 0 && (one.parent || two.parent)) linked = t;
+        if (fixed < 0 && ["a", "b"].some((sid, i) => r.client(sid).stats.fixes > (before[i] ?? 0))) fixed = t;
+      });
+      r.client("a").input.set("grab", true);
+      r.client("b").input.set("grab", true);
+      r.run(2500);
+      assert.ok(linked > 0, "one of them got hold of the other");
+      assert.ok(fixed > 0, "and the other one was told");
+      worst = Math.max(worst, fixed - linked);
+    }
+    assert.ok(worst < 80, `it took ${worst} ms`);
+  });
+
+  for (const [lag, jitter] of [[100, 0], [300, 40], [500, 80]] as const) {
+    it(`an entity stays where it is when what it rides was riding it in the step's older view, at ${lag} ms`, () => {
+      const r = rig(climber, [{ sid: "a", lag, jitter }, { sid: "b", lag, jitter }], 5 + lag);
+      const one = r.host.spawn("climber", { owner: "a", x: 40, y: 7 });
+      const two = r.host.spawn("climber", { owner: "b", x: 43, y: 9 });
+      r.run(1500);
+      let off = 0;
+      let linked = 0;
+      r.lane.frame(() => {
+        if (two.parent === one.id) linked++;
+        for (const [e, x, y] of [[one, 40, 7], [two, 43, 9]] as const) {
+          const p = r.host.position(e);
+          assert.ok(p);
+          off = Math.max(off, Math.abs(p.x - x), Math.abs(p.y - y));
+          for (const sid of ["a", "b"]) {
+            const seen = r.client(sid).get(e.id);
+            if (seen) off = Math.max(off, Math.abs(seen.x - x), Math.abs(seen.y - y));
+          }
+        }
+      });
+      for (const hold of [50, 90, 130, 200]) {
+        r.client("a").input.set("grab", true);
+        r.run(hold);
+        r.client("a").input.set("grab", false);
+        r.client("b").input.set("grab", true);
+        r.run(900 + lag);
+        r.client("b").input.set("grab", false);
+        r.run(700 + lag);
+      }
+      assert.ok(linked > 0, "the second one did ride the first");
+      assert.ok(off < 0.02, `somebody was ${off.toFixed(2)} away from where they stood`);
+    });
+  }
+
   it("an entity a step hangs on its own rider stays where it is", () => {
     const r = rig(carrier, [{ sid: "a", lag: 100, jitter: 0 }], 3);
     const box = r.host.spawn("box", { x: 20, y: 5 });

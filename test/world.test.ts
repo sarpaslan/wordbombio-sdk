@@ -79,6 +79,56 @@ describe("world walk", () => {
     assert.ok(near(a.mine?.x ?? 0, r.host.get(e.id)?.x ?? -1, 1e-4));
   });
 
+  for (const count of [1, 3]) {
+    it(`finds and corrects a mismatch in any field of ${count} big entities, moving or standing still`, () => {
+      const own: Record<string, "num"> = {};
+      for (let i = 0; i < 29; i++) own[`o${i}`] = "num";
+      let off: string | null = null;
+      const def: WorldDef = {
+        axes: "xz",
+        input: { move: "stick" },
+        kinds: {
+          big: {
+            own: { ...own, vx: "num" },
+            step: (me, input, w) => {
+              walk(me, input.move, w.dt);
+              if (off && w.app) me[off] = Number(me[off]) + 2;
+              if (w.app) off = null;
+            },
+          },
+        },
+      };
+      const r = rig(def, [{ sid: "a", lag: 100 }], 6);
+      const all = Array.from({ length: count }, (_, i) => r.host.spawn("big", { owner: "a", x: i * 4 }));
+      r.run(1500);
+      const a = r.client("a");
+      const kept: unknown = Reflect.get(a, "ents");
+      assert.ok(kept instanceof Map);
+      for (const still of [false, true]) {
+        for (const key of ["x", "o0", "o14", "o28"]) {
+          a.input.set("move", { x: 1, y: 0 });
+          r.run(600);
+          const { fixes } = a.stats;
+          off = key;
+          r.run(200);
+          assert.equal(off, null, "the host went its own way once");
+          if (still) a.input.set("move", { x: 0, y: 0 });
+          r.run(1300);
+          assert.ok(a.stats.fixes > fixes, `${key} was corrected ${still ? "standing" : "moving"}`);
+          a.input.set("move", { x: 0, y: 0 });
+          r.run(1500);
+          for (const e of all) {
+            const seen: unknown = Reflect.get(Reflect.get(kept.get(e.id) ?? {}, "me") ?? {}, key);
+            assert.ok(near(Number(seen), Number(r.host.get(e.id)?.[key]), 0.05), `${key} is ${String(seen)} on the client, ${String(r.host.get(e.id)?.[key])} in the process, ${still ? "standing" : "moving"}`);
+          }
+        }
+      }
+      const { uploads } = a.stats;
+      r.run(5000);
+      assert.equal(a.stats.uploads, uploads, "and nothing more goes up once it stands");
+    });
+  }
+
   it("packs a steady walk whose step reads nothing into one run an upload", () => {
     const r = rig(walker, [{ sid: "a", lag: 100, jitter: 20 }, { sid: "b", lag: 100 }], 11);
     r.host.spawn("runner", { owner: "a" });
