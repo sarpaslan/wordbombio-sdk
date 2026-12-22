@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.10.1 - 2026-12-22
+
+### Fixed
+
+- Your own entity no longer jumps on its own screen when its `parent` changes, like a player who hops off a moving friend or lets go of a cart. What it rides on is now drawn at the same moment its `step` reads it, and any difference left glides out instead of cutting. A real teleport (past the kind's `speed`) still cuts.
+
 ## 5.10.0 - 2026-12-22
 
 ### Added
