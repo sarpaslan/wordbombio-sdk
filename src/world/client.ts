@@ -216,6 +216,7 @@ class Client<D> implements ClientWorld<D> {
   private marginMs: number;
   private lateMax = 0;
   private lateAt = 0;
+  private frameTick = -Infinity;
   private dataVersions: { tick: number; value: D | undefined }[] = [];
   private nextLocal = -1;
   private pendingCues: { c: number; bits: number; id: number }[] = [];
@@ -529,6 +530,7 @@ class Client<D> implements ClientWorld<D> {
     }
     for (const c of dropped) if (this.ents.get(c.id) === c) this.drop(c);
     if (ack > this.ack) this.acked(ack, T, touched);
+    this.frameTick = T;
     this.showFresh(now);
   }
 
@@ -587,7 +589,7 @@ class Client<D> implements ClientWorld<D> {
     const late = c.clock.saw(ms, now);
     this.noteLate(late, now);
     if (c.firstStamp === -Infinity) c.firstStamp = ms;
-    c.draw.add(ms, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, c.shown[0] ?? 0, c.shown[1] ?? 0, c.shown[2] ?? 0, c.hasShown, c.kind.hop);
+    c.draw.add(ms, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, c.shown[0] ?? 0, c.shown[1] ?? 0, c.shown[2] ?? 0, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : (T - this.frameTick) * this.spec.stepMs);
     return ack;
   }
 
@@ -674,7 +676,7 @@ class Client<D> implements ClientWorld<D> {
   private makeC(id: number, k: KindSpec, owner: string | null, zone: number, parent: number | null): CEnt {
     const mine = owner !== null && owner === this.me;
     const pred = mine && k.controlled;
-    const out: WorldEntity = { id, kind: k.name, owner, mine, parent, x: 0, y: 0, z: 0, yaw: 0, speed: 0, fields: {} };
+    const out: WorldEntity = { id, kind: k.name, owner, mine, parent, x: 0, y: 0, z: 0, yaw: 0, speed: 0, tick: 0, fields: {} };
     for (const f of k.fields) out.fields[f.name] = 0;
     return {
       id,
@@ -838,7 +840,7 @@ class Client<D> implements ClientWorld<D> {
         c.clock.reset();
         c.clock.saw(stamp * this.spec.stepMs, now);
         c.draw.clear();
-        c.draw.add(stamp * this.spec.stepMs, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, 0, 0, 0, false, null);
+        c.draw.add(stamp * this.spec.stepMs, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, 0, 0, 0, false, null, 0);
         c.firstStamp = stamp * this.spec.stepMs;
       }
       if (r.u8()) {
@@ -877,6 +879,7 @@ class Client<D> implements ClientWorld<D> {
     this.stats.syncs++;
     this.wantSync = false;
     this.everSynced = true;
+    this.frameTick = T;
     this.bus.emit("sync", { tick: T });
     if (this.lostLink) {
       this.lostLink = false;
@@ -1650,6 +1653,7 @@ class Client<D> implements ClientWorld<D> {
     if (c.pred && c.me) {
       const p = this.pos;
       this.render(c, p);
+      out.tick = this.ct - 1 + this.alpha();
       lx = p[0] ?? 0;
       ly = p[1] ?? 0;
       lz = p[2] ?? 0;
@@ -1659,12 +1663,15 @@ class Client<D> implements ClientWorld<D> {
       vz = (me.z - (c.prev[2] ?? 0)) / this.spec.dt;
       for (const f of k.fields) out.fields[f.name] = numValue(me[f.name]);
     } else if (c.local && c.me) {
+      out.tick = this.ct;
       lx = c.me.x;
       ly = c.me.y;
       lz = c.me.z;
       for (const f of k.fields) out.fields[f.name] = numValue(c.me[f.name]);
     } else {
       const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs;
+      let at = drawAt > -Infinity ? drawAt / this.spec.stepMs : out.tick;
+      if (k.computed) at = this.ct + this.alpha();
       let src = 0;
       let cut = false;
       const h = c.disp;
@@ -1753,8 +1760,10 @@ class Client<D> implements ClientWorld<D> {
           sx = px + (sx - px) * f;
           sy = py + (sy - py) * f;
           sz = pz + (sz - pz) * f;
+          at = out.tick + (at - out.tick) * f;
         }
       }
+      out.tick = at;
       c.shown[0] = sx;
       c.shown[1] = sy;
       c.shown[2] = sz;

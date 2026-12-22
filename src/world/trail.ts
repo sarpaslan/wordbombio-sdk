@@ -220,7 +220,7 @@ export class Draw {
     return this.n > 0 ? (this.t[0] ?? 0) : -Infinity;
   }
 
-  add(tMs: number, x: number, y: number, z: number, restX: number, restY: number, restZ: number, hasRest: boolean, hop: Hop | null): void {
+  add(tMs: number, x: number, y: number, z: number, restX: number, restY: number, restZ: number, hasRest: boolean, hop: Hop | null, since: number): void {
     const n = this.n;
     const last = n > 0 ? (this.t[n - 1] ?? 0) : -Infinity;
     if (tMs <= last && n > 0) {
@@ -243,7 +243,7 @@ export class Draw {
         const px = this.d[o] ?? 0;
         const py = this.d[o + 1] ?? 0;
         const pz = this.d[o + 2] ?? 0;
-        if (Math.hypot(px - x, py - y, pz - z) <= REACH * 4) {
+        if (hop || Math.hypot(px - x, py - y, pz - z) <= REACH * 4) {
           hx = px;
           hy = py;
           hz = pz;
@@ -257,7 +257,7 @@ export class Draw {
       this.push(tMs - SPAN_MS, hx, hy, hz, false);
     }
     const o = (this.n - 1) * 3;
-    const far = hop !== null && hopped(hop, rested ? hop.most : hop.ms * (tMs - (this.t[this.n - 1] ?? 0)), x - (this.d[o] ?? 0), y - (this.d[o + 1] ?? 0), z - (this.d[o + 2] ?? 0));
+    const far = hop !== null && hopped(hop, Math.min(hop.ms * since, rested ? hop.most : hop.ms * (tMs - (this.t[this.n - 1] ?? 0))), x - (this.d[o] ?? 0), y - (this.d[o + 1] ?? 0), z - (this.d[o + 2] ?? 0));
     this.push(tMs, x, y, z, far);
   }
 

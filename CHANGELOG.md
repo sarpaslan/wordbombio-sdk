@@ -2,6 +2,16 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.9.0 - 2026-12-22
+
+### Added
+
+- `entity.tick` in `world.entities`: the moment an entity's picture shows, in ticks with fractions. Other players' entities are drawn a little in the past, so this is what to compare a moving hazard or a field timer with.
+
+### Fixed
+
+- An entity of a kind with a `speed` that teleports after standing still cuts to its new place too, instead of sliding there.
+
 ## 5.8.0 - 2026-12-22
 
 ### Added

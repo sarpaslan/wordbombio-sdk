@@ -95,4 +95,57 @@ describe("world jumps", () => {
       if (rate >= 4) assert.ok(fast < 0.5, `it moved ${fast.toFixed(2)} in a frame`);
     });
   }
+
+  for (const lag of [0, 200]) {
+    it(`a jump after standing still cuts too while the rest of the world moves at ${lag} ms`, () => {
+      const def = world(30, 8, []);
+      const r = rig({ ...def, kinds: { ...def.kinds, crate: { speed: 40 } } }, [{ sid: "a", lag, jitter: lag / 5 }, { sid: "b", lag, jitter: lag / 5 }], 7);
+      r.host.spawn("runner", { owner: "a", x: 60, y: 0 });
+      r.host.spawn("runner", { owner: "b", x: 80, y: 0 });
+      const crate = r.host.spawn("crate", { x: 10, y: 0 });
+      r.client("a").input.set("move", 0.3);
+      r.run(3000);
+      const seen: number[] = [];
+      r.lane.frame(() => seen.push(r.client("b").get(crate.id)?.x ?? 0));
+      r.host.set(crate, { x: 18 });
+      r.run(600 + lag * 2);
+      assert.equal(seen.at(-1), 18);
+      assert.deepEqual(seen.filter((x) => x > 10.01 && x < 17.99), []);
+    });
+
+    it(`an entity's tick is the moment its picture shows at ${lag} ms`, () => {
+      const at = (t: number): number => Math.sin(t / 9) * 6;
+      const def: WorldDef = {
+        ...world(30, undefined, []),
+        kinds: {
+          ...world(30, undefined, []).kinds,
+          pacer: { awake: true, tick: (me, w) => void (me.x = at(w.tick)) },
+          sign: { at: (me, tick) => void (me.x = at(tick)) },
+        },
+      };
+      const r = rig(def, [{ sid: "a", lag, jitter: lag / 5 }], 9);
+      const mine = r.host.spawn("runner", { owner: "a", x: 0, y: 0 });
+      const pacer = r.host.spawn("pacer", { x: at(0), y: 0 });
+      const sign = r.host.spawn("sign", {});
+      r.run(3000);
+      let off = 0;
+      let late = 0;
+      let frames = 0;
+      r.lane.frame(() => {
+        const w = r.client("a");
+        const p = w.get(pacer.id);
+        const s = w.get(sign.id);
+        const m = w.get(mine.id);
+        if (!p || !s || !m) return;
+        frames++;
+        off = Math.max(off, Math.abs(p.x - at(p.tick)), Math.abs(s.x - at(s.tick)));
+        late = Math.max(late, w.tick - p.tick);
+        assert.ok(Math.abs(m.tick - w.tick) <= 1 && p.tick <= w.tick);
+      });
+      r.run(3000);
+      assert.ok(frames > 100);
+      assert.ok(off < 6 / 9, `off by more than a tick, ${off.toFixed(2)}`);
+      assert.ok(late > 3, "a remote picture is older than the present");
+    });
+  }
 });

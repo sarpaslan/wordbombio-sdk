@@ -96,6 +96,7 @@ export interface WorldEntity {
   z: number;
   yaw: number;
   speed: number;
+  tick: number;
   fields: Record<string, number>;
 }
 
