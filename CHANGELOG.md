@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.8.0 - 2026-12-22
+
+### Added
+
+- A kind's `speed` now works for every `authority`: an entity that moves further between two updates than that speed allows (a teleport, a respawn, a portal) cuts to its new place on every screen and in the positions a `step` reads, instead of sliding through everything between. Kinds without a `speed` glide as before.
+
 ## 5.7.3 - 2026-12-22
 
 ### Fixed

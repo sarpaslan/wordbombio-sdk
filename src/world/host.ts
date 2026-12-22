@@ -1113,7 +1113,7 @@ class Host<D> implements HostWorld<D> {
       } else readValues(h.me, k, vals);
     } else {
       if (held) h.held.delete(p.sid);
-      if (!h.trail.read(call.seen, call.back, vals)) return null;
+      if (!h.trail.read(call.seen, call.back, vals, k.hop)) return null;
       view.parent = vals[3 + k.fields.length] || null;
     }
     for (let i = 0; i < k.size; i++) view[k.keys[i] ?? ""] = i < n ? (vals[i] ?? 0) : 0;

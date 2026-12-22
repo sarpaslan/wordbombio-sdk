@@ -1,4 +1,5 @@
 import { fnv, type Reader, type Writer } from "./codec.js";
+import { makeHop, type Hop } from "./trail.js";
 import type { Axes, Ent, FieldType, Point, Input, InputType, KindDef, Vec, WorldDef } from "./types.js";
 
 export interface FieldSpec {
@@ -24,6 +25,7 @@ export interface KindSpec {
   slack: number;
   snap: number;
   speed: number;
+  hop: Hop | null;
 }
 
 export interface InputSpec {
@@ -146,6 +148,7 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
       slack: typeof kd.slack === "number" && kd.slack > 0 ? kd.slack : 0,
       snap: typeof kd.snap === "number" && kd.snap > 0 ? kd.snap : 4,
       speed: typeof kd.speed === "number" && kd.speed > 0 ? kd.speed : Infinity,
+      hop: typeof kd.speed === "number" && kd.speed > 0 ? makeHop(kd.speed, 1000 / tick, rate, unit) : null,
     };
     kinds.push(spec);
     kindMap.set(name, spec);

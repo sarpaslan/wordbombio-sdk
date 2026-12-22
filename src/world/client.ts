@@ -59,7 +59,7 @@ import {
 } from "./def.js";
 import { InputState } from "./input.js";
 import { atan2, KitState } from "./kit.js";
-import { Clock, Draw, GAP_MS, Trail } from "./trail.js";
+import { Clock, Draw, GAP_MS, hopped, Trail } from "./trail.js";
 import type { ClientEvents, ClientPort, ClientStats, ClientWorld, Ent, Input, Point, SpawnInit, StepWorld, WorldDef, WorldEntity } from "./types.js";
 
 const MISMATCH = "this world's definition differs from the one the app runs: the game was updated, so reload it";
@@ -587,7 +587,7 @@ class Client<D> implements ClientWorld<D> {
     const late = c.clock.saw(ms, now);
     this.noteLate(late, now);
     if (c.firstStamp === -Infinity) c.firstStamp = ms;
-    c.draw.add(ms, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, c.shown[0] ?? 0, c.shown[1] ?? 0, c.shown[2] ?? 0, c.hasShown);
+    c.draw.add(ms, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, c.shown[0] ?? 0, c.shown[1] ?? 0, c.shown[2] ?? 0, c.hasShown, c.kind.hop);
     return ack;
   }
 
@@ -838,7 +838,7 @@ class Client<D> implements ClientWorld<D> {
         c.clock.reset();
         c.clock.saw(stamp * this.spec.stepMs, now);
         c.draw.clear();
-        c.draw.add(stamp * this.spec.stepMs, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, 0, 0, 0, false);
+        c.draw.add(stamp * this.spec.stepMs, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, 0, 0, 0, false, null);
         c.firstStamp = stamp * this.spec.stepMs;
       }
       if (r.u8()) {
@@ -1175,6 +1175,8 @@ class Client<D> implements ClientWorld<D> {
     if (hung !== me.parent) {
       c.parent = me.parent;
       c.out.parent = me.parent;
+    }
+    if (hung !== me.parent || (k.hop && hopped(k.hop, k.hop.tick, me.x - (c.prev[0] ?? 0), me.y - (c.prev[1] ?? 0), me.z - (c.prev[2] ?? 0)))) {
       c.prev[0] = me.x;
       c.prev[1] = me.y;
       c.prev[2] = me.z;
@@ -1346,7 +1348,7 @@ class Client<D> implements ClientWorld<D> {
       const i = held && held.answer && mark < held.answer.stamp ? c.raw.find(held.answer.stamp, held.answer.frame) : -1;
       if (held && i < 0 && !call.replay) c.held = null;
       if (i >= 0) c.raw.copy(i, vals);
-      else if (!c.raw.read(call.seen, call.back, vals)) return null;
+      else if (!c.raw.read(call.seen, call.back, vals, k.hop)) return null;
       view.parent = vals[n] || null;
       if (c.raw.n >= 2) {
         const a = c.raw.n - 1;
@@ -1664,6 +1666,7 @@ class Client<D> implements ClientWorld<D> {
     } else {
       const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs;
       let src = 0;
+      let cut = false;
       const h = c.disp;
       const v = this.vals;
       if (h && h.ackFrame < 0) {
@@ -1676,7 +1679,10 @@ class Client<D> implements ClientWorld<D> {
         else for (let j = 0; j < 3 + k.fields.length; j++) v[j] = h.vals[j] ?? 0;
       } else {
         if (h) c.disp = null;
+        const { hop } = c.draw;
         c.draw.read(drawAt);
+        cut = c.draw.hop > hop;
+        if (cut) c.glide.fill(0);
         v[0] = c.draw.x;
         v[1] = c.draw.y;
         v[2] = c.draw.z;
@@ -1735,7 +1741,7 @@ class Client<D> implements ClientWorld<D> {
       let sx = tx + (c.glide[0] ?? 0);
       let sy = ty + (c.glide[1] ?? 0);
       let sz = tz + (c.glide[2] ?? 0);
-      if (src === 0 && c.hasShown && dt > 0 && !k.computed) {
+      if (src === 0 && c.hasShown && dt > 0 && !k.computed && !cut) {
         const px = c.shown[0] ?? 0;
         const py = c.shown[1] ?? 0;
         const pz = c.shown[2] ?? 0;

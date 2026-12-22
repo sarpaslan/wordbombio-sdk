@@ -1,5 +1,25 @@
 export const READ_WINDOW = 6;
 
+const HOP_MS = 300;
+const HOP_ROOM = 1.25;
+
+export interface Hop {
+  tick: number;
+  ms: number;
+  most: number;
+  room: number;
+}
+
+export function makeHop(speed: number, stepMs: number, rate: number, unit: number): Hop {
+  const ms = (speed * HOP_ROOM) / 1000;
+  return { tick: ms * stepMs, ms, most: ms * Math.max(HOP_MS, 2500 / rate), room: 4 * unit };
+}
+
+export function hopped(hop: Hop, moving: number, dx: number, dy: number, dz: number): boolean {
+  const far = Math.min(moving, hop.most) + hop.room;
+  return dx * dx + dy * dy + dz * dz > far * far;
+}
+
 export class Trail {
   n = 0;
   readonly width: number;
@@ -64,7 +84,7 @@ export class Trail {
     return k < 0 ? -Infinity : (this.stamps[k] ?? 0) - (this.frames[k] ?? 0) + seen - back;
   }
 
-  read(seen: number, back: number, out: Float64Array): boolean {
+  read(seen: number, back: number, out: Float64Array, hop: Hop | null): boolean {
     const k = this.newestAt(seen);
     if (k < 0) return false;
     const lo = Math.max(0, k - READ_WINDOW + 1);
@@ -86,7 +106,14 @@ export class Trail {
       f = sb > sa ? (m - sa) / (sb - sa) : 1;
     }
     const pj = w - 1;
-    if (a !== b && this.vals[a * w + pj] !== this.vals[b * w + pj]) f = f === 1 ? 1 : 0;
+    if (a !== b) {
+      const ao = a * w;
+      const bo = b * w;
+      const dx = (this.vals[bo] ?? 0) - (this.vals[ao] ?? 0);
+      const dy = (this.vals[bo + 1] ?? 0) - (this.vals[ao + 1] ?? 0);
+      const dz = (this.vals[bo + 2] ?? 0) - (this.vals[ao + 2] ?? 0);
+      if (this.vals[ao + pj] !== this.vals[bo + pj] || (hop && hopped(hop, hop.tick * ((this.stamps[b] ?? 0) - (this.stamps[a] ?? 0)), dx, dy, dz))) f = f === 1 ? 1 : 0;
+    }
     for (let j = 0; j < 3; j++) {
       const va = this.vals[a * w + j] ?? 0;
       const vb = this.vals[b * w + j] ?? 0;
@@ -164,6 +191,8 @@ export class Draw {
   vx = 0;
   vy = 0;
   vz = 0;
+  hop = -Infinity;
+  private readonly cut = new Uint8Array(READ_WINDOW);
   private readonly t = new Float64Array(READ_WINDOW);
   private readonly d = new Float64Array(READ_WINDOW * 3);
 
@@ -191,7 +220,7 @@ export class Draw {
     return this.n > 0 ? (this.t[0] ?? 0) : -Infinity;
   }
 
-  add(tMs: number, x: number, y: number, z: number, restX: number, restY: number, restZ: number, hasRest: boolean): void {
+  add(tMs: number, x: number, y: number, z: number, restX: number, restY: number, restZ: number, hasRest: boolean, hop: Hop | null): void {
     const n = this.n;
     const last = n > 0 ? (this.t[n - 1] ?? 0) : -Infinity;
     if (tMs <= last && n > 0) {
@@ -204,7 +233,8 @@ export class Draw {
         return;
       }
     }
-    if (this.n === 0 || tMs - last > GAP_MS) {
+    const rested = this.n === 0 || tMs - last > GAP_MS;
+    if (rested) {
       let hx = x;
       let hy = y;
       let hz = z;
@@ -224,20 +254,24 @@ export class Draw {
         hz = restZ;
       }
       this.n = 0;
-      this.push(tMs - SPAN_MS, hx, hy, hz);
+      this.push(tMs - SPAN_MS, hx, hy, hz, false);
     }
-    this.push(tMs, x, y, z);
+    const o = (this.n - 1) * 3;
+    const far = hop !== null && hopped(hop, rested ? hop.most : hop.ms * (tMs - (this.t[this.n - 1] ?? 0)), x - (this.d[o] ?? 0), y - (this.d[o + 1] ?? 0), z - (this.d[o + 2] ?? 0));
+    this.push(tMs, x, y, z, far);
   }
 
-  private push(t: number, x: number, y: number, z: number): void {
+  private push(t: number, x: number, y: number, z: number, cut: boolean): void {
     if (this.n === READ_WINDOW) {
       this.t.copyWithin(0, 1);
       this.d.copyWithin(0, 3);
+      this.cut.copyWithin(0, 1);
       this.n--;
     }
     const k = this.n++;
     const o = k * 3;
     this.t[k] = t;
+    this.cut[k] = cut ? 1 : 0;
     this.d[o] = x;
     this.d[o + 1] = y;
     this.d[o + 2] = z;
@@ -254,13 +288,15 @@ export class Draw {
     const a = k > 0 && k < n ? k - 1 : b;
     const ta = t[a] ?? 0;
     const tb = t[b] ?? 0;
-    const f = a === b || tb <= ta ? 0 : (at - ta) / (tb - ta);
+    const cut = a !== b && this.cut[b] === 1;
+    const f = a === b || cut || tb <= ta ? 0 : (at - ta) / (tb - ta);
+    for (let i = 0; i <= a; i++) if (this.cut[i] === 1) this.hop = Math.max(this.hop, t[i] ?? 0);
     const ao = a * 3;
     const bo = b * 3;
     this.x = (d[ao] ?? 0) + ((d[bo] ?? 0) - (d[ao] ?? 0)) * f;
     this.y = (d[ao + 1] ?? 0) + ((d[bo + 1] ?? 0) - (d[ao + 1] ?? 0)) * f;
     this.z = (d[ao + 2] ?? 0) + ((d[bo + 2] ?? 0) - (d[ao + 2] ?? 0)) * f;
-    if (a !== b && tb > ta) {
+    if (a !== b && !cut && tb > ta) {
       const s = 1000 / (tb - ta);
       this.vx = ((d[bo] ?? 0) - (d[ao] ?? 0)) * s;
       this.vy = ((d[bo + 1] ?? 0) - (d[ao + 1] ?? 0)) * s;
