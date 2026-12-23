@@ -24,6 +24,34 @@ const settler: WorldDef = {
 };
 
 describe("world acks", () => {
+  it("a player whose own page decides where they are slows to a stop without looking offline", () => {
+    const glider: WorldDef = {
+      input: { move: "axis" },
+      kinds: {
+        glider: {
+          authority: "player",
+          own: { vx: "num" },
+          step(me, input, w) {
+            me.vx = ((me.vx as number) + (typeof input.move === "number" ? input.move : 0)) * 0.9;
+            me.x += me.vx * w.dt;
+          },
+        },
+      },
+    };
+    const r = rig(glider, [{ sid: "a", lag: 80 }], 32);
+    r.host.spawn("glider", { owner: "a" });
+    r.run(1500);
+    const a = r.client("a");
+    let lost = 0;
+    a.on("reconnecting", () => lost++);
+    a.input.set("move", 1);
+    r.run(1500);
+    a.input.set("move", 0);
+    r.run(6000);
+    assert.equal(lost, 0);
+    assert.equal(a.stats.syncs, 1);
+  });
+
   for (const [lag, jitter] of [[0, 0], [300, 40], [500, 80]] as const) {
     it(`a step that changes only own fields is acknowledged, so an idle world never looks offline at ${lag} ms, ${jitter} ms jitter`, () => {
       const r = rig(settler, [{ sid: "a", lag, jitter }], 31 + lag);

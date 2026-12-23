@@ -41,6 +41,7 @@ import {
   numValue,
   loops,
   parentOf,
+  quantField,
   positionOf,
   refuseLoops,
   qpos,
@@ -1037,6 +1038,10 @@ class Client<D> implements ClientWorld<D> {
     this.gen = gen;
     this.stats.fixes++;
     this.adopt(c, T, vals, parent, false);
+    if (c.kind.authority === "player") {
+      c.report = vals.slice(0, 3 + c.kind.fields.length);
+      this.unackedAt = Infinity;
+    }
     this.claimed = -Infinity;
     this.claimId = 0;
     this.claimKey = 0;
@@ -1215,7 +1220,7 @@ class Client<D> implements ClientWorld<D> {
       let effective = false;
       this.reads = false;
       for (const c of this.own) {
-        if (!c.hidden && this.stepEnt(c, next, bytes.subarray(0, size), this.seen, back, false)) effective = true;
+        if (!c.hidden && this.stepEnt(c, next, bytes.subarray(0, size), this.seen, back, false) && c.kind.authority === "app") effective = true;
       }
       const prev = ((this.lastCmd % RING) + RING) % RING;
       if (!this.reads && this.ringTick[prev] === this.lastCmd) {
@@ -1752,7 +1757,11 @@ class Client<D> implements ClientWorld<D> {
       if (!this.out(w.finish())) return false;
       this.lastReportAt = now;
       this.stats.uploads++;
-      for (const c of batch) this.reported(c, now);
+      for (const c of batch) {
+        if (!this.reported(c, now)) continue;
+        this.lastEffective = Math.max(this.lastEffective, tick);
+        if (this.unackedAt === Infinity) this.unackedAt = now;
+      }
       batch.length = 0;
       return true;
     };
@@ -1793,14 +1802,21 @@ class Client<D> implements ClientWorld<D> {
     for (const f of c.kind.fields) writeField(w, f.type, numValue(me[f.name]), this.spec);
   }
 
-  private reported(c: CEnt, now: number): void {
+  private reported(c: CEnt, now: number): boolean {
     const me = c.me;
-    if (!me) return;
+    if (!me) return false;
     this.reportedAt.set(c, now);
     const n = 3 + c.kind.fields.length;
-    c.report ??= new Float64Array(n);
     readValues(me, c.kind, this.after);
+    const last = c.report;
+    let news = false;
+    for (let i = 0; last && i < n; i++) {
+      const type = c.kind.fields[i - 3]?.type ?? "num";
+      if (quantField(type, last[i] ?? 0, this.spec) !== quantField(type, this.after[i] ?? 0, this.spec)) news = true;
+    }
+    c.report ??= new Float64Array(n);
     c.report.set(this.after.subarray(0, n));
+    return news;
   }
 
   private drawAll(now: number, dt: number): void {
