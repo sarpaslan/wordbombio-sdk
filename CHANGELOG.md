@@ -2,6 +2,20 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.15.0 - 2026-12-23
+
+### Added
+
+- `w.cue(name, entity)` makes a cue about another entity, like a pot a runner smashed, also one removed or spawned in the same step. The player who made it hears it at once, and `undo` names the same entity.
+- The preview's host file gets a third argument, `game`, with a hosted game's `state`, `view`, `emit`, `on`, `after`, `every` and the rest, so it can send events to the page and answer `wb.send` and `wb.submit`.
+- `preview --still` keeps the simulated players from wandering, and `preview --avatars` gives everyone an avatar look.
+- `input.stick` has `pull`, how far the finger is from the origin, also past the rim.
+- `input.bind` takes Ctrl and Alt as game keys when you bind them (`ControlLeft`, `AltLeft`), and your other keys count while they're held. Without that, keys with Ctrl or Alt still go to the browser.
+
+### Fixed
+
+- A `parent` that doesn't exist (any more) is refused, and `error` says so once. The entity used to jump to 0, 0 or to its offset from the missing parent. `set` keeps the old parent and place, and `spawn` makes the entity without a parent.
+
 ## 5.14.0 - 2026-12-23
 
 ### Added
