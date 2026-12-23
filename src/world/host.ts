@@ -82,6 +82,7 @@ const DATA_WARN = KEEP_MAX / 2;
 const WINDOW_MS = 1000;
 const SYNC_GAP_MS = 2000;
 const WIRE_AGE = 0x7000;
+const PAUSE_MS = 40;
 const EXTRA = 2;
 const OWN_EXTRA = 4;
 
@@ -1277,9 +1278,11 @@ class Host<D> implements HostWorld<D> {
     if (this.timer && this.timerAt <= due) return;
     this.timer?.();
     this.timerAt = due;
-    this.timer = this.wait(Math.max(0, due - now), () => {
+    const at = Math.max(due, now);
+    this.timer = this.wait(at - now, () => {
       this.timer = null;
       this.timerAt = Infinity;
+      this.excuse(this.port.now() - at);
       this.pump();
     });
   }
@@ -1288,6 +1291,12 @@ class Host<D> implements HostWorld<D> {
     if (this.port.wait) return this.port.wait(ms, run);
     const handle = setTimeout(run, ms);
     return () => clearTimeout(handle);
+  }
+
+  private excuse(late: number): void {
+    if (late < PAUSE_MS) return;
+    const now = this.port.now();
+    for (const p of this.players.values()) p.heard = Math.min(now, p.heard + late + PAUSE_MS);
   }
 
   private pump(): void {

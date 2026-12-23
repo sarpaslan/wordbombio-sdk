@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { Writer } from "../src/world/codec.js";
 import { makeSpec } from "../src/world/def.js";
 import type { WorldDef } from "../src/world/index.js";
-import { MOVER, near, rig, walk, type WalkData } from "./world-helpers.js";
+import { MOVER, near, rig, walk, walker, type WalkData } from "./world-helpers.js";
 
 const free: WorldDef<WalkData> = {
   axes: "xz",
@@ -216,5 +216,28 @@ describe("world player authority", () => {
     assert.ok(host);
     assert.ok(a.stats.fixes >= 1);
     assert.ok(near(a.mine?.x ?? 0, host.x, 1e-3), `client ${a.mine?.x} host ${host.x}`);
+  });
+
+  it("doesn't take its own process standing still for players gone silent", () => {
+    let stuck = -1;
+    const timers: (() => void)[] = [];
+    const frames: (() => void)[] = [];
+    const r = rig(walker, [{ sid: "a", lag: 100 }, { sid: "b", lag: 60 }], 47, undefined, (port) => ({
+      ...port,
+      wait: (ms, run) => port.wait?.(ms, () => (port.now() < stuck ? timers.push(run) : run())) ?? (() => {}),
+    }));
+    const receive = r.host.receive.bind(r.host);
+    r.host.receive = (sid, data) => (r.lane.now() < stuck ? frames.push(() => receive(sid, data)) : receive(sid, data));
+    for (const owner of ["a", "b"]) r.host.spawn("runner", { owner });
+    r.run(1500);
+    for (const c of r.clients.values()) c.input.set("move", { x: 1, y: 0 });
+    r.run(1000);
+    const fixes = r.host.stats.fixes;
+    stuck = r.lane.now() + 1300;
+    r.run(1300);
+    for (const run of [...timers, ...frames]) run();
+    r.run(1500);
+    assert.equal(r.host.stats.stalls, 0);
+    assert.equal(r.host.stats.fixes, fixes);
   });
 });
