@@ -2,6 +2,21 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.12.0 - 2026-12-23
+
+### Added
+
+- `restart()` on a test game: the same room opened again as after a restart of your process, with `game.resumed`, the state, the views and the world it had, so a test can check that your mode carries on.
+- `wordbomb preview` has `wb.focused` and the `focus` event, and a bar button's `key` works there.
+
+### Changed
+
+- `wordbomb preview` throws for popup text a room refuses, like a text over 300 characters, instead of showing it.
+
+### Fixed
+
+- `game.details` set many times in a few seconds could lose the last list. One list a second goes out now, always the newest, and the one still waiting goes out before the match ends.
+
 ## 5.11.0 - 2026-12-23
 
 ### Added
