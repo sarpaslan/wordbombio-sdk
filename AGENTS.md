@@ -415,7 +415,7 @@ An application runs up to 16 rooms at once, and its games give players no reward
 
 `bot.mode`, `bot.prompts` and `bot.language` are each called once: a second call throws `INVALID`, and so does a bad argument, before anything is sent. Problems in the client folder or `files` (no `index.html`, a bad path, too many files or bytes) show up when the upload runs, as an `INVALID` `error`, and the package tries again on the next change. The first of them opens one connection to the game server, which all three share along with one frame and byte budget. It's separate from the live connection, so they work with `realtime: false` too (`bot.words` doesn't). Without Game mode they report `MODE_OFF` through `error` and start once the owner turns it on.
 
-The connection tells the server which client the application runs once the upload is done (none for a fed application), along with the mode's options, and sends the language right after, on every connect. When it hasn't heard from the server for 15 seconds it pings, and when nothing at all comes back within 10 more it reconnects. How it handles the server closing it:
+The connection tells the server which client the application runs once the upload is done (none for a fed application), along with the mode's options, and sends the language right after, on every connect. When the server doesn't answer, it says both again a few seconds later and `error` fires once. A connection that hasn't opened after 15 seconds is given up and tried again like any other close. When it hasn't heard from the server for 15 seconds it pings, and when nothing at all comes back within 10 more it reconnects. How it handles the server closing it:
 
 | Close | What the package does |
 |---|---|

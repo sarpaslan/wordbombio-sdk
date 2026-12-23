@@ -69,6 +69,7 @@ export class AppBudget {
   private egress: Window | null = null;
   private sends: Window | null = null;
   private control: Window | null = null;
+  private held = 0;
 
   limit(limits: AppLimits): void {
     this.frames = Window.of(limits.appFrames);
@@ -83,9 +84,13 @@ export class AppBudget {
     this.egress?.pace(bytes);
   }
 
+  hold(bytes: number): void {
+    this.held = bytes;
+  }
+
   fits(cost: number, now: number, out = 0, sends = 0): boolean {
     if (!this.frames || !this.bytes || !this.egress || !this.sends) return true;
-    if (!this.frames.fits(1, now) || !this.bytes.fits(cost, now)) return false;
+    if (!this.frames.fits(this.held ? 2 : 1, now) || !this.bytes.fits(cost + this.held, now)) return false;
     return sends === 0 || (this.egress.fits(out, now) && this.sends.fits(sends, now));
   }
 

@@ -100,6 +100,32 @@ describe("app link", () => {
     assert.equal(net.frames("hello")[10]?.client, "12".padStart(32, "0"));
   });
 
+  it("says hello and the language again when the game server gave no answer, saying so once", async (t) => {
+    const { net, link, errors, readies } = setup(t);
+    link.language({ letters: "AB" });
+    link.use("bot.mode hosts games");
+    const reply = net.reply;
+    net.reply = () => null;
+    net.open();
+    for (let i = 0; i < 3; i++) {
+      t.mock.timers.tick(8000);
+      await settle();
+      t.mock.timers.tick(5000);
+    }
+    assert.deepEqual(codes(errors), ["TIMEOUT"]);
+    net.reply = reply;
+    t.mock.timers.tick(8000);
+    await settle();
+    t.mock.timers.tick(5000);
+    await settle();
+    assert.equal(readies(), 1);
+    assert.equal(net.sockets.length, 1);
+    const said = net.sent.length;
+    t.mock.timers.tick(14_000);
+    await settle();
+    assert.equal(net.sent.length, said);
+  });
+
   it("reports refused hellos, refused languages and replies without limits", async (t) => {
     const { net, link, errors, readies } = setup(t);
     link.language({ letters: "AB" });
@@ -315,6 +341,29 @@ describe("app link", () => {
     link.queue('{"t":"checked","k":"K1","i":2,"ok":true}', Date.now() + 500, () => late++);
     assert.equal(late, 1);
     assert.equal(net.frames("checked").length, 1);
+  });
+
+  it("gets the end of a match out while the games fill the application's frame budget", async (t) => {
+    const { net, link } = setup(t);
+    link.use("bot.mode hosts games");
+    net.open();
+    await settle();
+    const busy = setInterval(() => {
+      while (link.budget.fits(60, Date.now())) link.send("e K1 tick\n");
+    }, 1);
+    t.mock.timers.tick(2000);
+    link.request("end", { k: "K1", r: [] }).catch(() => {});
+    for (let i = 0; i < 1200; i++) t.mock.timers.tick(1);
+    clearInterval(busy);
+    assert.equal(net.frames("end").length, 1);
+  });
+
+  it("gives up on a connection that never opens and tries another", (t) => {
+    const { net, link } = setup(t);
+    link.use("bot.mode hosts games");
+    t.mock.timers.tick(15_000);
+    t.mock.timers.tick(1000);
+    assert.equal(net.sockets.length, 2);
   });
 
   it("reconnects with backoff from 1 to 30 seconds, resetting it once the hello reply arrives", async (t) => {

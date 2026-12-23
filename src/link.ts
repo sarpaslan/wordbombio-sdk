@@ -12,6 +12,8 @@ const REFUSED_RETRY = 300000;
 const REQUEST_TIMEOUT = 8000;
 const HELLOS = 10;
 const HELLO_WINDOW_MS = 61000;
+const HELLO_RETRY_MS = 5000;
+const CONNECT_WAIT_MS = 15000;
 const QUIET_MS = 15000;
 const PING_GAP_MS = 5000;
 const ANSWER_WAIT_MS = 10000;
@@ -219,6 +221,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     ws.onmessage = (ev) => this.receive(ws, ev.data);
     ws.onerror = () => this.lost(ws, DEAD_CODE);
     ws.onclose = (ev) => this.lost(ws, ev.code);
+    this.expect(ws, CONNECT_WAIT_MS);
   }
 
   hello(): void {
@@ -245,7 +248,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     if (!lang) return;
     this.request("lang", lang).then(
       (reply) => {
-        if (reply.ok !== true) this.ctx.failed(refusal("lang", reasonOf(reply)));
+        if (reply.ok !== true) this.refuse(reply, refusal("lang", reasonOf(reply)));
       },
       (e: unknown) => this.unanswered(e),
     );
@@ -294,6 +297,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
         this.budget.takeControl(next.bytes, now);
       }
     } finally {
+      this.budget.hold(this.outboxTimer ? (this.outbox[0]?.bytes ?? 0) : 0);
       this.pumping = false;
     }
   }
@@ -346,6 +350,8 @@ export class AppLink extends Emitter<AppLinkEvents> {
   private opened(ws: WebSocket): void {
     if (this.ws !== ws) return;
     this.heardAt = Date.now();
+    if (this.silence) clearTimeout(this.silence);
+    this.silence = null;
     this.watch(ws);
     this.hello();
   }
@@ -364,6 +370,11 @@ export class AppLink extends Emitter<AppLinkEvents> {
       return;
     }
     this.pingAt = now;
+    this.expect(ws, ANSWER_WAIT_MS);
+    this.queue(PING);
+  }
+
+  private expect(ws: WebSocket, ms: number): void {
     this.silence = setTimeout(() => {
       this.silence = null;
       if (this.ws !== ws) return;
@@ -371,13 +382,12 @@ export class AppLink extends Emitter<AppLinkEvents> {
         ws.close();
       } catch {}
       this.lost(ws, DEAD_CODE);
-    }, ANSWER_WAIT_MS);
-    this.queue(PING);
+    }, ms);
   }
 
   private greeted(reply: Record<string, unknown>, sent: number, asked: number | null, newer: { sends: number; bytes: number } | null): void {
     if (reply.ok !== true) {
-      this.ctx.failed(this.explain(reply) ?? refusal("hello", reasonOf(reply)));
+      this.refuse(reply, this.explain(reply) ?? refusal("hello", reasonOf(reply)));
       return;
     }
     if (typeof reply.now === "number" && Number.isFinite(reply.now)) this.offset = reply.now - (sent + Date.now()) / 2;
@@ -400,8 +410,19 @@ export class AppLink extends Emitter<AppLinkEvents> {
     this.emit("ready", undefined);
   }
 
+  private refuse(reply: Record<string, unknown>, e: Error): void {
+    if (reasonOf(reply) === "limited") this.unanswered(e);
+    else this.ctx.failed(e);
+  }
+
   private unanswered(e: unknown): void {
-    if (!isDown(e)) this.ctx.failed(e);
+    if (isDown(e)) return;
+    this.tell(e, true);
+    if (this.helloTimer || !this.isOpen) return;
+    this.helloTimer = setTimeout(() => {
+      this.helloTimer = null;
+      this.hello();
+    }, HELLO_RETRY_MS);
   }
 
   private reset(): void {
@@ -414,6 +435,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     this.silence = null;
     this.outboxTimer = null;
     this.outbox.length = 0;
+    this.budget.hold(0);
     for (const waiter of this.waiting.values()) waiter.reject(down());
     this.waiting.clear();
   }
