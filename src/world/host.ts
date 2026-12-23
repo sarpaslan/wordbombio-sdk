@@ -81,6 +81,7 @@ const KEEP_MAGIC = 0x58;
 const DATA_WARN = KEEP_MAX / 2;
 const WINDOW_MS = 1000;
 const SYNC_GAP_MS = 2000;
+const WIRE_AGE = 0x7000;
 
 interface Held {
   frame: number;
@@ -206,6 +207,7 @@ class Host<D> implements HostWorld<D> {
   private base = 0;
   private nextId = 1;
   private tickRun = 0;
+  private ticking = false;
   private timer: (() => void) | null = null;
   private timerAt = Infinity;
   private lastFlush = -Infinity;
@@ -1251,8 +1253,10 @@ class Host<D> implements HostWorld<D> {
     const now = this.port.now();
     let due = Infinity;
     const T = this.tick;
-    if (this.tickWork()) due = Math.min(due, this.t0 + (T + 1 - this.base) * this.spec.stepMs);
-    else this.tickRun = T;
+    const ticking = this.tickWork();
+    if (!ticking || !this.ticking) this.tickRun = T;
+    this.ticking = ticking;
+    if (ticking) due = Math.min(due, this.t0 + (T + 1 - this.base) * this.spec.stepMs);
     const stall = this.stallAt();
     if (stall < Infinity) due = Math.min(due, Math.max(stall, this.t0 + (T + 1 - this.base) * this.spec.stepMs));
     if (this.flushDue()) due = Math.min(due, Math.max(now, this.lastFlush + this.interval));
@@ -1620,8 +1624,9 @@ class Host<D> implements HostWorld<D> {
     w.u8(DOWN_FIX);
     w.id(e.id);
     w.u8(gen);
-    const tick = k.authority === "player" ? (e.reportTick === -Infinity ? this.tick : e.reportTick) : p.last === -Infinity ? this.tick : p.last;
-    w.u16(tick);
+    const T = this.tick;
+    const tick = k.authority === "player" ? e.reportTick : p.last;
+    w.u16(tick === -Infinity ? T : Math.max(tick, T - WIRE_AGE));
     this.writeExact(w, e);
     const frame = w.finish();
     if (!this.take(1, p) || !this.out(frame, [p.sid])) return;
@@ -1647,12 +1652,12 @@ class Host<D> implements HostWorld<D> {
     w.u32(this.spec.shape);
     w.u32(this.spec.source);
     w.u8(p.gen);
-    const last = p.last === -Infinity ? T : p.last;
-    w.u16(last);
+    const oldest = T - WIRE_AGE;
+    w.u16(p.last === -Infinity ? T : Math.max(p.last, oldest));
     const v = this.dataVersions[this.dataVersions.length - 1];
     if (v) {
       w.u8(1);
-      w.u16(v.tick);
+      w.u16(Math.max(v.tick, oldest));
       w.str(v.json);
     } else w.u8(0);
     const list: HEnt[] = [];
@@ -1665,8 +1670,9 @@ class Host<D> implements HostWorld<D> {
       const n = e.trail.n - 1;
       const stamp = n >= 0 ? e.trail.stamp(n) : e.stamp;
       const frame = n >= 0 ? e.trail.frame(n) : T;
-      w.u16(stamp);
-      w.u16(frame);
+      const shift = Math.max(0, oldest - frame);
+      w.u16(stamp + shift);
+      w.u16(frame + shift);
       for (const d of this.spec.dims) writeQ(w, e.sentQ[d === "x" ? 0 : d === "y" ? 1 : 2] ?? 0, grid);
       for (let i = 0; i < k.fields.length; i++) {
         const fs = k.fields[i];

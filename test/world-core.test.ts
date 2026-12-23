@@ -107,6 +107,18 @@ describe("world timers in seconds", () => {
     assert.equal(r.host.get(bell.id)?.rung, 4);
   });
 
+  it("ticks an entity woken in a quiet world once a tick, with no ticks from while it slept", () => {
+    const ticks: number[] = [];
+    const def: WorldDef = { kinds: { fuse: { fields: { n: "u8" }, tick: (me, w) => { if (Number(me.n) > 0) ticks.push(w.tick), (me.n = Number(me.n) - 1); } } } };
+    const r = rig(def, [], 6);
+    const fuse = r.host.spawn("fuse", {});
+    r.run(5000);
+    const at = r.host.tick;
+    r.host.set(fuse, { n: 9 });
+    r.run(1000);
+    assert.deepEqual(ticks, Array.from({ length: 9 }, (_, i) => at + 1 + i));
+  });
+
   it("counts in seconds and refuses fields that aren't int", () => {
     const kit = new KitState(makeSpec(timed));
     const me: Ent = { id: 1, kind: "runner", owner: null, parent: null, x: 0, y: 0, z: 0, stunned: 0, count: 0, stunEnd: 0, vx: 0, vz: 0, dash: 0 };

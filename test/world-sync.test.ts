@@ -301,4 +301,38 @@ describe("world sync", () => {
     assert.ok(near(r.client("a").get(late.id)?.x ?? 0, host.x, 0.02));
     assert.equal(r.client("a").stats.syncs, syncs + 1);
   });
+
+  it("lets players join, come back and read the level in a world that has run for ten minutes", () => {
+    const def: WorldDef = {
+      axes: "xz",
+      tick: 60,
+      input: { move: "axis" },
+      kinds: {
+        runner: {
+          step(me, input, w) {
+            const x = me.x + (typeof input.move === "number" ? input.move : 0) * 0.1;
+            if (w.all("wall").every((e) => x < e.x)) me.x = x;
+          },
+        },
+        wall: {},
+      },
+    };
+    const r = rig(def, [{ sid: "a", lag: 80 }], 40);
+    r.host.spawn("wall", { x: 3 });
+    r.host.spawn("runner", { owner: "a" });
+    r.run(1000);
+    r.client("a").input.set("move", 1);
+    r.run(200);
+    r.client("a").input.set("move", 0);
+    r.run(600_000);
+    const b = r.add({ sid: "b", lag: 80 });
+    r.host.spawn("runner", { owner: "b" });
+    r.client("a").link(true);
+    r.run(1500);
+    for (const c of r.clients.values()) c.input.set("move", 1);
+    r.run(2000);
+    assert.ok(near(b.mine?.x ?? 0, 3, 0.11), `the player who joined stands at ${b.mine?.x}`);
+    assert.ok(near(r.client("a").mine?.x ?? 0, 3, 0.11), `the player who came back stands at ${r.client("a").mine?.x}`);
+    assert.equal(b.stats.fixes, 0);
+  });
 });
