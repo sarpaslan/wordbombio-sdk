@@ -94,6 +94,7 @@ const OWN_EXTRA = 4;
 const ECHO_MS = 1000;
 const ECHO_MAX = 16000;
 const FIX_MS = 1000;
+const CALM_MS = 10000;
 
 interface Held {
   frame: number;
@@ -232,6 +233,7 @@ class Host<D> implements HostWorld<D> {
   private timerAt = Infinity;
   private lastFlush = -Infinity;
   private interval: number;
+  private calmAt = -Infinity;
   private lastKeep = -Infinity;
   private keepDirty = false;
   private dataVersions: { tick: number; json: string; value: D | undefined }[] = [];
@@ -1710,7 +1712,15 @@ class Host<D> implements HostWorld<D> {
       this.interval = Math.min(1000, this.interval * 1.5);
       return;
     }
-    if (refused.length === 0) this.interval = Math.max(1000 / this.spec.rate, this.interval * 0.9);
+    if (refused.length > 0) {
+      this.interval = Math.min(1000, this.interval * 1.5);
+      this.calmAt = now + CALM_MS;
+      for (const aud of auds) {
+        if (refused.includes(aud)) continue;
+        this.audiences.delete(aud.key);
+        this.audiences.set(aud.key, aud);
+      }
+    } else if (now >= this.calmAt) this.interval = Math.max(1000 / this.spec.rate, this.interval * 0.9);
     for (const aud of refused) {
       for (const sid of aud.sids) {
         const p = this.players.get(sid);

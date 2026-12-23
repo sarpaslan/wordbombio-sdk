@@ -96,6 +96,25 @@ describe("world budget at a start", () => {
   }
 });
 
+describe("world zones past the budget", () => {
+  it("slows every zone down instead of leaving the last ones without frames", () => {
+    const net = new Net({ ...walker, rate: 10 }, {
+      seed: 3,
+      join(host, sid) {
+        host.zone(sid, [Number(sid.slice(1)) + 1]);
+        host.spawn("runner", { owner: sid });
+      },
+    });
+    const peers = Array.from({ length: 7 }, (_, i) => net.add(`p${i}`, { lag: 80 }));
+    net.advance(3000);
+    for (const p of peers) p.world.input.set("move", { x: 1, y: 0.1 });
+    const frames = peers.map((p) => p.world.stats.frames);
+    net.advance(20000);
+    const rates = peers.map((p, i) => (p.world.stats.frames - (frames[i] ?? 0)) / 20);
+    assert.ok(Math.min(...rates) > 3.5, `frames a second: ${rates.join(", ")}`);
+  });
+});
+
 describe("world kept bytes", () => {
   it("says once that a world is too big to keep, and again only after it fit in between", () => {
     const net = crowd(800);
