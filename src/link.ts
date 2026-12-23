@@ -119,6 +119,7 @@ export interface AppLinkEvents {
   ready: void;
   down: void;
   closed: void;
+  allowed: void;
   restart: { at: number; was: number; asked: number | null };
 }
 
@@ -179,7 +180,12 @@ export class AppLink extends Emitter<AppLinkEvents> {
       }
       this.refused = false;
       this.connect();
+      if (this.allowed) this.emit("allowed", undefined);
     });
+  }
+
+  get allowed(): boolean {
+    return this.ctx.session.capabilities.mode;
   }
 
   get isOpen(): boolean {
@@ -196,7 +202,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
 
   use(what: string): void {
     this.used = true;
-    if (!this.ctx.session.capabilities.mode) this.ctx.failed(new WordBombError("MODE_OFF", `${what} once Game mode is on. ${MODE_OFF_TEXT}`));
+    if (!this.allowed) this.ctx.failed(new WordBombError("MODE_OFF", `${what} once Game mode is on. ${MODE_OFF_TEXT}`));
     this.connect();
   }
 
@@ -212,8 +218,12 @@ export class AppLink extends Emitter<AppLinkEvents> {
     this.hello();
   }
 
+  async recheck(): Promise<void> {
+    if (await this.ctx.session.allows("mode")) this.connect();
+  }
+
   connect(): void {
-    if (this.closed || this.refused || !this.used || this.ws || this.retry || !this.ctx.session.capabilities.mode) return;
+    if (this.closed || this.refused || !this.used || this.ws || this.retry || !this.allowed) return;
     const ws = new WebSocket(`${this.ctx.session.target.gameWs}/app?token=${encodeURIComponent(this.ctx.session.token)}&cid=${encodeURIComponent(this.ctx.cid ?? "")}`);
     this.ws = ws;
     ws.binaryType = "arraybuffer";

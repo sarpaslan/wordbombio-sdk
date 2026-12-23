@@ -197,6 +197,27 @@ describe("bot.mode", () => {
     assert.equal(net.sockets.length, 0);
   });
 
+  it("uploads the client only once Game mode is on, looking again each minute", async (t) => {
+    let uploads = 0;
+    const { games, session, errors, net } = host(t, { capabilities: { mode: false }, publish: async () => (uploads++, HASH) });
+    let logins = 0;
+    session.refresh = async () => {
+      if (++logins === 2) session.capabilities = { ...session.capabilities, mode: true };
+    };
+    games.define({ client: "client" }, () => {});
+    await settle();
+    t.mock.timers.tick(59_000);
+    await settle();
+    assert.deepEqual([uploads, logins], [0, 0]);
+    for (let i = 0; i < 2; i++) {
+      t.mock.timers.tick(60_000);
+      await settle();
+    }
+    assert.deepEqual([uploads, logins], [1, 2]);
+    assert.equal(net.sockets.length, 1);
+    assert.equal(errors.length, 1, "only MODE_OFF");
+  });
+
   it("types state and views from bot.mode's type arguments", async (t) => {
     const { net, games } = host(t);
     const seen: number[] = [];

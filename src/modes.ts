@@ -27,6 +27,7 @@ const RECHECK_MS = 45000;
 const GRACE_MS = 60000;
 const PUBLISH_RETRY_MS = 1000;
 const PUBLISH_RETRY_MAX = 60000;
+const MODE_OFF_MS = 60000;
 const KEEP_GAP_MS = 2200;
 const KEPT_WAIT_MS = 500;
 const DETAILS_MS = 1000;
@@ -1215,6 +1216,9 @@ export class HostedGames {
     ctx.link.on("down", () => this.down());
     ctx.link.on("ready", () => this.ready());
     ctx.link.on("closed", () => this.stop());
+    ctx.link.on("allowed", () => {
+      if (!this.client) this.publish();
+    });
   }
 
   get size(): number {
@@ -1367,6 +1371,10 @@ export class HostedGames {
     }
     if (this.publishTimer) clearTimeout(this.publishTimer);
     this.publishTimer = null;
+    if (!this.ctx.link.allowed) {
+      this.publishLater(MODE_OFF_MS);
+      return;
+    }
     this.publishing = true;
     this.again = false;
     this.ctx.publish(this.dir, this.world !== null, this.files).then(
@@ -1395,12 +1403,23 @@ export class HostedGames {
         const asked = e instanceof WordBombError ? (e.retryAfterMs ?? 0) : 0;
         const wait = Math.max(asked, Math.min(PUBLISH_RETRY_MS * 2 ** this.publishTries, PUBLISH_RETRY_MAX));
         this.publishTries++;
-        this.publishTimer = setTimeout(() => {
-          this.publishTimer = null;
-          this.publish();
-        }, wait);
+        this.publishLater(wait);
       },
     );
+  }
+
+  private publishLater(wait: number): void {
+    this.publishTimer = setTimeout(() => {
+      this.publishTimer = null;
+      if (this.ctx.link.allowed) {
+        this.publish();
+        return;
+      }
+      const next = () => {
+        if (!this.publishing) this.publish();
+      };
+      this.ctx.link.recheck().then(next, next);
+    }, wait);
   }
 
   private open(key: string, frame: Record<string, unknown>, kept: Uint8Array | null = null, released = false): void {
