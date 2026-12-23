@@ -61,5 +61,9 @@ describe("a world resumed by bot.mode", () => {
     t.mock.timers.tick(100);
     back.world.spawn("crate", { x: 1 });
     assert.equal(back.world.all("crate").length, 2, "spawns after the opening make new entities");
+    t.mock.timers.tick(1500);
+    assert.equal(net2.frames("keep").length, 0, "the server refuses bytes sooner than 1.5 seconds after the last process's");
+    t.mock.timers.tick(1000);
+    assert.equal(net2.frames("keep").length, 1);
   });
 });

@@ -252,6 +252,7 @@ class Host<D> implements HostWorld<D> {
     this.calls = { me: { id: 0, kind: "", owner: null, parent: null, x: 0, y: 0, z: 0 }, self: null, p: null, tick: 0, seen: 0, back: 0, serial: 0, list: [], count: 0, cues: 0, spawned: 0, contested: false, touched: false, data: undefined };
     const kept = port.kept();
     if (kept && kept.length > 0) {
+      this.lastKeep = this.t0;
       try {
         this.load(kept);
       } catch (e) {
