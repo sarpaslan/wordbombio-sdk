@@ -30,6 +30,8 @@ const COMMENTS_MAX = 200;
 
 type AnyInteraction = CommandInteraction | ButtonInteraction;
 
+const late = (x: AnyInteraction, at: number) => !("dm" in x && x.dm) && Date.now() - at > INTERACTION_TTL_MS;
+
 const INSTRUCTIONS = [
   "You control a Word Bomb application account through these tools. Word Bomb is a multiplayer word game: on your turn you type a word that contains the prompt letters before the bomb explodes.",
   "Your account has two capabilities, and status shows both. With Bot on, it sits in rooms like a player: it plays, chats, makes friends, follows invites and plays DM chat games. With Events on, it watches the rooms where players who installed it play, and can notify and DM those players. It can have both. Room, friend, comment and chat game tools need Bot, and notify needs Events.",
@@ -264,17 +266,13 @@ class McpBot {
 
   interaction(id: string): AnyInteraction {
     const entry = this.interactions.get(id);
-    if (!entry || Date.now() - entry.at > INTERACTION_TTL_MS) throw new WordBombError("NOT_FOUND", `interaction ${id} is unknown or older than 14 seconds`);
+    if (!entry || late(entry.x, entry.at)) throw new WordBombError("NOT_FOUND", `interaction ${id} is unknown or older than 14 seconds`);
     return entry.x;
   }
 
   private remember(x: AnyInteraction): void {
-    const now = Date.now();
-    for (const [id, entry] of this.interactions) {
-      if (now - entry.at <= INTERACTION_TTL_MS) break;
-      this.interactions.delete(id);
-    }
-    remember(this.interactions, x.id, { at: now, x }, INTERACTIONS_MAX);
+    for (const [id, entry] of this.interactions) if (late(entry.x, entry.at)) this.interactions.delete(id);
+    remember(this.interactions, x.id, { at: Date.now(), x }, INTERACTIONS_MAX);
   }
 
   private onCommand(c: CommandInteraction): void {
@@ -852,7 +850,7 @@ function tools(state: McpBot): Record<string, Tool> {
       },
     },
     reply: {
-      description: "Answer a command, button press or select pick by its interaction id, once, within 14 seconds. ephemeral shows it only to the player who asked. For a button or select, update: true edits the message it is on instead. Replies to DM commands go back as plain text.",
+      description: "Answer a command, button press or select pick by its interaction id, once, within 14 seconds (commands sent in a DM have no limit). ephemeral shows it only to the player who asked. For a button or select, update: true edits the message it is on instead. Replies to DM commands go back as plain text.",
       inputSchema: obj({ interaction: s("interaction id from the event"), text: s("max 2000 chars"), embed: EMBED_SCHEMA, ephemeral: b("only the invoker sees it"), update: b("buttons and selects only: edit the message instead") }, ["interaction"]),
       async run(args) {
         await bot();
