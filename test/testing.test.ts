@@ -68,6 +68,31 @@ function fragments(pool: SyllablePool) {
 }
 
 describe("@wordbombio/sdk/testing", () => {
+  it("refuses inputs a page can't send and trims text like the server", () => {
+    const got: unknown[] = [];
+    const t = createTestGame((game) => void game.on("input", ({ data }) => got.push(data)), { players: [{ name: "Ann" }] });
+    assert.throws(() => t.input("s1", "say", "x".repeat(2047)), { code: "INVALID" });
+    assert.throws(() => t.input("s1", "say", { text: "one\ntwo" }), { code: "INVALID" });
+    assert.throws(() => t.input("s1", "say", [[[[[[[[[1]]]]]]]]]), { code: "INVALID" });
+    assert.throws(() => t.submit("s1", "x".repeat(65)), { code: "INVALID" });
+    t.input("s1", "say", { text: " hi " });
+    assert.deepEqual(got, [{ text: "hi" }]);
+  });
+
+  it("stops the match when the last seated player leaves, and ranks only who played, like the server", async () => {
+    let stops = 0;
+    const t = createTestGame((game) => void game.on("stop", () => stops++), { players: [{ name: "Ann" }, { name: "Bob" }, { name: "Cid", spectating: true }] });
+    t.start();
+    t.leave("s1");
+    const ending = t.game.end({ ranking: ["s1", "s3", "s2"], scores: { s1: 5, s2: 3, s3: 1 } });
+    await t.settle();
+    await ending;
+    assert.deepEqual(t.result, { ranking: ["s1", "s2"], scores: { s1: 5, s2: 3 } });
+    t.start();
+    t.change("s2", { spectating: true });
+    assert.equal(t.game.started, false);
+    assert.equal(stops, 2);
+  });
   it("plays a whole match of a mode on a manual clock", async () => {
     const pool = createTestWords().pool({ difficulty: [0.5, 0.75], size: 8 });
     await pool.ready("en-US");

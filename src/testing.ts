@@ -44,6 +44,11 @@ const START = 1_000_000;
 const SETTLE_TURNS = 3;
 const nextTurn = globalThis.setImmediate;
 const NAME = /^[a-z][a-z0-9-]{0,23}$/;
+const UNSENDABLE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u;
+const DATA_BYTES = 2048;
+const DATA_DEPTH = 8;
+const DATA_KEY_MAX = 64;
+const WORD_MAX = 64;
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const RANKS = 100;
 const RANK_WORDS = 100;
@@ -181,9 +186,27 @@ class ManualClock implements GameClock {
   }
 }
 
-function json(data: unknown): unknown {
+function received(value: unknown, left: number): unknown {
+  if (typeof value === "string") {
+    if (UNSENDABLE.test(value)) throw invalid("data", "holds a control (newlines included), bidi or unpaired surrogate character, which wb.send refuses");
+    return value.trim();
+  }
+  if (typeof value !== "object" || value === null) return value;
+  if (left <= 0) throw invalid("data", `nests more than ${DATA_DEPTH} deep, which wb.send refuses`);
+  if (Array.isArray(value)) return value.map((item) => received(item, left - 1));
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => {
+      if (key.length > DATA_KEY_MAX || key === "__proto__" || UNSENDABLE.test(key)) throw invalid("data", `has a key wb.send refuses: up to ${DATA_KEY_MAX} characters, not __proto__, no control characters`);
+      return [key, received(item, left - 1)];
+    }),
+  );
+}
+
+function inputData(data: unknown): unknown {
+  if (data === undefined) return undefined;
   const text = JSON.stringify(data);
-  return text === undefined ? undefined : JSON.parse(text);
+  if (text === undefined || Buffer.byteLength(text) > DATA_BYTES) throw invalid("data", `is JSON of at most ${DATA_BYTES} bytes, as wb.send takes`);
+  return received(JSON.parse(text), DATA_DEPTH);
 }
 
 class TestHost<S extends object, V extends object, O extends OptionDefs, D> implements TestGame<S, V, O, D> {
@@ -204,6 +227,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   private readonly clients = new Map<string, TestWorldClient<D>>();
   private readonly trips = new Map<string, { ms: number; jitter: number; up: number; down: number; random: () => number }>();
   private readonly inbound = new Map<string, Window>();
+  private readonly played: Set<string>;
   private lateJoin: boolean;
   private kept: Uint8Array | null = null;
   private shown: unknown;
@@ -226,6 +250,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.match = from ? from.match : opts.started === true ? 1 : 0;
     const started = from ? from.game.started : this.match > 0;
     this.players = from?.players ?? 0;
+    this.played = new Set(from?.played);
     const again = from ? { resume: true, state: { f: from.shown }, views: Object.fromEntries([...from.seen].map(([sid, f]) => [sid, { f }])) } : {};
     const link: GameLink = {
       limits: LIMITS,
@@ -251,6 +276,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     });
     this.game = opened.game;
     this.handle = opened.handle;
+    if (started) this.seated();
     if (from?.kept) this.handle.kept(from.kept);
     this.kept = from?.kept ?? null;
     this.shown = from?.shown;
@@ -303,6 +329,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     const raw = this.seat(player);
     this.handle.receive("join", { k: KEY, p: raw });
     this.connect(raw.s);
+    if (this.game.started) this.seated();
     return this.player(raw.s);
   }
 
@@ -312,6 +339,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.handle.receive("leave", { k: KEY, s: sid });
     this.seen.delete(sid);
     this.disconnect(sid);
+    this.stopEmpty();
   }
 
   change(sid: string, next: { spectating?: boolean; language?: string; look?: string }): HostedPlayer {
@@ -321,6 +349,8 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     const spectating = next.spectating ?? player.spectating;
     if (player.spectating && !spectating && this.game.started && !this.lateJoin) throw new WordBombError("INVALID", "late join is off, so a spectator takes a seat only between matches");
     this.handle.receive("join", { k: KEY, p: { s: sid, u: player.userId, n: player.name, l: language, sp: spectating ? 1 : 0, g: player.guest ? 1 : 0, lk: next.look ?? player.look } });
+    if (this.game.started) this.seated();
+    if (spectating && !player.spectating) this.stopEmpty();
     return this.player(sid);
   }
 
@@ -328,6 +358,8 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.answer();
     if (this.game.started) throw new WordBombError("INVALID", "a match is already running");
     this.match++;
+    this.played.clear();
+    this.seated();
     this.handle.receive("start", { k: KEY, match: this.match });
   }
 
@@ -347,15 +379,16 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.answer();
     this.player(sid);
     if (typeof name !== "string" || !NAME.test(name)) throw invalid("input name", "is 1 to 24 characters of a-z, 0-9 and -, starting with a letter");
-    this.handle.receive("in", { k: KEY, s: sid, n: name, d: json(data) });
+    this.handle.receive("in", { k: KEY, s: sid, n: name, d: inputData(data) });
   }
 
   submit(sid: string, typed: string, verdict: TestSubmit = {}): void {
     this.answer();
     const player = this.player(sid);
     if (typeof typed !== "string" || !typed.trim()) throw invalid("typed", "is a word, and the runtime sends nothing for an empty one");
+    if (typed.trim().length > WORD_MAX || UNSENDABLE.test(typed.trim())) throw invalid("typed", `is at most ${WORD_MAX} characters with no control characters, as wb.submit takes`);
     const word = verdict.word ?? upperFor(typed.trim(), player.language);
-    this.handle.receive("submit", { k: KEY, s: sid, w: typed.trim(), rw: word, ok: verdict.valid ?? true, fo: verdict.folded ?? false, cat: verdict.categories ?? [], d: json(verdict.data) });
+    this.handle.receive("submit", { k: KEY, s: sid, w: typed.trim(), rw: word, ok: verdict.valid ?? true, fo: verdict.folded ?? false, cat: verdict.categories ?? [], d: inputData(verdict.data) });
   }
 
   view(sid: string): V | null {
@@ -385,6 +418,14 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.stopTicking();
     this.handle.close("closed");
     for (const sid of [...this.clients.keys()]) this.disconnect(sid);
+  }
+
+  private seated(): void {
+    for (const p of this.game.players.values()) if (!p.spectating) this.played.add(p.sid);
+  }
+
+  private stopEmpty(): void {
+    if (this.game.started && [...this.game.players.values()].every((p) => p.spectating)) this.handle.receive("stop", { k: KEY, match: this.match });
   }
 
   private fail(e: unknown): void {
@@ -509,10 +550,11 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
 
   private stopped(body: Record<string, unknown>): Record<string, unknown> {
     if (!this.game.isOpen || !this.game.started) return { ok: false, reason: "stopped" };
-    const ranking = list(body.r).map((sid) => str(sid));
+    const sent = list(body.r).map((sid) => str(sid));
+    const ranking = sent.filter((sid) => this.played.has(sid));
     const outcome = body.out === "win" || body.out === "loss" ? body.out : undefined;
-    const scores = body.sc === undefined ? undefined : (record(body.sc) as Record<string, number>);
-    this.ended = !ranking.length && !outcome ? "aborted" : { ranking, ...(outcome ? { outcome } : {}), ...(scores ? { scores } : {}) };
+    const scores = body.sc === undefined ? undefined : (Object.fromEntries(Object.entries(record(body.sc)).filter(([sid]) => ranking.includes(sid))) as Record<string, number>);
+    this.ended = !sent.length && !outcome ? "aborted" : { ranking, ...(outcome ? { outcome } : {}), ...(scores ? { scores } : {}) };
     this.handle.receive("stop", { k: KEY, match: this.match });
     return { ok: true };
   }
