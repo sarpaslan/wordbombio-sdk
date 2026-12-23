@@ -1699,6 +1699,21 @@ describe("the room's match counter", () => {
     assert.ok(isCode("INVALID", /no match is running/)(refused));
   });
 
+  it("takes back a once listener with off", async (t) => {
+    const { net, open } = await setup(t);
+    const game = open();
+    let calls = 0;
+    const count = () => calls++;
+    game.once("start", count);
+    game.off("start", count);
+    game.once("stop", count);
+    net.push("start", { k: "K1", match: 1 });
+    net.push("stop", { k: "K1" });
+    net.push("start", { k: "K1", match: 2 });
+    net.push("stop", { k: "K1" });
+    assert.equal(calls, 1);
+  });
+
   it("fires only start when the game wasn't in a match, and nothing when the match is the same", async (t) => {
     const { net, game, seen, reopen } = await hostedGame(t, { started: false, match: 2 });
     await reopen({ started: true, match: 3 });

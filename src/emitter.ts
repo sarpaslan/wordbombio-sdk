@@ -1,4 +1,4 @@
-type Listener<T> = (payload: T) => unknown;
+type Listener<T> = ((payload: T) => unknown) & { once?: unknown };
 
 function report(event: PropertyKey, e: unknown): void {
   console.error(`[wordbomb] "${String(event)}" listener failed:`, e);
@@ -18,15 +18,19 @@ export class Emitter<Events extends object> {
   }
 
   once<K extends keyof Events>(event: K, fn: Listener<Events[K]>): () => void {
-    const off = this.on(event, (payload) => {
+    const first: Listener<Events[K]> = (payload) => {
       off();
       return fn(payload);
-    });
+    };
+    first.once = fn;
+    const off = this.on(event, first);
     return off;
   }
 
   off<K extends keyof Events>(event: K, fn: Listener<Events[K]>): void {
-    this.listeners.get(event)?.delete(fn);
+    const set = this.listeners.get(event);
+    if (!set || set.delete(fn)) return;
+    for (const listener of set) if (listener.once === fn) set.delete(listener);
   }
 
   protected listens(event: keyof Events): boolean {
