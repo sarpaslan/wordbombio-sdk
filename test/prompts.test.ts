@@ -151,6 +151,46 @@ describe("bot.prompts", () => {
     assert.equal(net.frames("prompts").length, 2);
   });
 
+  it("names a refused prompt, and a whole language only when the room still asks for it", async (t) => {
+    const { net, errors, need } = await setup(t, () => [
+      { syllable: "ABC", language: "en-US" },
+      { syllable: "ЖЖ", language: "de-DE" },
+      { syllable: "Ñ", language: "en-US" },
+    ]);
+    const refuse = async (languages: string[], i: number[]) => {
+      need(3, languages);
+      await settle();
+      net.push("drop", { k: "K1", kind: "prompts", reason: "invalid", i });
+    };
+    await refuse(["en-US", "de-DE"], [1]);
+    need(3, ["en-US"]);
+    await settle();
+    assert.deepEqual(errors.filter((e) => /refused/.test(String(e))), [], "de-DE left the room");
+    await refuse(["en-US", "de-DE"], [2]);
+    assert.match(String(errors.at(-1)), /refused en-US prompts like "Ñ"/);
+    await refuse(["en-US", "de-DE"], [1]);
+    need(3, ["en-US", "de-DE"]);
+    assert.match(String(errors.at(-1)), /refused de-DE prompts like "ЖЖ"/);
+  });
+
+  it("asks a feeder again when a call never finishes, and drops what that call still brings", async (t) => {
+    let release: () => void = () => {};
+    let calls = 0;
+    const { net, errors, need } = await setup(t, async () => {
+      if (++calls === 1) await new Promise<void>((resolve) => (release = resolve));
+      return [{ syllable: calls === 1 ? "OLD" : "NEW" }];
+    });
+    need(5);
+    await settle();
+    t.mock.timers.tick(20_000);
+    need(5);
+    await settle();
+    release();
+    await settle();
+    assert.deepEqual(net.frames("prompts"), [{ k: "K1", i: 2, p: [{ s: "NEW" }] }]);
+    assert.deepEqual(codes(errors), ["TIMEOUT"]);
+  });
+
   it("refuses a feeder that doesn't return a list", async (t) => {
     const { net, errors, need } = await setup(t, () => "ING" as unknown as FedPrompt[]);
     need(5);
@@ -167,9 +207,10 @@ describe("bot.prompts", () => {
     net.push("drop", { k: "K1", kind: "prompts", reason: "unasked" });
     net.push("drop", { k: "K1", kind: "prompts", reason: "unasked", i: [3] });
     net.push("drop", { k: "K1", kind: "prompts", reason: "room" });
+    assert.equal(errors.length, 4, "a room that closed while the feeder worked is no error");
     net.push("drop", { k: "K1", kind: "prompts", reason: "busy" });
     net.push("drop", { k: "K1", kind: "prompts", reason: "full" });
-    assert.deepEqual(codes(errors), ["RATE_LIMITED", "INVALID", "INVALID", "INVALID", "INVALID", "RATE_LIMITED", "RATE_LIMITED"]);
+    assert.deepEqual(codes(errors), ["RATE_LIMITED", "INVALID", "INVALID", "INVALID", "RATE_LIMITED", "RATE_LIMITED"]);
     assert.match((errors[1] as Error).message, /at 0, 2/);
     assert.match((errors[2] as Error).message, /wasn't waiting for/);
     assert.match((errors[3] as Error).message, /past the count the room asked for at 3/);

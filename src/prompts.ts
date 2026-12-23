@@ -2,7 +2,7 @@ import { invalid, WordBombError } from "./errors.js";
 import type { AppLink } from "./link.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
 import { reasonOf } from "./realtime.js";
-import { list, num, oncePerText, record, str } from "./util.js";
+import { list, num, oncePerText, record, remember, str } from "./util.js";
 
 const PROMPTS_MAX = 32;
 const SYLLABLE_MAX = 6;
@@ -11,6 +11,8 @@ const ANSWERS_MAX = 16;
 const ANSWER_MAX = 32;
 const COUNT_MAX = 1_000_000;
 const BUDGET_WAIT_MS = 2000;
+const FEEDER_MS = 20_000;
+const ANSWERED_ROOMS = 64;
 const ANSWER_MIN = 2;
 const NO_PROMPT = "FNSHD";
 const SPACE = /\s/;
@@ -63,6 +65,11 @@ interface PromptFeedContext {
 
 type Wire = Record<string, unknown>;
 
+interface Sent {
+  language: string;
+  text: string;
+}
+
 function shownText(text: string, question: boolean): boolean {
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
@@ -86,7 +93,9 @@ export class PromptFeed {
   private feeder: ((ask: Asked, values: unknown) => Fed | Promise<Fed>) | null = null;
   private options = ModeOptions.of(undefined);
   private refusedOptions = false;
-  private readonly busy = new Set<string>();
+  private readonly busy = new Map<string, number>();
+  private readonly answered = new Map<string, Sent[]>();
+  private readonly doubts = new Map<string, Sent[]>();
   private readonly firstTime = oncePerText();
 
   constructor(private readonly ctx: PromptFeedContext) {
@@ -130,19 +139,25 @@ export class PromptFeed {
     const feeder = this.feeder;
     const count = Math.min(Math.floor(num(frame.n)), PROMPTS_MAX);
     const id = frame.i;
-    if (!feeder || count < 1 || !Number.isSafeInteger(id) || this.busy.has(room)) return;
+    if (!feeder || count < 1 || !Number.isSafeInteger(id)) return;
     const languages = Object.freeze(list(frame.languages).filter((l): l is string => typeof l === "string" && l.length > 0));
+    for (const sent of this.doubts.get(room) ?? []) if (languages.includes(sent.language)) this.refused(sent);
+    this.doubts.delete(room);
+    const now = Date.now();
+    const since = this.busy.get(room);
+    if (since !== undefined && now - since < FEEDER_MS) return;
+    if (since !== undefined) this.report("TIMEOUT", `a feeder call hadn't finished after ${FEEDER_MS / 1000} seconds, so its room asks again without it: put a time limit on what it waits for`);
     const ask: Asked = { room, count, languages };
-    this.busy.add(room);
+    this.busy.set(room, now);
+    const done = () => this.busy.get(room) === now && this.busy.delete(room);
     Promise.resolve()
       .then(() => feeder(ask, frame.o))
       .then(
         (fed) => {
-          this.busy.delete(room);
-          this.send(ask, id, fed);
+          if (done()) this.send(ask, id, fed);
         },
         (e: unknown) => {
-          this.busy.delete(room);
+          done();
           this.ctx.failed(e);
         },
       );
@@ -160,6 +175,7 @@ export class PromptFeed {
     let body = "";
     let bytes = Buffer.byteLength(head) + tail.length;
     let count = 0;
+    const sent: Sent[] = [];
     let extra = false;
     let full = false;
     for (const prompt of fed) {
@@ -178,10 +194,13 @@ export class PromptFeed {
       body += count ? `,${json}` : json;
       bytes += size;
       count++;
+      sent.push({ language: str(wire.l), text: str(wire.s) || str(wire.q) });
     }
     if (extra) this.report("INVALID", "the feeder returned more prompts than the room asked for (ask.count), so the ones past it weren't sent");
     if (full) this.report("INVALID", `the prompts didn't fit the server's ${limits.controlMax} bytes for one answer, so the last ones weren't sent`);
-    if (count) this.ctx.link.queue(head + body + tail, Date.now() + BUDGET_WAIT_MS, () => this.report("RATE_LIMITED", "prompts waited too long for the application's frame and byte budget and were dropped"));
+    if (!count) return;
+    remember(this.answered, ask.room, sent, ANSWERED_ROOMS);
+    this.ctx.link.queue(head + body + tail, Date.now() + BUDGET_WAIT_MS, () => this.report("RATE_LIMITED", "prompts waited too long for the application's frame and byte budget and were dropped"));
   }
 
   private wire(prompt: unknown, ask: Asked): Wire | null {
@@ -251,14 +270,36 @@ export class PromptFeed {
         this.report("RATE_LIMITED", "Word Bomb is busy right now, so prompts were dropped; the room asks again");
         return;
       case "room":
-        this.report("INVALID", `room ${room} doesn't take prompts from this application any more`);
         return;
+      case "invalid":
+        if (this.blame(room, at)) return;
       default:
         this.report("INVALID", `the server refused prompts${which} (${reason}): check lengths, languages and that shown text has no links`);
     }
   }
 
-  private report(code: "INVALID" | "RATE_LIMITED", text: string): void {
-    if (this.firstTime(text)) this.ctx.failed(new WordBombError(code, `prompt feed: ${text}`));
+  private blame(room: string, at: readonly number[]): boolean {
+    const sent = this.answered.get(room);
+    const refused = at.flatMap((i) => sent?.[i] ?? []);
+    if (!sent || !refused.length) return false;
+    const doubts: Sent[] = [];
+    for (const language of new Set(refused.map((p) => p.language))) {
+      const of = (prompts: readonly Sent[]) => prompts.filter((p) => p.language === language);
+      const [first] = of(refused);
+      if (!first) continue;
+      if (language && of(refused).length === of(sent).length) doubts.push(first);
+      else this.refused(first);
+    }
+    if (doubts.length) remember(this.doubts, room, doubts, ANSWERED_ROOMS);
+    return true;
+  }
+
+  private refused({ language, text }: Sent): void {
+    const which = language ? `${language} prompts` : "prompts";
+    this.report("INVALID", `the server refused ${which} like ${JSON.stringify(text)}: a syllable uses only letters its language can type, and the chat filter must leave questions and answers as they are`, `refused ${language}`);
+  }
+
+  private report(code: "INVALID" | "RATE_LIMITED" | "TIMEOUT", text: string, once = text): void {
+    if (this.firstTime(once)) this.ctx.failed(new WordBombError(code, `prompt feed: ${text}`));
   }
 }
