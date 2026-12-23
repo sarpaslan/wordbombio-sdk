@@ -50,10 +50,17 @@ function spacelessLength(word: string, language: string): number {
   return n;
 }
 
+const HANGUL = /[\u1100-\u11ff\uac00-\ud7a3]/;
+const HANGUL_FILLERS = /[\u115f\u1160]/g;
+const promptText = (text: string): string => (HANGUL.test(text) ? text.normalize("NFD").replace(HANGUL_FILLERS, "") : text);
+
 export function promptFit(prompt: string, match: PromptMatch = "contains", minLength = 0, language = ""): PromptFit {
+  const hangul = HANGUL.test(prompt);
   if (match !== "contains") {
     const starts = match === "startsWith";
-    return { needle: "", test: (w) => (starts ? w.startsWith(prompt) : w.endsWith(prompt)) && spacelessLength(w, language) >= minLength };
+    const part = promptText(prompt);
+    const fits = (w: string) => (starts ? w.startsWith(part) : w.endsWith(part));
+    return { needle: "", test: (w) => fits(hangul ? promptText(w) : w) && spacelessLength(w, language) >= minLength };
   }
   let body = prompt;
   let length = 0;
@@ -74,11 +81,13 @@ export function promptFit(prompt: string, match: PromptMatch = "contains", minLe
   const parts = body.includes("+") ? body.split("+").filter((part) => part.length > 0) : [body];
   const banned = [...ban];
   let needle = "";
-  for (const part of parts) if (part.length > needle.length) needle = part;
+  if (!hangul) for (const part of parts) if (part.length > needle.length) needle = part;
+  const written = hangul ? parts.map(promptText) : parts;
   return {
     needle,
     test: (w) => {
-      for (const part of parts) if (!w.includes(part)) return false;
+      const text = hangul ? promptText(w) : w;
+      for (const part of written) if (!text.includes(part)) return false;
       for (const letter of banned) if (w.includes(letter)) return false;
       return spacelessLength(w, language) >= minLength && (!length || letterCount(w, language) === length);
     },
@@ -88,13 +97,15 @@ export function promptFit(prompt: string, match: PromptMatch = "contains", minLe
 export function solves(word: string, prompt: string, match: FeedMatch = "contains"): boolean {
   if (typeof word !== "string") throw invalid("word", "is a string");
   if (typeof prompt !== "string") throw invalid("prompt", "is a string");
+  const text = promptText(word);
+  const part = promptText(prompt);
   switch (match) {
     case "contains":
-      return word.includes(prompt);
+      return text.includes(part);
     case "starts":
-      return word.startsWith(prompt);
+      return text.startsWith(part);
     case "ends":
-      return word.endsWith(prompt);
+      return text.endsWith(part);
   }
   throw invalid("match", 'is "contains", "starts" or "ends"');
 }

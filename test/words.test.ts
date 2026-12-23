@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { WordBombError } from "../src/errors.js";
 import { REAL_CLOCK } from "../src/util.js";
-import { syllablePool, WordsClient, type SyllableBatch, type SyllablePool, type SyllableQuery, type SyllableRoll } from "../src/words.js";
+import { solves, syllablePool, WordList, WordsClient, type SyllableBatch, type SyllablePool, type SyllableQuery, type SyllableRoll } from "../src/words.js";
 import { FakeRealtime, fakeSession } from "./fakes.js";
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -25,6 +25,14 @@ function setup(mode = true) {
   const rt = new FakeRealtime(session);
   return { session, rt, words: new WordsClient(rt, session, "en-US", () => {}) };
 }
+
+describe("matching", () => {
+  it("counts Korean blocks by their letters, like Word Bomb does", () => {
+    assert.equal(solves("\ud559\uad50", "\ud558"), true);
+    assert.equal(solves("\ud559\uad50", "\ud558", "ends"), false);
+    assert.deepEqual(new WordList(["\ud559\uad50", "\ub098\ubb34"], "ko-KR").candidates("\ud558", { minLength: 2 }), ["\ud559\uad50"]);
+  });
+});
 
 describe("bot.words", () => {
   it("rolls syllables", async () => {
