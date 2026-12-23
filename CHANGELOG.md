@@ -2,6 +2,16 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Fixed
+
+- Worlds: another player whose connection stalled for a moment no longer shoots across the screen when it comes back. They walk to their place at a bit over twice their own speed.
+- Worlds: a page that missed one frame turned `ready` false and froze its own player until the whole world came again. It plays on now, and `reconnecting` turns true only after a second.
+- Worlds: after a stall, a page sent its waiting input so fast that the server dropped part of it. It sends less often while nothing gets through.
+- Worlds: one long stall no longer draws every other player up to a second in the past for the next ten seconds.
+- Worlds: after several drops in a row, a player standing still could see themselves somewhere else than everyone else did until they moved again.
+
 ## 5.13.0 - 2026-12-23
 
 ### Added

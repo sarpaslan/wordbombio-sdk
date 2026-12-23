@@ -133,7 +133,7 @@ export class Trail {
 
 export const GAP_MS = 600;
 export const SPAN_MS = 200;
-const REACH = 1.5;
+export const REACH = 1.5;
 const LEAK_MS = 0.5;
 const LATE_DECAY_MS = 4000;
 const SLEW = 0.08;
@@ -224,6 +224,11 @@ export class Draw {
 
   oldest(): number {
     return this.n > 0 ? (this.t[0] ?? 0) : -Infinity;
+  }
+
+  far(x: number, y: number, z: number): number {
+    const o = (this.n - 1) * 3;
+    return this.n > 0 ? Math.hypot((this.d[o] ?? 0) - x, (this.d[o + 1] ?? 0) - y, (this.d[o + 2] ?? 0) - z) : 0;
   }
 
   add(tMs: number, x: number, y: number, z: number, restX: number, restY: number, restZ: number, hasRest: boolean, hop: Hop | null, since: number): void {

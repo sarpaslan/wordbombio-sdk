@@ -395,6 +395,51 @@ describe("world networking: bad networks", () => {
     assert.equal(a.world.stats.fixes + b.world.stats.fixes, 0);
   });
 
+  it("plays on through a lost frame while it asks for the world", () => {
+    const net = new Net(runners(newLog()), { seed: 81, ...spawner() });
+    const a = net.add("a", { lag: 80 });
+    const b = net.add("b", { lag: 80 });
+    net.advance(1500);
+    for (const p of [a, b]) p.world.input.set("move", { x: 1, y: 0 });
+    net.advance(1000);
+    net.cut("a", 110, false);
+    let x = a.world.mine?.x ?? 0;
+    for (let i = 0; i < 20; i++) {
+      net.advance(48);
+      const next = a.world.mine?.x ?? 0;
+      assert.ok(a.world.ready && !a.world.reconnecting && next > x, `frame ${i}: ready ${a.world.ready}, ${x} to ${next}`);
+      x = next;
+    }
+    still(net);
+    net.advance(2000);
+    assert.equal(a.world.stats.syncs, 2);
+    assert.equal(a.world.stats.corrections, 0);
+    assert.deepEqual(problems(net), []);
+  });
+
+  it("walks a player whose connection stalled back to their place instead of jumping them there", () => {
+    const net = new Net(runners(newLog()), { seed: 82, ...spawner() });
+    const a = net.add("a", { lag: 80 });
+    const b = net.add("b", { lag: 80 });
+    net.advance(1500);
+    const id = b.world.mine?.id ?? 0;
+    b.world.input.set("move", { x: 1, y: 0 });
+    net.advance(1500);
+    b.upAt = b.downAt = net.t + 700;
+    let x = a.world.get(id)?.x ?? 0;
+    let fastest = 0;
+    for (let i = 0; i < 180; i++) {
+      net.advance(16);
+      const next = a.world.get(id)?.x ?? 0;
+      fastest = Math.max(fastest, (next - x) / 0.016);
+      x = next;
+    }
+    assert.ok(fastest > 7 && fastest < 6.4 * 3, `a saw b at ${fastest} units a second`);
+    still(net);
+    net.advance(2000);
+    assert.deepEqual(problems(net), []);
+  });
+
   it("survives loss bursts, duplicates and reordering both ways and converges once they stop", () => {
     const log = newLog();
     const net = new Net(runners(log), { seed: 72, ...spawner() });

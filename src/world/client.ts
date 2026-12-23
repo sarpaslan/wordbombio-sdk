@@ -35,6 +35,7 @@ import {
   decodeInput,
   makeEnt,
   makeInput,
+  LATE_MS,
   makeSpec,
   neutral,
   numValue,
@@ -60,7 +61,7 @@ import {
 } from "./def.js";
 import { InputState } from "./input.js";
 import { atan2, KitState } from "./kit.js";
-import { Clock, Draw, GAP_MS, hopped, SPAN_MS, Trail } from "./trail.js";
+import { Clock, Draw, GAP_MS, hopped, REACH, SPAN_MS, Trail } from "./trail.js";
 import type { ClientEvents, ClientPort, ClientStats, ClientWorld, Ent, Input, Point, SpawnInit, StepWorld, WorldDef, WorldEntity } from "./types.js";
 
 const MISMATCH = "this world's definition differs from the one the app runs: the game was updated, so reload it";
@@ -80,6 +81,14 @@ const MARGIN_RATE = 0.05;
 const MARGIN_GROW = 0.15;
 const LATE_DECAY_MS = 10000;
 const LATE_ROOM = 50;
+const LATE_MOST = 300;
+const DRY_MS = 150;
+const CHASE = 2;
+const CHASE_MS = 1000;
+const PACE_DECAY_MS = 4000;
+const HUSH_MS = 150;
+const HUSH_UP_MS = 250;
+const HUSH_SHARE = 0.6;
 const UPLOAD_SPAN = 64;
 const CUE_KEEP = 256;
 
@@ -111,6 +120,9 @@ interface CEnt {
   prev: Float64Array;
   err: Float64Array;
   glide: Float64Array;
+  top: number;
+  dry: boolean;
+  chase: boolean;
   shown: Float64Array;
   hasShown: boolean;
   on: number | null;
@@ -222,6 +234,8 @@ class Client<D> implements ClientWorld<D> {
   private offline = false;
   private appDown = false;
   private wantSync = false;
+  private missedAt = Infinity;
+  private slowUntil = -Infinity;
   private everSynced = false;
   private lostLink = false;
   private marginMs: number;
@@ -453,7 +467,8 @@ class Client<D> implements ClientWorld<D> {
   }
 
   private lost(): void {
-    this.synced = false;
+    if (this.synced && this.missedAt === Infinity) this.missedAt = this.port.now();
+    this.wantSync = true;
   }
 
   private clockTick(now: number): number {
@@ -467,17 +482,18 @@ class Client<D> implements ClientWorld<D> {
   }
 
   private noteLate(late: number, now: number): void {
+    late = Math.min(late, LATE_MOST);
     const decayed = this.lateMax * Math.exp(-(now - this.lateAt) / LATE_DECAY_MS);
     this.lateMax = Math.max(late, decayed);
     this.lateAt = now;
   }
 
   private delta(r: Reader): void {
-    if (!this.synced) return;
+    if (!this.synced || this.missedAt !== Infinity) return;
     r.u8();
     const n = r.u8();
     if (n !== ((this.lastN + 1) & 255)) {
-      this.synced = false;
+      this.lost();
       this.askAt = -Infinity;
       return;
     }
@@ -606,7 +622,22 @@ class Client<D> implements ClientWorld<D> {
       if (!c.hasShown && c.me) this.seed(c, v);
       return Math.max(ack, stamp);
     }
-    const ms = stamp * this.spec.stepMs;
+    this.follow(c, stamp * this.spec.stepMs, T, now);
+    return ack;
+  }
+
+  private follow(c: CEnt, ms: number, T: number, now: number): void {
+    const v = this.vals;
+    const x = v[0] ?? 0;
+    const y = v[1] ?? 0;
+    const z = v[2] ?? 0;
+    const span = ms - c.draw.newest();
+    if (c.kind.controlled && c.hasShown && span > 0 && span < Infinity) {
+      const far = c.draw.far(x, y, z);
+      const at = c.clock.now(now);
+      if (at - this.marginMs - c.draw.newest() > DRY_MS && (far > REACH || at - ms > DRY_MS)) c.dry = true;
+      if (span <= GAP_MS && !(c.kind.hop && hopped(c.kind.hop, c.kind.hop.ms * span, far, 0, 0))) c.top = Math.max(c.top * Math.exp(-span / PACE_DECAY_MS), far / span);
+    }
     if (ms < c.draw.newest()) {
       c.clock.reset();
       c.draw.clear();
@@ -616,8 +647,7 @@ class Client<D> implements ClientWorld<D> {
     this.noteLate(late, now);
     if (c.firstStamp === -Infinity) c.firstStamp = ms;
     const d = this.between(c.on, c.parent);
-    c.draw.add(ms, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, (c.shown[0] ?? 0) + d.x, (c.shown[1] ?? 0) + d.y, (c.shown[2] ?? 0) + d.z, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : (T - this.frameTick) * this.spec.stepMs);
-    return ack;
+    c.draw.add(ms, x, y, z, (c.shown[0] ?? 0) + d.x, (c.shown[1] ?? 0) + d.y, (c.shown[2] ?? 0) + d.z, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : (T - this.frameTick) * this.spec.stepMs);
   }
 
   private seed(c: CEnt, v: Float64Array): void {
@@ -725,6 +755,9 @@ class Client<D> implements ClientWorld<D> {
       prev: new Float64Array(3),
       err: new Float64Array(3),
       glide: new Float64Array(3),
+      top: 0,
+      dry: false,
+      chase: false,
       shown: new Float64Array(3),
       hasShown: false,
       on: parent,
@@ -819,6 +852,7 @@ class Client<D> implements ClientWorld<D> {
       const json = r.str();
       data = { tick, value: json ? JSON.parse(json) : undefined };
     }
+    const same = this.synced && T >= this.seen && this.wclock.now(now) - T * this.spec.stepMs < OFFLINE_MS;
     const count = r.varint();
     const keep = new Set<number>();
     const listed: CEnt[] = [];
@@ -839,6 +873,7 @@ class Client<D> implements ClientWorld<D> {
       const stamp = unwrap16(r.u16(), T);
       const frame = unwrap16(r.u16(), T);
       let c = this.ents.get(id);
+      const known = same && c !== undefined && c.kind === k && c.owner === owner && !c.hidden && !c.veiled && c.parent === parent && c.on === parent;
       if (!c || c.kind !== k || c.owner !== owner) {
         if (c) this.drop(c, true);
         c = this.makeC(id, k, owner, zone, parent);
@@ -872,7 +907,8 @@ class Client<D> implements ClientWorld<D> {
       v[3 + k.fields.length] = parent ?? 0;
       c.raw.clear();
       c.raw.push(stamp, frame, v);
-      if (!c.pred) {
+      if (!c.pred && known && stamp * this.spec.stepMs >= c.draw.newest()) this.follow(c, stamp * this.spec.stepMs, T, now);
+      else if (!c.pred) {
         c.clock.reset();
         c.clock.saw(stamp * this.spec.stepMs, now);
         c.draw.clear();
@@ -897,20 +933,22 @@ class Client<D> implements ClientWorld<D> {
     this.synced = true;
     this.lastN = n;
     this.seen = T;
-    this.wclock.reset();
+    if (!same) this.wclock.reset();
     this.wclock.saw(T * this.spec.stepMs, now);
+    this.missedAt = Infinity;
     this.frameAt = now;
     this.offline = this.appDown;
     this.gen = gen;
     if (data) this.dataVersions = [data];
-    if (this.ct > T + 2) this.restart();
-    this.ack = Math.max(this.ack, last);
+    if (this.ct > (same ? Math.max(T, Math.floor(this.clockTick(now))) : T) + 2) this.restart();
+    const base = Math.max(last, T - Math.ceil(LATE_MS / this.spec.stepMs));
+    this.ack = base;
     if (this.lastSent > this.ack) this.lastSent = this.ack;
-    this.unackedAt = Infinity;
+    this.unackedAt = this.lastEffective > this.ack ? now : Infinity;
     this.pendingCues = [];
     this.hostCues = [];
     if (this.ct === -Infinity || this.ct < last) this.ct = Math.max(last, T - 1);
-    for (const x of exact) this.adopt(x.c, last, x.vals, x.parent, true);
+    for (const x of exact) this.adopt(x.c, base, x.vals, x.parent, true);
     this.showFresh(now);
     this.stats.syncs++;
     this.wantSync = false;
@@ -1044,6 +1082,8 @@ class Client<D> implements ClientWorld<D> {
       this.askAt = -Infinity;
       this.lose();
     }
+    if (now - this.missedAt > OFFLINE_MS) this.lose();
+    if (this.unackedAt !== Infinity && this.lastEffective > this.ack && this.ct - this.lastEffective > Math.min(RING - 8, (2 * LATE_MS) / this.spec.stepMs)) this.wantSync = true;
     if (!this.appDown && (this.offline || this.wantSync) && now - this.askAt >= ASK_MS) this.ask(now);
     this.stepOwn(now, dt);
     if (!this.appDown) {
@@ -1483,7 +1523,7 @@ class Client<D> implements ClientWorld<D> {
 
   private overdue(now: number): boolean {
     if (this.lastEffective <= this.ack) return false;
-    const wait = this.rtt + 2000 / this.spec.up + 150;
+    const wait = Math.min(this.rtt, OFFLINE_MS) + 2000 / this.spec.up + 150;
     for (let t = Math.max(this.ack + 1, this.ct - RING + 1); t <= this.lastEffective; t++) {
       const slot = ((t % RING) + RING) % RING;
       if (this.ringTick[slot] !== t || !this.ringEff[slot]) continue;
@@ -1492,11 +1532,21 @@ class Client<D> implements ClientWorld<D> {
     return false;
   }
 
+  private upGap(now: number): number {
+    const gap = 1000 / this.spec.up;
+    const hush = 2500 / this.spec.rate + HUSH_MS;
+    if (this.rtt > 0 && now - this.frameAt > hush && now - this.unackedAt > hush + this.rtt) {
+      this.slowUntil = now + 1000;
+      return Math.max(gap, HUSH_UP_MS);
+    }
+    return now < this.slowUntil ? Math.max(gap, 1000 / (this.limits().frames * HUSH_SHARE)) : gap;
+  }
+
   private upload(now: number, force: boolean): void {
     const resend = this.lastSent > this.ack && this.overdue(now);
     const claim = this.claimed < this.lastCmd && (this.claimDue || this.claimId !== 0 || now - this.lastClaimAt >= CLAIM_MS);
     if (this.lastCmd <= this.lastSent && !force && !resend && !claim) return;
-    if (!force && now - this.lastUpAt < 1000 / this.spec.up) return;
+    if (!force && now - this.lastUpAt < this.upGap(now)) return;
     if (resend) this.lastSent = this.ack;
     let appOwn = false;
     for (const c of this.own) if (c.kind.authority === "app") appOwn = true;
@@ -1867,6 +1917,9 @@ class Client<D> implements ClientWorld<D> {
         }
       }
       c.source = src;
+      if (c.dry) c.chase = c.top > 0;
+      c.dry = false;
+      if (src !== 0 || cut || c.under === frameId) c.chase = false;
       if (dt > 0) {
         const keep = this.glideKeep;
         for (let i = 0; i < 3; i++) {
@@ -1884,8 +1937,12 @@ class Client<D> implements ClientWorld<D> {
         const ex = sx - px;
         const ey = sy - py;
         const ez = sz - pz;
-        if (ex * ex + ey * ey + ez * ez <= REMOTE_SNAP * REMOTE_SNAP) {
-          const f = this.smooth;
+        const left = Math.hypot(ex, ey, ez);
+        if (left <= REMOTE_SNAP || (c.chase && k.hop !== null)) {
+          let f = this.smooth;
+          const most = dt * (c.top * CHASE + left / CHASE_MS);
+          if (c.chase && left * f > most) f = most / left;
+          else c.chase = false;
           sx = px + (sx - px) * f;
           sy = py + (sy - py) * f;
           sz = pz + (sz - pz) * f;

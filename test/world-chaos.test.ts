@@ -177,7 +177,7 @@ function chaos(seed: number): { net: Net<WalkData>; log: Log; counts: Record<str
 }
 
 describe("world networking chaos", () => {
-  for (const seed of [101, 202, 303, 404]) {
+  for (const seed of [101, 202, 303, 387, 404]) {
     it(`converges after drops, reconnects, restarts, lag, backgrounding, joins and leaves (seed ${seed})`, () => {
       const { net, log, counts } = chaos(seed);
       for (const key of ["cut", "crash", "link", "join", "leave", "background"]) assert.ok((counts[key] ?? 0) > 0, `the run had no ${key}: ${JSON.stringify(counts)}`);
