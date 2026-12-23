@@ -96,6 +96,7 @@ const HUSH_UP_MS = 250;
 const HUSH_SHARE = 0.6;
 const UPLOAD_SPAN = 64;
 const CUE_KEEP = 256;
+const SURE_MS = 1000;
 const CUE_LATE_MS = 1500;
 
 interface Held {
@@ -141,6 +142,7 @@ interface CEnt {
   hidden: number;
   veiled: number;
   report: Float64Array | null;
+  sureAt: number;
   firstStamp: number;
   since: number;
   swap: boolean;
@@ -227,6 +229,7 @@ class Client<D> implements ClientWorld<D> {
   private glideKeep = 1;
   private smooth = 0;
   private lastEffective = -Infinity;
+  private lastNews = -Infinity;
   private unackedAt = Infinity;
   private lastSent = -Infinity;
   private lastUpAt = -Infinity;
@@ -701,7 +704,7 @@ class Client<D> implements ClientWorld<D> {
     const slot = ((ack % RING) + RING) % RING;
     if (this.ringTick[slot] === ack) this.rtt = Math.max(this.port.now() - (this.ringAt[slot] ?? 0), this.rtt * 0.98);
     this.ack = ack;
-    if (ack >= this.lastEffective) this.unackedAt = Infinity;
+    if (ack >= Math.max(this.lastEffective, this.lastNews)) this.unackedAt = Infinity;
     for (const c of this.ents.values()) {
       const h = c.held;
       if (h && h.ackFrame < 0 && h.c <= ack) {
@@ -808,6 +811,7 @@ class Client<D> implements ClientWorld<D> {
       hidden: 0,
       veiled: 0,
       report: null,
+      sureAt: Infinity,
       firstStamp: -Infinity,
       since: -Infinity,
       swap: false,
@@ -987,6 +991,7 @@ class Client<D> implements ClientWorld<D> {
     const base = Math.max(last, T - Math.ceil(LATE_MS / this.spec.stepMs));
     this.ack = base;
     if (this.lastSent > this.ack) this.lastSent = this.ack;
+    this.lastNews = -Infinity;
     this.unackedAt = this.lastEffective > this.ack ? now : Infinity;
     this.pendingCues = [];
     this.hostCues = [];
@@ -1012,6 +1017,7 @@ class Client<D> implements ClientWorld<D> {
     this.ringTick.fill(-Infinity);
     this.lastCmd = -Infinity;
     this.lastEffective = -Infinity;
+    this.lastNews = -Infinity;
     this.lastSent = -Infinity;
   }
 
@@ -1041,7 +1047,9 @@ class Client<D> implements ClientWorld<D> {
     this.reclaim();
     if (c.kind.authority === "player") {
       c.report = vals.slice(0, 3 + c.kind.fields.length);
-      this.unackedAt = Infinity;
+      c.sureAt = Infinity;
+      this.lastNews = -Infinity;
+      if (this.ack >= this.lastEffective) this.unackedAt = Infinity;
     }
   }
 
@@ -1136,7 +1144,7 @@ class Client<D> implements ClientWorld<D> {
       this.lose();
     }
     if (now - this.missedAt > OFFLINE_MS) this.lose();
-    if (this.unackedAt !== Infinity && this.lastEffective > this.ack && this.ct - this.lastEffective > Math.min(RING - 8, (2 * LATE_MS) / this.spec.stepMs)) this.wantSync = true;
+    if (this.unackedAt !== Infinity && Math.max(this.lastEffective, this.lastNews) > this.ack && this.ct - Math.max(this.lastEffective, this.lastNews) > Math.min(RING - 8, (2 * LATE_MS) / this.spec.stepMs)) this.wantSync = true;
     if (!this.appDown && (this.offline || this.wantSync) && now - this.askAt >= ASK_MS) this.ask(now);
     this.stepOwn(now, dt);
     if (!this.appDown) {
@@ -1756,7 +1764,7 @@ class Client<D> implements ClientWorld<D> {
     for (const c of this.own) {
       if (c.kind.authority !== "player" || !c.me) continue;
       readValues(c.me, c.kind, this.after);
-      if (c.report && sameValues(c.report, this.after, c.report.length)) continue;
+      if (c.report && now < c.sureAt && sameValues(c.report, this.after, c.report.length)) continue;
       list.push(c);
     }
     if (list.length === 0) return;
@@ -1774,7 +1782,7 @@ class Client<D> implements ClientWorld<D> {
       this.stats.uploads++;
       for (const c of batch) {
         if (!this.reported(c, now)) continue;
-        this.lastEffective = Math.max(this.lastEffective, tick);
+        this.lastNews = Math.max(this.lastNews, tick);
         if (this.unackedAt === Infinity) this.unackedAt = now;
       }
       batch.length = 0;
@@ -1829,6 +1837,7 @@ class Client<D> implements ClientWorld<D> {
       const type = c.kind.fields[i - 3]?.type ?? "num";
       if (quantField(type, last[i] ?? 0, this.spec) !== quantField(type, this.after[i] ?? 0, this.spec)) news = true;
     }
+    c.sureAt = news || !last ? now + SURE_MS : Infinity;
     c.report ??= new Float64Array(n);
     c.report.set(this.after.subarray(0, n));
     return news;

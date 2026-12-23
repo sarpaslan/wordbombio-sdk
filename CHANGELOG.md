@@ -24,6 +24,8 @@ Worlds:
 
 - A page that missed the last frame before everything went quiet no longer waits for its own entity, a removal or `world.data` until something moves. A quiet world sends an empty 4-byte frame, every 16 seconds at most.
 - A correction that gets lost on the way is sent again.
+- When the last position a page reports before standing still (`authority: "player"`) gets lost, the page reports it again after a second.
+- A change a player's page showed ahead of time and your process never made is taken back, also when their `authority: "player"` entity was corrected meanwhile. It could stay on their screen for good.
 - A player who has stood still and gets a small push no longer slides back over their last steps first on other screens.
 - A correction of one of a player's entities no longer throws away what their page reports about another (`authority: "player"`), which left it in the wrong place on every other screen.
 - A player you put in a zone and move or stop at the same time gets the whole world once, not twice, and what you set stays.
