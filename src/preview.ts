@@ -115,6 +115,20 @@ const emit = (name, ...args) => {
   }
 };
 const UNSENDABLE = /[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]/u;
+const NAME = /^[a-z][a-z0-9-]{0,23}$/;
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const sendable = (v, left) => {
+  if (typeof v === "string") return !UNSENDABLE.test(v);
+  if (!v || typeof v !== "object") return true;
+  return left > 0 && Object.entries(v).every(([k, item]) => k.length <= 64 && k !== "__proto__" && !UNSENDABLE.test(k) && sendable(item, left - 1));
+};
+const checkData = (data) => {
+  if (data === undefined) return;
+  const raw = JSON.stringify(data);
+  if (raw === undefined || new TextEncoder().encode(raw).length > 2048) throw new RangeError("input data must be JSON of at most 2048 bytes");
+  if (!sendable(JSON.parse(raw), 8)) throw new TypeError("input data nests at most 8 deep, has keys of at most 64 characters other than __proto__, and no control, bidi or unpaired surrogate characters");
+};
+const promptText = (text) => (/[\\u1100-\\u11ff\\uac00-\\ud7a3]/.test(text) ? text.normalize("NFD").replace(/[\\u115f\\u1160]/g, "") : text);
 const popupText = (what, v, max) => {
   const t = typeof v === "string" ? v.trim() : "";
   if (!t || [...t].length > max || UNSENDABLE.test(t)) throw new TypeError(what + " is 1 to " + max + " characters, with no control (newlines included), bidi or unpaired surrogate characters");
@@ -122,10 +136,31 @@ const popupText = (what, v, max) => {
 };
 const textOf = (name, raw, needed = true) => {
   const o = typeof raw === "string" ? { text: raw } : raw;
-  if (!o || typeof o !== "object") throw new TypeError("wb." + name + " takes the text or an object like { text }");
+  if (!isObject(o)) throw new TypeError("wb." + name + " takes the text or an object like { text }");
   if (o.title !== undefined) popupText("title of wb." + name, o.title, 48);
   for (const key of ["ok", "confirm", "cancel", "accept", "decline"]) if (o[key] !== undefined) popupText(key + " of wb." + name, o[key], 24);
   return needed || o.text !== undefined ? popupText("text of wb." + name, o.text, 300) : "";
+};
+const checkAsk = (o) => {
+  if (o.from !== undefined && typeof o.from !== "string") throw new TypeError("from of wb.ask is a player's session id");
+  if (o.timeout !== undefined && !(Number.isInteger(o.timeout) && o.timeout >= 3000 && o.timeout <= 60000)) throw new RangeError("timeout of wb.ask is a whole number of milliseconds from 3000 to 60000");
+};
+const checkPick = (o) => {
+  if (!Array.isArray(o.items) || o.items.length < 1 || o.items.length > 32) throw new RangeError("items of wb.pick is an array of 1 to 32 items");
+  if (o.multiple !== undefined && typeof o.multiple !== "boolean") throw new TypeError("multiple of wb.pick is true or false");
+  const ids = new Set();
+  for (const item of o.items) {
+    if (!isObject(item)) throw new TypeError("a pick item is an object like { id, label }");
+    const { id, label, detail, icon, on } = item;
+    if (typeof id !== "string" || !NAME.test(id)) throw new TypeError("pick item ids are a-z, 0-9 and -, starting with a letter, up to 24 characters");
+    if (ids.has(id)) throw new TypeError("two pick items have the id " + id);
+    ids.add(id);
+    if (on !== undefined && typeof on !== "boolean") throw new TypeError("on of pick item " + id + " is true or false");
+    popupText("the label of pick item " + id, label, 64);
+    if (detail !== undefined) popupText("the detail of pick item " + id, detail, 120);
+    if (icon !== undefined) iconOf("pick item " + id, icon);
+  }
+  if (!o.multiple && (o.confirm !== undefined || o.cancel !== undefined)) throw new TypeError("confirm and cancel of wb.pick are for multiple: true only");
 };
 const current = {
   ready: () => [wb],
@@ -279,18 +314,36 @@ const wb = {
   },
   solves(word, prompt, match = "contains") {
     if (typeof word !== "string" || typeof prompt !== "string") throw new TypeError("wb.solves takes a word and a prompt");
-    if (match === "starts") return word.startsWith(prompt);
-    if (match === "ends") return word.endsWith(prompt);
-    if (match === "contains") return word.includes(prompt);
+    const text = promptText(word);
+    const part = promptText(prompt);
+    if (match === "starts") return text.startsWith(part);
+    if (match === "ends") return text.endsWith(part);
+    if (match === "contains") return text.includes(part);
     throw new TypeError("wb.solves: match is contains, starts or ends");
   },
   categoryName: (id) => id,
   languageName: (code) => code,
-  direction: () => "ltr",
+  direction: (code = wb.language) => (/^(ar|he|fa|ur)(-|$)/.test(String(code)) ? "rtl" : "ltr"),
   now: () => performance.now(),
-  send(name, data) { console.info("[preview] wb.send", name, data); },
-  submit(word, data) { console.info("[preview] wb.submit", word, data); },
-  sendBytes() { return false; },
+  send(name, data) {
+    if (typeof name !== "string" || !NAME.test(name)) throw new TypeError("input names are a-z, 0-9 and -, starting with a letter, up to 24 characters");
+    checkData(data);
+    console.info("[preview] wb.send", name, data);
+  },
+  submit(raw, data) {
+    const word = String(raw ?? "").trim();
+    if (!word) return;
+    if (word.length > 64) throw new RangeError("words are at most 64 characters");
+    if (UNSENDABLE.test(word)) throw new TypeError("words can't hold control, bidi or unpaired surrogate characters");
+    checkData(data);
+    console.info("[preview] wb.submit", word, data);
+  },
+  sendBytes(data) {
+    const tag = Object.prototype.toString.call(data);
+    if (tag !== "[object ArrayBuffer]" && tag !== "[object Uint8Array]") throw new TypeError("wb.sendBytes takes an ArrayBuffer or a Uint8Array");
+    if (data.byteLength < 1 || data.byteLength > 128) throw new RangeError("byte frames are 1 to 128 bytes");
+    return false;
+  },
   async world(def, opts) {
     if (!def || typeof def !== "object") throw new TypeError("wb.world takes your world definition, the default export of your world file");
     await wb.ready;
@@ -374,14 +427,136 @@ const wb = {
   setButtons(buttons) { bar(buttons); },
   alert(o) { window.alert(textOf("alert", o)); return Promise.resolve(); },
   confirm(o) { return Promise.resolve(window.confirm(textOf("confirm", o))); },
-  ask(o) { console.info("[preview] wb.ask", textOf("ask", o)); return Promise.resolve(null); },
-  pick(o) { textOf("pick", o, false); console.info("[preview] wb.pick", o); return Promise.resolve(null); },
+  ask(o) { const text = textOf("ask", o); checkAsk(o); console.info("[preview] wb.ask", text); return Promise.resolve(null); },
+  pick(o) { if (!isObject(o)) throw new TypeError("wb.pick takes an object like { items }"); textOf("pick", o, false); checkPick(o); console.info("[preview] wb.pick", o); return Promise.resolve(null); },
   closePopup() {},
-  profile(sid) { console.info("[preview] wb.profile", sid); },
+  profile(sid) {
+    if (typeof sid !== "string") throw new TypeError("wb.profile takes a player's session id");
+    console.info("[preview] wb.profile", sid);
+  },
+};
+const iconOf = (owner, icon) => {
+  if (["ImageBitmap", "HTMLCanvasElement", "OffscreenCanvas", "HTMLImageElement"].some((type) => window[type] && icon instanceof window[type])) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 36;
+    const scale = 36 / Math.max(icon.naturalWidth ?? icon.width, icon.naturalHeight ?? icon.height);
+    if (!(scale > 0 && scale < Infinity)) throw new TypeError("the icon of " + owner + " hasn't loaded yet or has no size");
+    canvas.getContext("2d").drawImage(icon, 0, 0, (icon.naturalWidth ?? icon.width) * scale, (icon.naturalHeight ?? icon.height) * scale);
+    return { src: canvas.toDataURL() };
+  }
+  const text = typeof icon === "string" ? icon.trim() : "";
+  if (!text || ([...text].length <= 4 && UNSENDABLE.test(text))) throw new TypeError("the icon of " + owner + ' is an image file of your client, like "icons/zoom.svg", an ImageBitmap or canvas, or up to 4 characters, like "HD"');
+  return [...text].length > 4 ? { src: text } : { text };
+};
+const buttonOf = (raw, ids, keys, inMenu) => {
+  if (!isObject(raw)) throw new TypeError("a button is an object like { id, label, icon, onClick }");
+  const { id, label, icon, on, danger, menu, onClick, key, off, cool } = raw;
+  if (typeof id !== "string" || !NAME.test(id)) throw new TypeError("button ids are a-z, 0-9 and -, starting with a letter, up to 24 characters");
+  if (ids.has(id)) throw new TypeError("two buttons have the id " + id);
+  ids.add(id);
+  popupText("the label of button " + id, label, 32);
+  if (on !== undefined && typeof on !== "boolean") throw new TypeError("on of button " + id + " is true or false");
+  if (onClick !== undefined && typeof onClick !== "function") throw new TypeError("onClick of button " + id + " is a function");
+  if (off !== undefined && typeof off !== "boolean") throw new TypeError("off of button " + id + " is true or false");
+  if (cool !== undefined && !Number.isFinite(cool)) throw new TypeError("cool of button " + id + " is the wb.now() time its cooldown ends");
+  if (key !== undefined) {
+    if (inMenu) throw new TypeError(id + " is a menu entry: only buttons in the bar take a key");
+    if (typeof key !== "string" || !/^[A-Za-z][A-Za-z0-9]{0,23}$/.test(key)) throw new TypeError("key of button " + id + ' is a KeyboardEvent.code, like "KeyE" or "Tab"');
+    if (keys.has(key)) throw new TypeError("two buttons have the key " + key);
+  }
+  const b = { id, label: label.trim(), icon: inMenu && icon === undefined ? null : iconOf("button " + id, icon), on, danger: inMenu && danger === true, onClick, off: off === true, cool: cool ?? -Infinity, menu: null, el: null };
+  if (key !== undefined) keys.set(key, b);
+  if (menu === undefined) return b;
+  if (inMenu) throw new TypeError(id + " is in a menu already, so it can't have a menu of its own");
+  if (on !== undefined || onClick !== undefined) throw new TypeError("button " + id + " opens a menu, so it takes no on or onClick");
+  if (!Array.isArray(menu) || menu.length > 12) throw new RangeError("the menu of button " + id + " is an array of at most 12 entries");
+  b.menu = menu.map((entry) => buttonOf(entry, ids, keys, true));
+  return b;
 };
 let barEl = null;
-const keyed = new Map();
-const colorOf = (b) => (b.on ? "#3a7" : b.danger ? "#a33" : "#444");
+let barItems = [];
+let keyed = new Map();
+let menuEl = null;
+let menuId = "";
+const blocked = (b) => b.off || b.cool > wb.now();
+const paint = (b) => {
+  if (!b.el) return;
+  b.el.style.background = b.on ? "#3a7" : b.danger ? "#a33" : "#444";
+  b.el.style.opacity = blocked(b) ? "0.4" : "1";
+};
+const press = (b) => {
+  if (blocked(b)) return;
+  if (b.menu) {
+    menuId = menuId === b.id ? "" : b.id;
+    drawMenu();
+    return;
+  }
+  if (b.on !== undefined) b.on = !b.on;
+  else if (menuId) {
+    menuId = "";
+    drawMenu();
+  }
+  paint(b);
+  try { if (b.onClick) b.onClick(b.on === true); } catch (e) { console.error(e); }
+};
+const panel = (css) => {
+  const el = document.createElement("div");
+  el.style.cssText = "position:fixed;display:flex;gap:6px;padding:6px;z-index:2147483647;font:13px system-ui,sans-serif;" + css;
+  el.addEventListener("mousedown", (e) => e.preventDefault());
+  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "touchstart", "touchend", "click"]) el.addEventListener(type, (e) => e.stopPropagation(), { passive: type.startsWith("touch") });
+  document.body.appendChild(el);
+  return el;
+};
+const buttonEl = (b) => {
+  const el = document.createElement("button");
+  el.type = "button";
+  el.title = b.label;
+  el.style.cssText = "display:flex;align-items:center;gap:4px;padding:4px 8px;border:0;border-radius:6px;cursor:pointer;color:#fff";
+  if (b.icon && b.icon.src) {
+    const img = document.createElement("img");
+    img.src = b.icon.src;
+    img.alt = "";
+    img.style.cssText = "width:18px;height:18px;object-fit:contain";
+    el.appendChild(img);
+  } else if (b.icon) el.appendChild(document.createTextNode(b.icon.text + " "));
+  el.appendChild(document.createTextNode(b.label));
+  el.addEventListener("click", () => press(b));
+  b.el = el;
+  paint(b);
+  const left = b.cool - wb.now();
+  if (left > 0) setTimeout(() => paint(b), Math.min(left + 20, 600000));
+  return el;
+};
+const drawMenu = () => {
+  if (menuEl) menuEl.remove();
+  menuEl = null;
+  const b = barItems.find((item) => item.id === menuId);
+  if (!b || !b.menu) {
+    menuId = "";
+    return;
+  }
+  const r = b.el.getBoundingClientRect();
+  menuEl = panel("flex-direction:column;background:rgba(0,0,0,.8);border-radius:6px;bottom:" + (innerHeight - r.top + 4) + "px;left:" + r.left + "px");
+  menuEl.setAttribute("data-wb-preview-menu", "");
+  menuEl.append(...b.menu.map(buttonEl));
+};
+const drawBar = () => {
+  if (!document.body) return;
+  barEl ||= panel("left:0;right:0;bottom:0;justify-content:center;background:rgba(0,0,0,.6)");
+  barEl.style.display = barItems.length ? "flex" : "none";
+  barEl.replaceChildren(...barItems.map(buttonEl));
+  drawMenu();
+};
+const bar = (list) => {
+  if (!Array.isArray(list) || list.length > 12) throw new RangeError("wb.setButtons takes an array of at most 12 buttons");
+  const ids = new Set();
+  const keys = new Map();
+  barItems = list.map((raw) => buttonOf(raw, ids, keys, false));
+  keyed = keys;
+  if (typeof document === "undefined") return;
+  if (document.body) drawBar();
+  else document.addEventListener("DOMContentLoaded", drawBar, { once: true });
+};
 if (typeof document !== "undefined") {
   const focus = (on) => {
     if (wb.focused === on) return;
@@ -391,10 +566,15 @@ if (typeof document !== "undefined") {
   addEventListener("focus", () => focus(true));
   addEventListener("blur", () => focus(false));
   addEventListener("keydown", (e) => {
-    const el = keyed.get(e.code);
-    if (!el || e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+    const b = keyed.get(e.code);
+    if (!b || e.defaultPrevented || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || typing(e.target) || blocked(b)) return;
     e.preventDefault();
-    if (!e.repeat) el.click();
+    press(b);
+  });
+  addEventListener("pointerdown", (e) => {
+    if (!menuId || e.composedPath().some((el) => el === menuEl || el === barEl)) return;
+    menuId = "";
+    drawMenu();
   }, true);
   addEventListener("keydown", (e) => {
     const field = typing(e.target);
@@ -416,63 +596,6 @@ if (typeof document !== "undefined") {
   };
   if (viewport) for (const name of ["resize", "scroll"]) viewport.addEventListener(name, inset);
 }
-const bar = (buttons) => {
-  if (!Array.isArray(buttons)) throw new TypeError("wb.setButtons takes a list of buttons");
-  if (typeof document === "undefined") return;
-  if (!barEl) {
-    barEl = document.createElement("div");
-    barEl.style.cssText = "position:fixed;left:0;right:0;bottom:0;display:flex;gap:6px;justify-content:center;padding:6px;background:rgba(0,0,0,.6);z-index:2147483647;font:13px system-ui,sans-serif";
-    document.body.appendChild(barEl);
-  }
-  barEl.replaceChildren();
-  keyed.clear();
-  barEl.style.display = buttons.length ? "flex" : "none";
-  const make = (b, onPick) => {
-    const el = document.createElement("button");
-    el.type = "button";
-    el.title = String(b.label || b.id);
-    el.style.cssText = "display:flex;align-items:center;gap:4px;padding:4px 8px;border:0;border-radius:6px;cursor:pointer;color:#fff;background:" + colorOf(b);
-    if (typeof b.icon === "string" && (b.icon.includes("/") || b.icon.includes("."))) {
-      const img = document.createElement("img");
-      img.src = b.icon;
-      img.alt = "";
-      img.style.cssText = "width:18px;height:18px";
-      el.appendChild(img);
-    } else if (b.icon) el.appendChild(document.createTextNode(String(b.icon) + " "));
-    el.appendChild(document.createTextNode(String(b.label || b.id)));
-    el.addEventListener("click", (ev) => { ev.stopPropagation(); onPick(el); });
-    return el;
-  };
-  for (const b of buttons) {
-    if (Array.isArray(b.menu)) {
-      barEl.appendChild(make(b, (el) => {
-        const open = document.querySelector("[data-wb-preview-menu]");
-        if (open) { open.remove(); return; }
-        const menu = document.createElement("div");
-        menu.setAttribute("data-wb-preview-menu", "");
-        const r = el.getBoundingClientRect();
-        menu.style.cssText = "position:fixed;bottom:" + (innerHeight - r.top + 4) + "px;left:" + r.left + "px;display:flex;flex-direction:column;gap:4px;padding:6px;background:rgba(0,0,0,.8);border-radius:6px;z-index:2147483647";
-        for (const item of b.menu) menu.appendChild(make(item, () => {
-          menu.remove();
-          const on = item.on === undefined ? false : !item.on;
-          try { if (item.onClick) item.onClick(on); } catch (e) { console.error(e); }
-        }));
-        document.body.appendChild(menu);
-        setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }));
-      }));
-    } else {
-      let on = b.on === true;
-      barEl.appendChild(make(b, (el) => {
-        if (b.on !== undefined) {
-          on = !on;
-          el.style.background = colorOf({ ...b, on });
-        }
-        try { if (b.onClick) b.onClick(on); } catch (e) { console.error(e); }
-      }));
-    }
-    if (typeof b.key === "string") keyed.set(b.key, barEl.lastChild);
-  }
-};
 wb.ready = Promise.resolve().then(() => {
   isReady = true;
   emit("ready", wb);

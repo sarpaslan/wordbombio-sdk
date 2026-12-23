@@ -73,7 +73,7 @@ describe("preview", () => {
   it("runs a stand-in wb with one player", async () => {
     const code = await (await get("/_preview/wb.js")).text();
     assert.match(code, /"host":"\/_preview\/root\/scripts\/type-exports\.mjs","lag":120/);
-    const context = createContext({ console, performance, queueMicrotask });
+    const context = createContext({ console, performance, queueMicrotask, TextEncoder });
     context.window = context;
     runInContext(code, context);
     const wb = context.wb;
@@ -105,6 +105,31 @@ describe("preview", () => {
     assert.throws(() => wb.alert("x".repeat(301)), /text of wb\.alert is 1 to 300 characters/);
     assert.throws(() => wb.confirm("one\ntwo"), /no control/);
     assert.equal(await wb.ask("Trade your \u{1f408}?"), null);
+  });
+
+  it("refuses the inputs, words, bytes, buttons and picks a room refuses", async () => {
+    const context = createContext({ console, performance, queueMicrotask, TextEncoder });
+    context.window = context;
+    runInContext(previewRuntime({ host: null, lag: 0 }), context);
+    const wb = context.wb;
+    const refused: [string, () => unknown][] = [
+      ["TypeError", () => wb.send("Bad name")],
+      ["RangeError", () => wb.send("a", "x".repeat(2047))],
+      ["TypeError", () => wb.send("a", { text: "one\ntwo" })],
+      ["RangeError", () => wb.submit("x".repeat(65))],
+      ["TypeError", () => wb.sendBytes([1])],
+      ["RangeError", () => wb.sendBytes(new Uint8Array(129))],
+      ["TypeError", () => wb.profile(1)],
+      ["TypeError", () => wb.setButtons([{ id: "a", label: "A" }])],
+      ["RangeError", () => wb.pick({ items: [] })],
+      ["RangeError", () => wb.ask({ text: "Trade?", timeout: 100 })],
+    ];
+    for (const [name, call] of refused) assert.throws(call, { name }, String(call));
+    wb.send("a", "x".repeat(2046));
+    wb.submit("  ");
+    wb.setButtons([{ id: "a", label: "A", icon: "A", menu: [{ id: "b", label: "B", on: true }] }]);
+    assert.equal(wb.solves("\ud559\uad50", "\ud558"), true);
+    assert.equal(wb.direction("ar-SA"), "rtl");
   });
 
   it("runs simulated players who join the world and wander", async () => {
