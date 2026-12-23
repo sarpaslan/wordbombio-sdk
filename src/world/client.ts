@@ -1658,7 +1658,8 @@ class Client<D> implements ClientWorld<D> {
       view.parent = vals[n] || null;
       if (c.raw.n >= 2) {
         const a = c.raw.n - 1;
-        for (let j = 0; j < 3; j++) if (c.raw.value(a, j) !== c.raw.value(a - 1, j)) call.moving = true;
+        const fresh = call.seen - call.back - c.raw.frame(a) < (this.spec.tick / this.spec.rate) * 2;
+        for (let j = 0; fresh && j < 3; j++) if (c.raw.value(a, j) !== c.raw.value(a - 1, j)) call.moving = true;
       }
       if (held) call.moving = true;
     }

@@ -145,6 +145,43 @@ describe("world walk", () => {
     assert.ok(each < 16, `${each.toFixed(1)} bytes an upload`);
   });
 
+  it("uploads no more for a thing somebody pushed once it lies still", () => {
+    const def: WorldDef = {
+      axes: "xz",
+      tick: 30,
+      input: { move: "stick" },
+      kinds: {
+        runner: {
+          step(me, input, w) {
+            walk(me, input.move, w.dt);
+            for (const pot of w.all("pot")) if (Math.abs(pot.x - me.x) < 1 && Math.abs(pot.z - me.z) < 1) pot.x = me.x + 1;
+          },
+        },
+        pot: {},
+      },
+    };
+    const r = rig(def, [{ sid: "a", lag: 100, jitter: 20 }], 11);
+    r.host.spawn("runner", { owner: "a" });
+    r.host.spawn("pot", { x: 2 });
+    r.run(2000);
+    const a = r.client("a");
+    const peer = r.lane.peer("a");
+    const walked = (x: number, z: number): number => {
+      a.input.set("move", { x, y: z });
+      r.run(500);
+      const bytes = peer.upBytes;
+      r.run(3000);
+      return peer.upBytes - bytes;
+    };
+    const before = walked(0, 1);
+    walked(0, -1);
+    a.input.set("move", { x: 1, y: 0 });
+    r.run(1500);
+    assert.ok(Number(r.host.all("pot")[0]?.x) > 2.5, "it was pushed");
+    const after = walked(0, 1);
+    assert.ok(after < before * 1.2, `${before} bytes before, ${after} after`);
+  });
+
   it("sends one small frame every 16 seconds and nothing up when idle", () => {
     const r = rig(walker, [{ sid: "a", lag: 100, jitter: 50 }, { sid: "b", lag: 100 }]);
     r.host.spawn("runner", { owner: "a" });
