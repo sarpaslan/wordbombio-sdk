@@ -1,7 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { CHAT_BUBBLES } from "./bubbles.js";
 import { worldFile } from "./bundle.js";
 import { WordBombError } from "./errors.js";
 
@@ -133,17 +132,18 @@ const current = {
   options: () => [wb.options, null],
   focus: () => [wb.focused],
   chatfocus: () => [chat.focused],
+  chatopen: () => [chat.opened],
+  insets: () => [wb.insets],
 };
 const typing = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
-${CHAT_BUBBLES}
 const REPLIES = ["on my way", "wait for me", "nice one", "😂", "this way, up the stairs on the left"];
-const chatLayers = new Set();
 let chatKey = "";
 let chatKeysOff = false;
+let chatPress = null;
+let chatSaidAt = -Infinity;
 let chatBox = null;
 let replies = 0;
 const heard = (from, text) => {
-  for (const layer of chatLayers) layer.say(from.sid, text);
   emit("chat", Object.freeze({ player: from, text, mine: from === me }));
 };
 let chatLock = null;
@@ -168,6 +168,17 @@ const chatFocus = (on) => {
   }
 };
 const chatLine = (raw) => raw.replace(/https?:\\/\\/\\S+/gi, "\u{1f517}").replace(/\\s+/g, " ").trim();
+const say = (text) => {
+  heard(me, text);
+  const others = roster.slice(1);
+  if (others.length) setTimeout(() => heard(others[replies % others.length], REPLIES[replies++ % REPLIES.length]), 900);
+};
+const chatPanel = (on) => {
+  if (chat.opened === on) return;
+  chat.opened = on;
+  console.info("[preview] Word Bomb's chat " + (on ? "opens" : "closes"));
+  emit("chatopen", on);
+};
 const makeChat = () => {
   const box = document.createElement("input");
   box.placeholder = "Room chat (preview)";
@@ -184,10 +195,7 @@ const makeChat = () => {
     const text = e.key === "Enter" ? chatLine(box.value) : "";
     if (e.key === "Enter") box.value = "";
     box.blur();
-    if (!text) return;
-    heard(me, text);
-    const others = roster.slice(1);
-    if (others.length) setTimeout(() => heard(others[replies % others.length], REPLIES[replies++ % REPLIES.length]), 900);
+    if (text) say(text);
   });
   box.addEventListener("keyup", (e) => e.stopPropagation());
   box.addEventListener("blur", () => {
@@ -199,6 +207,18 @@ const makeChat = () => {
 const chat = {
   available: typeof document !== "undefined",
   focused: false,
+  opened: true,
+  open() { chatPanel(true); },
+  close() { chatPanel(false); },
+  async send(text) {
+    if (typeof text !== "string") throw new TypeError("wb.chat.send takes the line to say, a string");
+    const line = chatLine([...text.trim()].slice(0, 255).join(""));
+    if (!line || line.startsWith("/") || !chat.available || (navigator.userActivation && !navigator.userActivation.isActive)) return "refused";
+    if (performance.now() - chatSaidAt < 1000) return "slow";
+    chatSaidAt = performance.now();
+    say(line);
+    return "sent";
+  },
   focus() {
     if (!chat.available) return false;
     if (!chat.focused) (chatBox ||= makeChat()).open();
@@ -207,23 +227,19 @@ const chat = {
   blur() {
     if (chat.focused && chatBox.box.value === "") chatBox.box.blur();
   },
-  setKey(code) {
+  setKey(code, onPress) {
     if (code !== undefined && code !== null && (typeof code !== "string" || !/^[A-Z][A-Za-z0-9]{0,23}$/.test(code))) throw new TypeError('wb.chat.setKey takes a KeyboardEvent.code, like "Enter" or "KeyT", nothing for the player\\'s own chat key only, or null for no key at all');
+    if (onPress !== undefined && typeof onPress !== "function") throw new TypeError("the second argument of wb.chat.setKey is a function to run instead of going to Word Bomb's chat");
     chatKeysOff = code === null;
     chatKey = code || "";
-  },
-  bubbles(place, options = {}) {
-    if (typeof place !== "function") throw new TypeError("wb.chat.bubbles takes a function that gets a session id and returns where that player's bubble goes, like { x, y }, or null");
-    if (!chat.available) return () => {};
-    const layer = chatBubbles(place, options, (sid) => wb.player(sid) !== null, (sid) => wb.player(sid).name);
-    chatLayers.add(layer);
-    return () => { if (chatLayers.delete(layer)) layer.stop(); };
+    chatPress = onPress || null;
   },
 };
 const wb = {
   version: 1,
   focused: typeof document === "undefined" || document.hasFocus(),
   chat,
+  insets: Object.freeze({ top: 0, bottom: 0 }),
   me,
   players: Object.freeze(roster),
   state: null,
@@ -381,12 +397,23 @@ if (typeof document !== "undefined") {
   }, true);
   addEventListener("keydown", (e) => {
     const field = typing(e.target);
-    if (chatKeysOff || chat.focused || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (field && e.target.value !== "")) return;
+    if (chatKeysOff || chat.focused || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (field && (chatPress || e.target.value !== ""))) return;
     if (e.key !== "/" && (field || !chatKey || e.code !== chatKey)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    chat.focus();
+    if (chatPress) chatPress();
+    else chat.focus();
   }, true);
+  const viewport = window.visualViewport;
+  const inset = () => {
+    const up = viewport.scale <= 1.01 && innerHeight - viewport.height > 120;
+    const top = up ? Math.max(0, Math.round(viewport.offsetTop)) : 0;
+    const bottom = up ? Math.max(0, Math.round(innerHeight - viewport.height - viewport.offsetTop)) : 0;
+    if (top === wb.insets.top && bottom === wb.insets.bottom) return;
+    wb.insets = Object.freeze({ top, bottom });
+    emit("insets", wb.insets);
+  };
+  if (viewport) for (const name of ["resize", "scroll"]) viewport.addEventListener(name, inset);
 }
 const bar = (buttons) => {
   if (!Array.isArray(buttons)) throw new TypeError("wb.setButtons takes a list of buttons");

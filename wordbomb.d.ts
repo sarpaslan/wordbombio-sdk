@@ -113,19 +113,21 @@ interface WbChatMessage {
   readonly mine: boolean;
 }
 
-interface WbBubblePlace {
-  readonly x: number;
-  readonly y: number;
-  readonly scale?: number;
-}
-
 interface WbChat {
   readonly available: boolean;
   readonly focused: boolean;
+  readonly opened: boolean;
   focus(): boolean;
   blur(): void;
-  setKey(code?: string | null): void;
-  bubbles(place: (sid: string) => WbBubblePlace | null | undefined, options?: { parent?: Element }): () => void;
+  open(): void;
+  close(): void;
+  send(text: string): Promise<"sent" | "slow" | "refused">;
+  setKey(code?: string | null, onPress?: () => void): void;
+}
+
+interface WbInsets {
+  readonly top: number;
+  readonly bottom: number;
 }
 
 type WbOptionValues = Readonly<Record<string, string | number | boolean>>;
@@ -142,6 +144,8 @@ interface WbEvents<State, View, Options = WbOptionValues> {
   focus: [focused: boolean];
   chat: [message: WbChatMessage];
   chatfocus: [focused: boolean];
+  chatopen: [opened: boolean];
+  insets: [insets: WbInsets];
   keys: [keys: Readonly<Record<string, string>>];
   event: [name: string, data: unknown];
   verdict: [verdict: WbVerdict];
@@ -163,6 +167,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   readonly volume: number;
   readonly focused: boolean;
   readonly chat: WbChat;
+  readonly insets: WbInsets;
   readonly keys: Readonly<Record<string, string>>;
   readonly options: Readonly<Options>;
   readonly app: WbApp | null;

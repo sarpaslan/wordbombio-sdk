@@ -804,25 +804,74 @@ setInterval(() => {
 
 **Focus.** Keys reach your game only while its page has the keyboard. `wb.focused` says whether it has, and `wb.on("focus", (focused) => ...)` fires on each change (a listener added after `ready` gets the current value at once). It turns false when the player clicks the Word Bomb page around your game (chat, Word Bomb's own buttons, another window); your own buttons in the bar leave it in your game, and true again on their next click or tap in your game. A game played with keys can show its own small hint while it's false, like "Click to play" over the canvas; leave it off on touch screens, and while `wb.chat.focused` is true, when the player is only typing a line.
 
-**Chat.** Every room has Word Bomb's own chat next to your game, so don't build a second one. `wb.chat` moves the keyboard between your game and that chat, and tells you what is said:
+**Chat.** Every room has Word Bomb's own chat next to your game. `wb.chat` gives you its parts, and you decide how talking looks in your game: use Word Bomb's chat box, or draw your own field, bubbles, chat log or quick phrases. Word Bomb draws none of that for you.
+
+| | |
+| --- | --- |
+| `wb.on("chat", ({ player, text, mine }) => ...)` | someone said a line |
+| `wb.chat.send(text)` | the player says a line, from a field or a button of yours |
+| `wb.chat.focus()`, `wb.chat.blur()` | the keyboard goes to Word Bomb's chat box, and back to your game |
+| `wb.chat.focused`, `chatfocus` | the player is typing in Word Bomb's chat box |
+| `wb.chat.setKey(code, onPress)` | what the chat key does |
+| `wb.chat.open()`, `wb.chat.close()` | show or hide Word Bomb's chat panel |
+| `wb.chat.opened`, `chatopen` | the panel is on the screen |
+| `wb.chat.available` | this player can chat |
+| `wb.insets`, `insets` | how much of your page a phone's keyboard covers |
+
+With Word Bomb's chat box, talking takes one line, and the lines are yours to show:
 
 ```js
 wb.chat.setKey("Enter");
-wb.chat.bubbles((sid) => {
-  const p = headOnScreen(sid);
-  return p && { x: p.x, y: p.y };
-});
-chatButton.onclick = () => wb.chat.focus();
+wb.on("chat", ({ player, text }) => showBubble(player.sid, text));
 ```
 
-- The player's own chat key (`/` unless they changed it) works in your game with no code, and that key press doesn't reach your page. Chat opens if it was closed, they type, and Enter sends the line and gives the keyboard back to your game. Escape or an empty Enter goes back without sending, a half-typed line is kept for next time, and a chat that was closed before closes again. A player who clicked into the chat themselves stays in it until they press Escape or click your game.
-- `wb.chat.setKey(code)` adds a key of your game's, a `KeyboardEvent.code` like `"Enter"` or `"KeyT"`. It's ignored while the player types in a field of yours. `setKey(null)` turns off both keys, for a game that uses `/` itself or a moment when chat would be in the way, and `setKey()` goes back to the player's own key alone.
-- `wb.chat.focus()` does the same from a button or a menu of yours, which is what touch screens need. Call it from the player's own click, tap or key: Word Bomb ignores it when the keyboard isn't in your game, or when the player hasn't pressed anything for a few seconds. It returns false when the player can't chat (`wb.chat.available`: chat is off for them, or an older Word Bomb page). Some phones show their keyboard only after a tap on the chat box itself.
-- `wb.chat.blur()` asks for the keyboard back, when a round starts, say. It only ends a visit that began from your game, and never cuts off a player in the middle of a line, one who clicked into the chat themselves, or one who turned Auto Switch off in the chat settings.
+With a field of your own and Word Bomb's panel out of the way (`<form id="say" hidden><input data-wb-raw maxlength="255" enterkeyhint="send"></form>`):
+
+```js
+const form = document.getElementById("say");
+const field = form.firstElementChild;
+const talk = (on) => {
+  form.hidden = !on;
+  if (on) field.focus();
+  else field.blur();
+};
+wb.chat.close();
+wb.chat.setKey("Enter", () => talk(true));
+talkButton.onclick = () => talk(true);
+form.onsubmit = (e) => {
+  e.preventDefault();
+  wb.chat.send(field.value);
+  field.value = "";
+  talk(false);
+};
+field.onkeydown = (e) => { if (e.key === "Escape") talk(false); };
+field.onblur = () => talk(false);
+wb.on("insets", ({ bottom }) => { form.style.bottom = bottom + 12 + "px"; });
+wb.on("chat", ({ player, text }) => showBubble(player.sid, text));
+```
+
+Lines:
+
+- `chat` fires for each line this player's own chat shows from someone in the room, theirs included, whether they typed it in your field or in Word Bomb's. Private and team messages, system lines and people they muted never reach you. `text` is one line of plain text, up to 255 characters, with links and GIFs as `🔗`: set it with `textContent`, never as HTML. Lines from before your page loaded don't come.
+- `wb.chat.send(text)` says a line in the player's name, so send only what they typed or picked. Call it from their own key, click or tap: a few seconds after the last one it's refused. It resolves to `"sent"`, `"slow"` (less than a second after the last line) or `"refused"` (empty, a `/` command, something Word Bomb's chat filter stops, or a player who can't chat). A sent line comes back through `chat` with `mine` true, so draw it there. For commands, send the player to Word Bomb's box with `focus()`.
+- To show who is typing, send it yourself: `wb.on("chatfocus", (on) => wb.send("typing", on))`, or from your field's own focus and blur, and put it in your state.
+
+The keyboard:
+
+- The player's own chat key (`/` unless they changed it) works in your game with no code, and that key press doesn't reach your page. `wb.chat.setKey(code)` adds a key of your game's, a `KeyboardEvent.code` like `"Enter"` or `"KeyT"`. Both go to Word Bomb's chat box, or run `onPress` when you give one. Neither does anything while the player types in a field of yours, except their own key in an empty field, which still goes to Word Bomb's box. `setKey(null)` turns both off, for a game that uses `/` itself or a moment when chat would be in the way, and `setKey()` goes back to the player's own key alone.
+- `wb.chat.focus()` goes to Word Bomb's chat box from a button or a menu of yours, which is what touch screens need. The chat shows if it was closed, they type, and Enter sends the line and gives the keyboard back to your game. Escape or an empty Enter goes back without sending, a half-typed line is kept for next time, and a chat that was closed before closes again. Call it from the player's own click, tap or key: Word Bomb ignores it when the keyboard isn't in your game, or when the player hasn't pressed anything for a few seconds. It returns false when the player can't chat (`wb.chat.available`: chat is off for them, or an older Word Bomb page). Some phones show their keyboard only after a tap on the chat box itself; a field of your own that you focus in the tap doesn't have that.
+- `wb.chat.blur()` asks for the keyboard back, when a round starts, say. It only ends a visit that began from your game, and never cuts off a player in the middle of a line, one who clicked into the chat themselves (they stay until they press Escape or click your game), or one who turned Auto Switch off in the chat settings.
 - `wb.chat.focused` and `wb.on("chatfocus", (focused) => ...)` say whether the player is typing in chat. `chatfocus` fires first, then `wb.focused` turns false and held keys are let go, as with any blur. Keep your sound and your game running, and leave "Click to play" off. A pointer lock is released for the chat and comes back with the keyboard, so don't open a pause menu for a lock that ends while `wb.chat.focused` is true. To keep it off, for a menu that opened meanwhile, call `document.exitPointerLock()`; the end of a match does that for you.
-- `wb.on("chat", ({ player, text, mine }) => ...)` fires for each line this player's own chat shows from someone in the room, theirs included. Private and team messages, system lines and people they muted never reach you. `text` is one line of plain text, up to 255 characters, with links and GIFs as `🔗`: set it with `textContent`, never as HTML. You can't send a line for the player.
-- `wb.chat.bubbles(place, { parent })` draws speech bubbles over your game. `place(sid)` runs once a frame for each bubble on show, and returns where its tail points as `{ x, y, scale? }` in CSS pixels from the top left of your page (or of `parent`), or null to hide it, for a player who is out of the round. Bubbles leave by themselves after 4 to 9 seconds, a player's new line replaces their last, close ones stack instead of covering each other, and one whose spot is off the screen waits at the edge with the player's name. It returns a function that removes them. Everything runs only while a bubble shows. Style them from your CSS with `--wb-bubble-background`, `--wb-bubble-color`, `--wb-bubble-shadow` and `--wb-bubble-radius`; they use the font of the element they're in (the system font if you set none) and let clicks through. `parent` is an element of yours to draw them in, positioned (not `static`), for putting them under your menus.
-- To show who is typing, send it yourself: `wb.on("chatfocus", (on) => wb.send("typing", on))`, and put it in your state.
+- A field of your own is part of your page: focus and blur it like any other. `wb.focused` stays true, a pointer lock stays on, and world inputs don't listen while it has the keyboard. Put `data-wb-raw` on it, or Space types the player's key binding for it (see Key bindings).
+
+The panel:
+
+- `wb.chat.close()` hides Word Bomb's chat panel and gives your game its room, and `wb.chat.open()` shows it again. The player's choice wins: a panel they opened themselves stays open, and one they closed opens only right after a key, click or tap of theirs in your game. So does any panel on a small screen, where it covers your game. A panel you closed comes back by itself when the match ends or your game closes.
+- The chat button in Word Bomb's own bar always works, with a count of the lines they missed.
+
+Phones:
+
+- `wb.insets` is `{ top, bottom }`, the CSS pixels of your page that the on-screen keyboard covers or pushes off the screen, both 0 without one. Your page keeps its size and can't see the keyboard itself, so move your field and your bubbles by these. It works for any field of yours, a word box too. Where the phone moves the whole page up instead, both stay 0.
 
 **Predicting.** A `verdict` listener gets `{ typed, word, valid, categories }` for this player's own submit the moment the server checks it, before your process has done anything with it: the same values your `submit` handler gets. A mode can show right away what the word would do on its own copy of the state, then reconcile when your state or event about that word arrives, matching it by player and word: keep the guess when they agree, undo it when they don't or when nothing comes. Prediction is optional, and Word Bomb draws nothing on top of your mode. Meteor Shower is the small example: it fires its lasers on `verdict`, and its `zap` event (the shot landed) or `nope` event (it didn't) settles each guess.
 
@@ -1295,7 +1344,7 @@ export default (world, wb) => {
 
 - `wb.world(def)` runs your process's half of the world in the page too, and calls the default export of the `--host` file once with that half (the same `game.world` API) and the stand-in `wb`, to set up what your handler would. Without `--host` the world stays empty. `--lag ms` delays the bytes both ways, and `--port n` picks another port.
 - `wb.me` is `{ sid: "s1", id: "u1", name: "You", language: "en-US", spectating: false, look: "" }`, `wb.started` is true, and `wb.app` is `{ id: "preview", name: "Preview" }`, so your client can tell it runs in the preview (to skip what needs your process, say). `--players n` (1 to 8, default 1) adds simulated players `s2` to `s8` with names in other scripts and languages (`Ayşe`, `José`, `Đức`, `さくら`, `Ольга`, `محمد`, `Zoë`), for checking name tags and crowds. Each runs a world client of its own in the page through the same `--lag`, wandering: its first `stick` (and first `axis`) takes a new direction or stops every second or two, and it taps one of your buttons at random every 3 to 7 seconds. Spawn for every one of `wb.players` in the host file, as above.
-- It can't run your process: `wb.state` and `wb.view` stay null, nothing fires `event`, `verdict`, `start` or `stop`, and `wb.send` and `wb.submit` only log. `wb.avatar` answers null and there's no `wb.asset`. `--file path=local` serves a file or folder at `path`, like `bot.mode`'s `files`. `local` can also start with a package's name, found in `node_modules` from the folder you run the command in upward, the way Node finds it, so `--file avatar-toolkit=@wordbombio/avatar-toolkit/dist/client` works in a workspace too. Popups are the browser's own `alert` and `confirm` (`ask` and `pick` answer null), and a title, text or button name a room refuses throws here too. `wb.setButtons` shows plain buttons in a bar at the bottom of the page that call `onClick`, open menus and answer to their `key`, without Word Bomb's look or its "..." menu. `wb.chat` opens a plain chat box with the same keys, events and bubbles as a room, and with `--players` a simulated player answers each line you send. Sounds and key bindings do nothing, there's no `wb.loadSound`, and `wb.now()` counts from page load. The page isn't sandboxed and there's no pacing, so something that works here can still be refused in a room. Check in a real room with `watch: true` before you ship.
+- It can't run your process: `wb.state` and `wb.view` stay null, nothing fires `event`, `verdict`, `start` or `stop`, and `wb.send` and `wb.submit` only log. `wb.avatar` answers null and there's no `wb.asset`. `--file path=local` serves a file or folder at `path`, like `bot.mode`'s `files`. `local` can also start with a package's name, found in `node_modules` from the folder you run the command in upward, the way Node finds it, so `--file avatar-toolkit=@wordbombio/avatar-toolkit/dist/client` works in a workspace too. Popups are the browser's own `alert` and `confirm` (`ask` and `pick` answer null), and a title, text or button name a room refuses throws here too. `wb.setButtons` shows plain buttons in a bar at the bottom of the page that call `onClick`, open menus and answer to their `key`, without Word Bomb's look or its "..." menu. `wb.chat` has the same calls, keys and events as a room, with a plain box for Word Bomb's chat, and with `--players` a simulated player answers each line. There is no panel: `open()` and `close()` only log and fire `chatopen`. Sounds and key bindings do nothing, there's no `wb.loadSound`, and `wb.now()` counts from page load. The page isn't sandboxed and there's no pacing, so something that works here can still be refused in a room. Check in a real room with `watch: true` before you ship.
 - The host file is served from the folder you run the command in, with the `.js`, `.mjs` and `.json` files it imports, so keep it inside that folder; nothing else of that folder is served. Your client folder is served as it goes up, without dotfiles and `node_modules`.
 
 **Testing.** `createTestGame(handler, { world: def })` gives every test player a world client of their own on the test clock, with seeded lag and jitter (see Testing a mode), and `createLane` from `@wordbombio/sdk/world` connects a `hostWorld` to several `joinWorld`s for tests of your shared code alone (see above).
