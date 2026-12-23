@@ -663,16 +663,17 @@ class Client<D> implements ClientWorld<D> {
       }
       if (span <= GAP_MS && !(c.kind.hop && hopped(c.kind.hop, c.kind.hop.ms * span, far, 0, 0))) c.top = Math.max(c.top * Math.exp(-span / PACE_DECAY_MS), far / span);
     }
+    const idle = now - c.heard > GAP_MS;
     if (ms < c.draw.newest()) {
       c.clock.reset();
       c.draw.clear();
-    } else if (now - c.heard > GAP_MS) c.clock.reset();
+    } else if (idle) c.clock.reset();
     c.heard = now;
     const late = c.clock.saw(ms, now);
     this.noteLate(late, now);
     if (c.firstStamp === -Infinity) c.firstStamp = ms;
     const d = this.between(c.on, c.parent);
-    c.draw.add(ms, x, y, z, (c.shown[0] ?? 0) + d.x, (c.shown[1] ?? 0) + d.y, (c.shown[2] ?? 0) + d.z, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : (T - this.frameTick) * this.spec.stepMs, walked);
+    c.draw.add(ms, x, y, z, (c.shown[0] ?? 0) + d.x, (c.shown[1] ?? 0) + d.y, (c.shown[2] ?? 0) + d.z, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : (T - this.frameTick) * this.spec.stepMs, walked, idle);
   }
 
   private stalled(c: CEnt, span: number): boolean {
@@ -953,7 +954,7 @@ class Client<D> implements ClientWorld<D> {
         c.clock.reset();
         c.clock.saw(stamp * this.spec.stepMs, now);
         c.draw.clear();
-        c.draw.add(stamp * this.spec.stepMs, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, 0, 0, 0, false, null, 0, false);
+        c.draw.add(stamp * this.spec.stepMs, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, 0, 0, 0, false, null, 0, false, false);
         c.firstStamp = stamp * this.spec.stepMs;
       }
       if (r.u8()) {
@@ -2017,7 +2018,8 @@ class Client<D> implements ClientWorld<D> {
         const left = Math.hypot(ex, ey, ez);
         if (left <= REMOTE_SNAP || (c.chase && (k.hop !== null || c.walked))) {
           let f = this.smooth;
-          const most = dt * (c.top * CHASE + left / CHASE_MS);
+          const pace = drawAt < c.until ? c.top : Math.max(c.top, Math.hypot(vx, vy, vz) / 1000);
+          const most = dt * (pace * CHASE + left / CHASE_MS);
           if (c.chase && left * f > most) f = most / left;
           else if (drawAt >= c.until) c.chase = false;
           sx = px + (sx - px) * f;

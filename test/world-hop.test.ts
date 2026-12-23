@@ -88,6 +88,50 @@ describe("world jumps", () => {
     assert.deepEqual(seen.filter((x) => (x > 3.6 && x < 7.8) || (x > 8.2 && x < 12.8)), []);
   });
 
+  it("keeps up with a resting player whom another pushes along", () => {
+    const def: WorldDef = {
+      tick: 60,
+      rate: 30,
+      input: { move: "axis" },
+      kinds: {
+        runner: {
+          step(me, input, w) {
+            me.x += Number(input.move) * 6 * w.dt;
+            for (const o of w.all("runner")) if (o.id !== me.id && Math.abs(o.x - me.x) < 1) o.x = me.x + (o.x < me.x ? -1 : 1);
+          },
+        },
+      },
+    };
+    const r = rig(def, [{ sid: "a", lag: 60 }, { sid: "b", lag: 60 }, { sid: "c", lag: 90 }], 9);
+    const pushed = r.host.spawn("runner", { owner: "a", x: 3 });
+    r.host.spawn("runner", { owner: "b" });
+    r.run(2000);
+    r.client("b").input.set("move", 1);
+    r.run(2500);
+    r.client("b").input.set("move", 0);
+    r.run(1000);
+    assert.ok(Math.abs((r.client("c").get(pushed.id)?.x ?? 0) - pushed.x) < 0.1, `${r.client("c").get(pushed.id)?.x} of ${pushed.x}`);
+  });
+
+  it("moves a player who has stopped straight to a small nudge, without playing their last steps again", () => {
+    const r = rig(world(10, 8, []), [{ sid: "a", lag: 60 }, { sid: "b", lag: 60 }], 32);
+    const one = r.host.spawn("runner", { owner: "a", x: 0, y: 0 });
+    r.run(1500);
+    r.client("a").input.set("move", 1);
+    r.run(500);
+    r.client("a").input.set("move", 0);
+    r.run(1000);
+    let last = r.client("b").get(one.id)?.x ?? 0;
+    r.lane.frame(() => {
+      const x = r.client("b").get(one.id)?.x ?? 0;
+      assert.ok(x > last - 0.001 && x < last + 0.1, `${last} to ${x}`);
+      last = x;
+    });
+    r.host.set(one, { x: one.x + 0.3 });
+    r.run(1000);
+    assert.ok(Math.abs(last - one.x) < 0.02);
+  });
+
   for (const rate of [1, 2, 4, 10, 30]) {
     it(`a kind at its full speed never cuts on a jittery link at rate ${rate}`, () => {
       const worst = (speed: number | undefined): number => {
