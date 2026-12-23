@@ -228,6 +228,11 @@ describe("world sync", () => {
     assert.ok(a.get(one.id) && !a.get(two.id));
     assert.ok(b.get(two.id) && !b.get(one.id));
     r.host.zone("b", [1, 2]);
+    r.run(500);
+    const syncs = r.host.stats.syncs;
+    r.host.zone("b", [2, 1]);
+    r.run(500);
+    assert.equal(r.host.stats.syncs, syncs);
     r.run(1500);
     assert.ok(b.get(one.id) && b.get(two.id));
     r.host.zone("b", []);
