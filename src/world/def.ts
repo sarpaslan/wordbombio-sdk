@@ -63,6 +63,7 @@ export const ANGLE_STEP = Math.PI / 128;
 export const Q16 = 32767;
 export const FINE = 16777216;
 const Q32 = 2147483647;
+const TAU = Math.PI * 2;
 const FIELD_TYPES: readonly FieldType[] = ["num", "angle", "u8", "flag", "ref", "int"];
 const INPUT_TYPES: readonly InputType[] = ["stick", "axis", "angle", "button", "point"];
 const RESERVED = new Set(["id", "kind", "owner", "parent", "x", "y", "z", "mine", "fields", "yaw", "speed"]);
@@ -336,6 +337,11 @@ export function readQ(r: Reader, grid: Grid): number {
 export function int32(v: number): number {
   const n = Math.round(v);
   return n < -2147483648 ? -2147483648 : n > 2147483647 ? 2147483647 : n;
+}
+
+export function turnTo(a: number, b: number, f: number): number {
+  const v = a + (b - a - TAU * Math.round((b - a) / TAU)) * f;
+  return v - TAU * Math.round(v / TAU);
 }
 
 export function quantField(type: FieldType, v: number, grid: Grid): number {

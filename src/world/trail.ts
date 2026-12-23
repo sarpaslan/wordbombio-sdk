@@ -132,7 +132,7 @@ export class Trail {
 }
 
 export const GAP_MS = 600;
-const SPAN_MS = 200;
+export const SPAN_MS = 200;
 const REACH = 1.5;
 const LEAK_MS = 0.5;
 const LATE_DECAY_MS = 4000;
@@ -197,6 +197,7 @@ export class Draw {
   vy = 0;
   vz = 0;
   hop = -Infinity;
+  held = false;
   private readonly cut = new Uint8Array(READ_WINDOW);
   private readonly t = new Float64Array(READ_WINDOW);
   private readonly d = new Float64Array(READ_WINDOW * 3);
@@ -294,6 +295,7 @@ export class Draw {
     const ta = t[a] ?? 0;
     const tb = t[b] ?? 0;
     const cut = a !== b && this.cut[b] === 1;
+    this.held = cut;
     const f = a === b || cut || tb <= ta ? 0 : (at - ta) / (tb - ta);
     for (let i = 0; i <= a; i++) if (this.cut[i] === 1) this.hop = Math.max(this.hop, t[i] ?? 0);
     const ao = a * 3;

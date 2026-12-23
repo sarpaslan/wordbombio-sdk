@@ -51,6 +51,7 @@ import {
   sameBytes,
   sameValues,
   settle,
+  turnTo,
   writeExact as writeKey,
   writeField,
   writeQ,
@@ -59,7 +60,7 @@ import {
 } from "./def.js";
 import { InputState } from "./input.js";
 import { atan2, KitState } from "./kit.js";
-import { Clock, Draw, GAP_MS, hopped, Trail } from "./trail.js";
+import { Clock, Draw, GAP_MS, hopped, SPAN_MS, Trail } from "./trail.js";
 import type { ClientEvents, ClientPort, ClientStats, ClientWorld, Ent, Input, Point, SpawnInit, StepWorld, WorldDef, WorldEntity } from "./types.js";
 
 const MISMATCH = "this world's definition differs from the one the app runs: the game was updated, so reload it";
@@ -1813,14 +1814,27 @@ class Client<D> implements ClientWorld<D> {
         vy = c.draw.vy;
         vz = c.draw.vz;
         let fi = -1;
+        let next = -1;
         for (let i = c.raw.n - 1; i >= 0; i--) {
           if (c.raw.stamp(i) * this.spec.stepMs <= drawAt) {
             fi = i;
             break;
           }
+          if (next < 0 || c.raw.stamp(i) < c.raw.stamp(next)) next = i;
+        }
+        let turn = 0;
+        if (fi >= 0 && next >= 0 && !k.computed && !c.draw.held) {
+          const end = c.raw.stamp(next) * this.spec.stepMs;
+          const span = end - c.raw.stamp(fi) * this.spec.stepMs;
+          turn = Math.max(0, 1 - (end - drawAt) / (span > GAP_MS ? SPAN_MS : span));
         }
         if (fi < 0 && c.raw.n > 0) fi = 0;
-        if (fi >= 0) for (let j = 0; j < k.fields.length; j++) v[3 + j] = c.raw.value(fi, 3 + j);
+        if (fi >= 0) {
+          for (let j = 0; j < k.fields.length; j++) {
+            v[3 + j] = c.raw.value(fi, 3 + j);
+            if (turn > 0 && k.fields[j]?.type === "angle") v[3 + j] = turnTo(v[3 + j] ?? 0, c.raw.value(next, 3 + j), turn);
+          }
+        }
       }
       if (k.computed) {
         const view = (c.calc ??= makeEnt(k, c.id, c.owner, c.parent));
@@ -1839,10 +1853,6 @@ class Client<D> implements ClientWorld<D> {
       }
       this.rehang(c, on);
       out.parent = on;
-      for (let j = 0; j < k.fields.length; j++) {
-        const f = k.fields[j];
-        if (f) out.fields[f.name] = v[3 + j] ?? 0;
-      }
       const tx = v[0] ?? 0;
       const ty = v[1] ?? 0;
       const tz = v[2] ?? 0;
@@ -1880,7 +1890,15 @@ class Client<D> implements ClientWorld<D> {
           sy = py + (sy - py) * f;
           sz = pz + (sz - pz) * f;
           at = out.tick + (at - out.tick) * f;
+          for (let j = 0; j < k.fields.length; j++) {
+            const a = k.fields[j];
+            if (a?.type === "angle") v[3 + j] = turnTo(out.fields[a.name] ?? 0, v[3 + j] ?? 0, f);
+          }
         }
+      }
+      for (let j = 0; j < k.fields.length; j++) {
+        const f = k.fields[j];
+        if (f) out.fields[f.name] = v[3 + j] ?? 0;
       }
       out.tick = at;
       c.shown[0] = sx;
