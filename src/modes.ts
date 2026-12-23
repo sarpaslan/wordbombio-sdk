@@ -358,6 +358,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private lane: HostWorld<D> | null = null;
   private keptBytes: Uint8Array | null = null;
   private keeping: Uint8Array | null = null;
+  private lastKept: Uint8Array | null = null;
   private keepAt = Number.NEGATIVE_INFINITY;
   private lateOpen: boolean;
   private lateAsks = 0;
@@ -611,6 +612,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     const frame = byteFrame(`k ${this.key}`, body);
     if (!this.ctx.link.budget.fits(frame.length, now) || !this.ctx.link.send(frame)) return;
     this.keeping = null;
+    this.lastKept = body;
     this.keepAt = now;
   }
 
@@ -987,6 +989,11 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     }
     if (reason === "seat") return;
     const code = reason === "limited" || reason === "busy" || reason === "full" ? "RATE_LIMITED" : "INVALID";
+    if (kind === "keep" && code === "RATE_LIMITED") {
+      this.keeping ??= this.lastKept;
+      this.keepAt = this.ctx.clock.now();
+      if (reason !== "full") return;
+    }
     if (kind === "bytes" || kind === "keep") {
       this.report(code, `the server dropped ${kind === "bytes" ? "a byte frame" : "kept bytes"} (${reason})`);
       return;
@@ -1020,6 +1027,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private reopen(frame: Record<string, unknown>): void {
     if (!this.open) return;
     this.live = true;
+    this.keeping ??= this.lastKept;
     for (const slot of [this.stateDoc, ...this.views.values()]) {
       slot.full = true;
       slot.hold = 0;
@@ -1168,6 +1176,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.views.clear();
     this.queue.length = 0;
     this.keeping = null;
+    this.lastKept = null;
     this.forgetDetails();
     this.endScope(false);
     this.events.fire("close", { game: this, reason });

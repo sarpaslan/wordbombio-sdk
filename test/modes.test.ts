@@ -680,6 +680,21 @@ describe("HostedGame", () => {
     assert.equal(errors.length, 1, "a targeted event whose players left isn't an error");
   });
 
+  it("keeps bytes again that came too close together or right before the connection dropped", async (t) => {
+    const { net, errors, open } = await setup(t);
+    const game = open();
+    game.keep(new Uint8Array([7]));
+    net.push("drop", { k: "K1", kind: "keep", reason: "limited" });
+    for (let i = 0; i < 30; i++) t.mock.timers.tick(TICK);
+    assert.deepEqual(net.frames("keep").map((f) => f.b), [[7], [7]]);
+    await reconnect(t, net);
+    net.clear();
+    open();
+    for (let i = 0; i < 50; i++) t.mock.timers.tick(TICK);
+    assert.deepEqual(net.frames("keep").map((f) => f.b), [[7]]);
+    assert.deepEqual(errors, []);
+  });
+
   it("closes the game when the server says the room isn't hosted, and leaves prompt drops to the feed", async (t) => {
     const { net, games, open } = await setup(t);
     const game = open();
