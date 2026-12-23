@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createLane, hostWorld, joinWorld, type HostPort, type WorldDef } from "../src/world/index.js";
-import { DOWN_DELTA } from "../src/world/codec.js";
+import { DOWN_DELTA, DOWN_FIX } from "../src/world/codec.js";
 import { MOVER, near, pusher, rig, walk, walker, type Rig, type WalkData } from "./world-helpers.js";
 
 describe("world sync", () => {
@@ -26,6 +26,46 @@ describe("world sync", () => {
     assert.ok(near(seen.x, host.x, 0.02) && near(seen.z, host.z, 0.02));
     assert.equal(a.stats.fixes, 0);
   });
+
+  it("gives a player what they missed in the last frames before a quiet spell, without waking the world", () => {
+    let ticks = 0;
+    const sleeper = { ...walker, kinds: { ...walker.kinds, crate: { tick: () => void ticks++ } } };
+    for (const lost of [2, 3]) {
+      const r = rig(sleeper, [{ sid: "a", lag: 100 }, { sid: "b", lag: 100 }], 32);
+      r.host.spawn("crate");
+      r.run(2000);
+      const ran = ticks;
+      r.lane.drop("a", lost);
+      r.host.spawn("runner", { owner: "a" });
+      r.run(4000);
+      assert.ok(r.client("a").mine);
+      assert.equal(r.client("b").stats.syncs, 1);
+      assert.equal(ticks, ran);
+    }
+  });
+
+  for (const moving of [true, false]) {
+    it(`corrects a ${moving ? "moving" : "standing"} player again when the first correction is lost`, () => {
+      let eat = false;
+      const r = rig(walker, [{ sid: "a", lag: 100 }], 34, undefined, (port) => ({
+        ...port,
+        send(data, to) {
+          if (!eat || data[0] !== DOWN_FIX) return port.send(data, to);
+          eat = false;
+          return true;
+        },
+      }));
+      const e = r.host.spawn("runner", { owner: "a" });
+      r.run(4000);
+      const a = r.client("a");
+      a.input.set("move", { x: 0, y: moving ? 0.5 : 0 });
+      r.run(500);
+      eat = true;
+      r.host.set(e, { x: 9 });
+      r.run(3000);
+      assert.ok(near(a.mine?.x ?? 0, 9, 0.01), `at ${a.mine?.x}`);
+    });
+  }
 
   it("gives the exact state of an own entity spawned as the player's sync goes out", () => {
     const r = rig(walker, [{ sid: "a", lag: 100 }], 33);

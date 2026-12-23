@@ -91,6 +91,9 @@ const STUCK_MS = 5000;
 const SET_KEYS: readonly string[] = ["parent"];
 const SPAWN_KEYS: readonly string[] = ["owner", "parent", "zone"];
 const OWN_EXTRA = 4;
+const ECHO_MS = 1000;
+const ECHO_MAX = 16000;
+const FIX_MS = 1000;
 
 interface Held {
   frame: number;
@@ -117,6 +120,7 @@ interface HEnt {
   drive: Uint8Array | null;
   rest: boolean;
   fixDue: boolean;
+  again: boolean;
   by: { id: number; c: number; k: number } | null;
   reportTick: number;
   placed: number;
@@ -132,6 +136,8 @@ interface Audience {
   sids: Set<string>;
   n: number;
   known: Set<number>;
+  echoAt: number;
+  echoGap: number;
 }
 
 interface Player {
@@ -157,6 +163,9 @@ interface Player {
   extraAt: number[];
   sentAt: number[];
   stuckAt: number;
+  unsure: Map<HEnt, number>;
+  fixAt: number;
+  again: boolean;
 }
 
 interface Rec {
@@ -389,6 +398,9 @@ class Host<D> implements HostWorld<D> {
       extraAt: [],
       sentAt: [],
       stuckAt: Infinity,
+      unsure: new Map(),
+      fixAt: -Infinity,
+      again: false,
     };
     for (const e of this.ents.values()) if (e.me.owner === sid && !e.removed) p.ents.add(e);
     this.players.set(sid, p);
@@ -415,7 +427,7 @@ class Host<D> implements HostWorld<D> {
     const key = zoneKey(zones);
     let aud = this.audiences.get(key);
     if (!aud) {
-      aud = { key, zones: new Set(zones), sids: new Set(), n: 0, known: new Set() };
+      aud = { key, zones: new Set(zones), sids: new Set(), n: 0, known: new Set(), echoAt: Infinity, echoGap: ECHO_MS };
       for (const e of this.ents.values()) if (e.born && !e.removed && this.visible(e, aud)) aud.known.add(e.id);
       this.audiences.set(key, aud);
     }
@@ -540,6 +552,7 @@ class Host<D> implements HostWorld<D> {
       drive: null,
       rest: true,
       fixDue: false,
+      again: false,
       by,
       reportTick: -Infinity,
       placed: this.tick,
@@ -673,6 +686,7 @@ class Host<D> implements HostWorld<D> {
 
   private touch(e: HEnt, external: boolean): void {
     e.dirty = true;
+    e.again = false;
     this.dirty.add(e);
     this.keepDirty = true;
     this.wakeEnt(e);
@@ -817,6 +831,7 @@ class Host<D> implements HostWorld<D> {
     let back = Math.min(r.u8(), seen - late);
     const runs = r.u8();
     p.heard = this.port.now();
+    this.told(p, gen);
     if (seen > p.seen) p.seen = seen;
     p.back = back;
     const size = this.spec.inputSize;
@@ -859,6 +874,23 @@ class Host<D> implements HostWorld<D> {
       p.stalled = false;
       for (const e of p.ents) if (e.kind.controlled && e.kind.authority === "app") e.fixDue = true;
     }
+  }
+
+  private told(p: Player, gen: number): void {
+    for (const [e, due] of p.unsure) if (((gen - due) & 255) < 128) p.unsure.delete(e);
+    if (p.unsure.size > 0 && this.port.now() - p.fixAt >= FIX_MS) this.refix(p);
+  }
+
+  private refix(p: Player): void {
+    for (const e of p.unsure.keys()) {
+      if (e.removed || e.me.owner !== p.sid) p.unsure.delete(e);
+      else e.fixDue = e.again = true;
+    }
+    p.again = true;
+  }
+
+  private remindAt(p: Player): number {
+    return p.unsure.size > 0 && !p.again ? p.fixAt + 2 * FIX_MS : Infinity;
   }
 
   private claim(p: Player, r: Reader, gen: number): void {
@@ -917,6 +949,7 @@ class Host<D> implements HostWorld<D> {
     const gen = r.u8();
     const count = r.u8();
     p.heard = this.port.now();
+    this.told(p, gen);
     const spec = this.spec;
     for (let i = 0; i < count; i++) {
       const id = r.id();
@@ -1345,6 +1378,8 @@ class Host<D> implements HostWorld<D> {
     if (stall < Infinity) due = Math.min(due, Math.max(stall, next));
     if (this.flushDue()) due = Math.min(due, Math.max(now, this.lastFlush + this.interval));
     for (const p of this.players.values()) if (p.owed) due = Math.min(due, Math.max(p.syncAt + SYNC_GAP_MS, this.lastFlush + this.interval));
+    for (const p of this.players.values()) due = Math.min(due, this.remindAt(p));
+    for (const aud of this.audiences.values()) due = Math.min(due, aud.echoAt);
     if (this.keepDirty) due = Math.min(due, Math.max(now, this.lastKeep + KEEP_MS));
     if (due === Infinity) {
       this.timer?.();
@@ -1388,9 +1423,28 @@ class Host<D> implements HostWorld<D> {
         this.worldTick(this.tickRun);
       }
     }
+    for (const p of this.players.values()) if (now >= this.remindAt(p)) this.refix(p);
     if (this.flushDue() && now >= this.lastFlush + this.interval) this.flush();
+    for (const aud of this.audiences.values()) if (now >= aud.echoAt) this.echo(aud, now);
     if (this.keepDirty && now >= this.lastKeep + KEEP_MS) this.keepNow();
     this.schedule();
+  }
+
+  private reach(aud: Audience): string[] | undefined {
+    return aud.sids.size === this.players.size ? undefined : [...aud.sids];
+  }
+
+  private echo(aud: Audience, now: number): void {
+    const w = this.w.reset();
+    w.u8(DOWN_DELTA);
+    w.u8(aud.n + 1);
+    w.u16(this.tick);
+    if (this.sendPayload(w.finish(), this.reach(aud))) {
+      aud.n = (aud.n + 1) & 255;
+      aud.echoGap = Math.min(ECHO_MAX, aud.echoGap * 2);
+    }
+    aud.echoAt = now + aud.echoGap;
+    this.lastFlush = now;
   }
 
   private clampStamp(e: HEnt, T: number): void {
@@ -1637,10 +1691,12 @@ class Host<D> implements HostWorld<D> {
       before.push(aud.known);
       const built = deltas[i];
       if (!built) return;
-      if (this.sendPayload(built.payload, single && this.allJoinedIn(aud) ? undefined : [...aud.sids])) sent++;
+      if (this.sendPayload(built.payload, this.reach(aud))) sent++;
       else refused.push(aud);
       aud.n = (aud.n + 1) & 255;
       aud.known = built.known;
+      aud.echoGap = ECHO_MS;
+      aud.echoAt = now + ECHO_MS;
     });
     this.lastFlush = now;
     if (refused.length > 0 && sent === 0) {
@@ -1693,10 +1749,6 @@ class Host<D> implements HostWorld<D> {
     }
   }
 
-  private allJoinedIn(aud: Audience): boolean {
-    return aud.sids.size === this.players.size;
-  }
-
   private commit(e: HEnt, r: Rec, T: number): void {
     const unit = this.spec.unit;
     e.sentQ[0] = r.q[0];
@@ -1731,6 +1783,12 @@ class Host<D> implements HostWorld<D> {
     const frame = w.finish();
     if (!this.take(1, [p.sid], p) || !this.out(frame, [p.sid])) return;
     p.gen = gen;
+    if (!e.again) {
+      p.unsure.set(e, gen);
+      p.again = false;
+    }
+    e.again = false;
+    p.fixAt = this.port.now();
     e.fixDue = false;
     this.stats.fixes++;
   }
@@ -1787,6 +1845,7 @@ class Host<D> implements HostWorld<D> {
     p.needSync = false;
     p.owed = false;
     p.synced = true;
+    p.unsure.clear();
     p.syncAt = this.port.now();
     p.heard = p.syncAt;
     p.stalled = false;
@@ -1868,6 +1927,7 @@ class Host<D> implements HostWorld<D> {
         drive: null,
         rest: true,
         fixDue: k.controlled && owner !== "",
+        again: false,
         by: null,
         reportTick: -Infinity,
         placed: this.base,

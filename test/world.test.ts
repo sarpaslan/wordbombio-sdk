@@ -145,7 +145,7 @@ describe("world walk", () => {
     assert.ok(each < 16, `${each.toFixed(1)} bytes an upload`);
   });
 
-  it("sends nothing and keeps no timer when idle", () => {
+  it("sends one small frame every 16 seconds and nothing up when idle", () => {
     const r = rig(walker, [{ sid: "a", lag: 100, jitter: 50 }, { sid: "b", lag: 100 }]);
     r.host.spawn("runner", { owner: "a" });
     r.run(1500);
@@ -153,12 +153,17 @@ describe("world walk", () => {
     a.input.set("move", { x: 1, y: 0 });
     r.run(500);
     a.input.set("move", { x: 0, y: 0 });
-    r.run(4000);
-    const down = r.lane.stats.down;
-    const up = r.lane.stats.up;
-    r.run(10000);
-    assert.equal(r.lane.stats.down, down);
+    r.run(34000);
+    const { up } = r.lane.stats;
+    const { frames, bytes } = r.host.stats;
+    r.run(160000);
+    assert.equal(r.host.stats.frames - frames, 10);
+    assert.equal(r.host.stats.bytes - bytes, 40);
     assert.equal(r.lane.stats.up, up);
+    assert.equal(r.lane.pending(), 1);
+    r.host.leave("a");
+    r.host.leave("b");
+    r.run(3000);
     assert.equal(r.lane.pending(), 0);
   });
 
