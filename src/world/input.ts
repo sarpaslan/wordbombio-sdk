@@ -7,6 +7,7 @@ const MOUSE_DEADZONE = 12;
 const MOUSE_FULL = 90;
 const ARROWS = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
 const WASD = ["KeyW", "KeyS", "KeyA", "KeyD"];
+const MODIFIERS = { ctrlKey: ["ControlLeft", "ControlRight"], altKey: ["AltLeft", "AltRight"], metaKey: [] } as const;
 
 interface PointerLike {
   pointerId: number;
@@ -75,9 +76,10 @@ export class InputState implements WorldInput {
   private readonly holds = new Map<string, number>();
   private readonly latched = new Set<string>();
   private readonly keyHeld = new Map<string, boolean[]>();
-  private readonly pad: { x: number; y: number; on: boolean; id: number; ox: number; oy: number; mouse: boolean; mx: number; my: number } = {
+  private readonly pad: { x: number; y: number; pull: number; on: boolean; id: number; ox: number; oy: number; mouse: boolean; mx: number; my: number } = {
     x: 0,
     y: 0,
+    pull: 0,
     on: false,
     id: -1,
     ox: 0,
@@ -99,7 +101,7 @@ export class InputState implements WorldInput {
   get stick(): FloatingStick | null {
     const s = this.pad;
     if (!s.on || s.mouse) return null;
-    return { originX: s.ox, originY: s.oy, x: s.x, y: s.y, radius: STICK_RADIUS };
+    return { originX: s.ox, originY: s.oy, x: s.x, y: s.y, radius: STICK_RADIUS, pull: s.pull };
   }
 
   set(name: string, value: InputValue): void {
@@ -259,8 +261,9 @@ export class InputState implements WorldInput {
     const keyTarget = options.keyTarget === undefined ? (globalTarget("window") ?? target) : (options.keyTarget ?? target);
     const doc = globalTarget("document");
     const win = globalTarget("window");
+    const shortcut = (e: Event): boolean => Object.entries(MODIFIERS).some(([flag, own]) => field(e, flag) === true && !own.some((code) => codes.has(code)));
     const onKeyDown = (e: Event): void => {
-      if (e.defaultPrevented || editable(e.target) || field(e, "ctrlKey") === true || field(e, "metaKey") === true || field(e, "altKey") === true) return;
+      if (e.defaultPrevented || editable(e.target) || shortcut(e)) return;
       const code = field(e, "code");
       const list = typeof code === "string" ? codes.get(code) : undefined;
       if (!list) return;
@@ -303,6 +306,7 @@ export class InputState implements WorldInput {
       s.mouse = e.pointerType === "mouse" && this.aim !== null;
       s.x = 0;
       s.y = 0;
+      s.pull = 0;
       try {
         target.setPointerCapture?.(e.pointerId);
       } catch {
@@ -321,6 +325,7 @@ export class InputState implements WorldInput {
       let dx = e.clientX - s.ox;
       let dy = e.clientY - s.oy;
       const length = Math.sqrt(dx * dx + dy * dy);
+      s.pull = length / STICK_RADIUS;
       if (length > STICK_RADIUS) {
         dx = (dx / length) * STICK_RADIUS;
         dy = (dy / length) * STICK_RADIUS;

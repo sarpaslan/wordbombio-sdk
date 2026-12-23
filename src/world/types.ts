@@ -55,7 +55,7 @@ export interface StepWorld<D = unknown> {
   each(kind: string | null, fn: (entity: Ent) => unknown): void;
   position(entity: Ent, out?: Point): Point;
   tickOf(entity: Ent | number): number;
-  cue(name: string): void;
+  cue(name: string, entity?: Ent | number | null): void;
   spawn(kind: string, init?: SpawnInit): Ent | null;
   remove(target: Ent | number): void;
 }
@@ -219,6 +219,7 @@ export interface FloatingStick {
   readonly x: number;
   readonly y: number;
   readonly radius: number;
+  readonly pull: number;
 }
 
 export interface WorldInput {

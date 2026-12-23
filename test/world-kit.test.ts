@@ -137,6 +137,27 @@ describe("world kit", () => {
     assert.deepEqual([out[1], out[2]], [0, 0]);
   });
 
+  it("leaves keys with Ctrl, Alt or Cmd to the browser, except a Ctrl or Alt the game binds", () => {
+    const spec = makeSpec(walker);
+    const keys = new EventTarget();
+    const out = new Uint8Array(spec.inputSize);
+    const press = (code: string, held: object = {}) => {
+      const e = Object.assign(new Event("keydown", { cancelable: true }), { code, ...held });
+      keys.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    const plain = new InputState(spec, () => 0);
+    plain.bind(new EventTarget(), { keyTarget: keys });
+    assert.deepEqual([press("ControlLeft", { ctrlKey: true }), press("KeyD", { ctrlKey: true }), press("KeyD", { altKey: true })], [false, false, false]);
+    plain.unbindAll();
+    const sneaky = new InputState(spec, () => 0);
+    sneaky.bind(new EventTarget(), { keyTarget: keys, keys: { dash: ["ControlLeft"] } });
+    assert.deepEqual([press("ControlLeft", { ctrlKey: true }), press("KeyD", { ctrlKey: true }), press("KeyR", { ctrlKey: true })], [true, true, false]);
+    assert.deepEqual([press("KeyA", { ctrlKey: true, altKey: true }), press("KeyA", { metaKey: true })], [false, false]);
+    sneaky.sample(0, out, 0);
+    assert.deepEqual([out[0], out[1], out[2]], [1, 127, 0]);
+  });
+
   it("takes the keyboard back on every press, so keys work after touch, mouse or both", () => {
     const spec = makeSpec(walker);
     const input = new InputState(spec, () => 0);
@@ -257,16 +278,16 @@ describe("world directions", () => {
     assert.equal(stick(), null);
     const touch = (type: string, x: number, y: number) => surface.dispatchEvent(Object.assign(new Event(type), { pointerId: 5, pointerType: "touch", clientX: x, clientY: y }));
     touch("pointerdown", 100, 100);
-    assert.deepEqual(stick(), { originX: 100, originY: 100, x: 0, y: 0, radius: 56 });
+    assert.deepEqual(stick(), { originX: 100, originY: 100, x: 0, y: 0, radius: 56, pull: 0 });
     touch("pointermove", 105, 104);
     assert.equal(stick()?.x, 0, "inside the dead zone");
     touch("pointermove", 100, 128);
-    assert.deepEqual(stick(), { originX: 100, originY: 100, x: 0, y: 0.5, radius: 56 });
-    touch("pointermove", 100, 400);
-    assert.equal(stick()?.y, 1);
+    assert.deepEqual(stick(), { originX: 100, originY: 100, x: 0, y: 0.5, radius: 56, pull: 0.5 });
+    touch("pointermove", 100, 212);
+    assert.deepEqual([stick()?.y, stick()?.pull], [1, 2], "pull goes on past the rim, the stick doesn't");
     input.sample(0, out, 0);
     assert.deepEqual([out[1], out[2]], [0, 127]);
-    touch("pointerup", 100, 400);
+    touch("pointerup", 100, 212);
     assert.equal(stick(), null);
     const me = body(0, 0);
     walk(me, { x: 0, y: 1 }, 1 / 30);
