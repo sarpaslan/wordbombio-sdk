@@ -100,13 +100,18 @@ const add = (name, fn) => {
   if (typeof fn !== "function") throw new TypeError("wb.on takes a function");
   let set = listeners.get(name);
   if (!set) listeners.set(name, (set = new Set()));
-  const box = { fn };
-  set.add(box);
-  return () => { set.delete(box); };
+  set.add(fn);
+  if (isReady && current[name]) {
+    const seen = emitted.get(name);
+    queueMicrotask(() => { if (set.has(fn) && emitted.get(name) === seen) fn(...current[name]()); });
+  }
+  return () => { set.delete(fn); };
 };
+const emitted = new Map();
 const emit = (name, ...args) => {
-  for (const box of [...(listeners.get(name) || [])]) {
-    try { box.fn(...args); } catch (e) { console.error(e); }
+  emitted.set(name, (emitted.get(name) || 0) + 1);
+  for (const fn of [...(listeners.get(name) || [])]) {
+    try { fn(...args); } catch (e) { console.error(e); }
   }
 };
 const UNSENDABLE = /[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]/u;
@@ -253,11 +258,7 @@ const wb = {
   options: Object.freeze(Object.create(null)),
   app: Object.freeze({ id: "preview", name: "Preview" }),
   ready: null,
-  on(name, fn) {
-    const off = add(name, fn);
-    if (isReady && current[name]) fn(...current[name]());
-    return off;
-  },
+  on: add,
   once(name, fn) {
     let done = false;
     let off = null;

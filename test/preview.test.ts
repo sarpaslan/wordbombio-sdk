@@ -73,7 +73,7 @@ describe("preview", () => {
   it("runs a stand-in wb with one player", async () => {
     const code = await (await get("/_preview/wb.js")).text();
     assert.match(code, /"host":"\/_preview\/root\/scripts\/type-exports\.mjs","lag":120/);
-    const context = createContext({ console, performance });
+    const context = createContext({ console, performance, queueMicrotask });
     context.window = context;
     runInContext(code, context);
     const wb = context.wb;
@@ -86,11 +86,14 @@ describe("preview", () => {
     assert.equal(wb.player("s1").name, "You");
     assert.equal(wb.player("s9"), null);
     let players = 0;
-    const off = wb.once("players", (list: readonly unknown[]) => {
-      players = list.length;
+    const off = wb.on("players", (list: readonly unknown[]) => {
+      players += list.length;
+      off();
     });
+    wb.on("players", () => assert.fail("removed before its first value"))();
+    assert.equal(players, 0);
+    await Promise.resolve();
     assert.equal(players, 1);
-    off();
     assert.equal(wb.solves("APPLE", "PP"), true);
     assert.equal(wb.solves("APPLE", "AP", "ends"), false);
     assert.equal(await wb.avatar("s1"), null);
@@ -138,6 +141,7 @@ describe("preview", () => {
     const context = createContext({
       console,
       performance: { now: () => clock },
+      queueMicrotask,
       Math: Object.create(Math, { random: { value: random } }),
       setTimeout: (run: () => void, ms = 0) => later(run, ms, 0),
       clearTimeout: stop,
