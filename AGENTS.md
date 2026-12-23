@@ -1198,9 +1198,9 @@ const world = await wb.world(def);
 world.input.bind(canvas);
 world.on("mismatch", () => showMessage("This game was updated. Reload to play."));
 requestAnimationFrame(function frame(now) {
+  requestAnimationFrame(frame);
   world.update(now);
   draw(world.entities);
-  requestAnimationFrame(frame);
 });
 ```
 
@@ -1311,9 +1311,9 @@ How a stick moves an entity is your `step`'s. In `xz`, adding stick `x` to `+x` 
 Your client can still show its own state: `world.reconnecting` is true from when the page lost your process, or went a second without the frames it needs, until the world is whole again, `on("reconnecting")` fires when it starts and `on("resynced", { tick })` when it's over.
 
 **The client's world** from `wb.world`:
-- `update(now)` each frame, with the `requestAnimationFrame` time (or nothing for `performance.now()`), steps your own entities and places everything for this frame. `ready` turns true after the first full sync. `mismatch` is null, or the reason this client can't join (see The world file).
+- `update(now)` each frame, with the `requestAnimationFrame` time (or nothing for `performance.now()`), steps your own entities and places everything for this frame. Ask for the next frame first, as above, so one error in your drawing costs a frame and not the game. `ready` turns true after the first full sync. `mismatch` is null, or the reason this client can't join (see The world file).
 - `entities` lists what to draw this frame: `{ id, kind, owner, mine, parent, x, y, z, yaw, speed, tick, fields }`. `x`, `y` and `z` are world positions with any parent added, `yaw` is radians (see Directions) from the way it moves, kept while it stands still, `speed` its speed in units a second, `tick` the moment its picture shows, in ticks with fractions (other players' entities are drawn a little in the past, so draw a hazard at `entity.tick` when it has to line up with the one it hits; what your own entity rides on through `parent` is drawn at the moment its `step` reads it, so getting on and off moves nothing on the screen, and something your `step` picks up by setting its `parent` hangs on you at once), `mine` true for entities you own, and `fields` the kind's `fields` by name (never `own`). Another player's entity turns its `angle` fields smoothly from one update to the next, the short way round, like its position; its other fields change when an update shows. The objects are reused from frame to frame, so copy what you keep. `mine` is your first own entity and `get(id)` one of them; both are null while there's none.
-- `data` is the newest `world.data` your process set, parsed from its JSON, or `undefined` before the first sync and when your process set none. A new value is a new object, so compare it with the last one you saw to notice a change, like a level to rebuild. Shared code reads `w.data` as it was at the tick it steps, which can be a moment older.
+- `data` is the newest `world.data` your process set, parsed from its JSON, or `undefined` before the first sync and when your process set none. A new value is a new object, so compare it with the last one you saw to notice a change, like a level to rebuild. Shared code reads `w.data` as it was at the tick it steps, which can be a moment older. Entities are drawn a moment behind it: for a few frames after a new level, `world.entities` still holds other players' entities from the old one, with the old one's fields. Don't use such a field to look something up in the new level without checking that it's there (a checkpoint 8 in a level with 7), or your frame throws.
 - `on("add" | "remove", entity)`, `on("cue", { entity, name, mine })` (your own at once, others at the time they happened on screen, and never one that waited over about 1.5 seconds for a page that wasn't drawing, like a hidden tab), `on("undo", ...)` for a cue of yours your process's run didn't make, `on("sync")`, `on("mismatch", { reason })`, `on("reconnecting")`, `on("resynced", { tick })` (see Networking guarantees), `on("bytes")` and `on("error")`. `margin` is how far behind others are drawn, `stats` counts fixes, syncs and bytes, and `dispose()` stops it and its input.
 
 **Input.** `input.bind(element, { keys, keyTarget, aim, point })` plays from the keyboard and a pointer, and returns an unbind:

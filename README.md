@@ -245,10 +245,10 @@ const ctx = canvas.getContext("2d");
 const world = await wb.world(def);
 world.input.bind(canvas);
 requestAnimationFrame(function frame(now) {
+  requestAnimationFrame(frame);
   world.update(now);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   for (const e of world.entities) ctx.fillRect(canvas.width / 2 + e.x * 20 - 8, canvas.height / 2 + e.z * 20 - 8, 16, 16);
-  requestAnimationFrame(frame);
 });
 ```
 
