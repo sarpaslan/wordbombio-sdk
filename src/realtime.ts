@@ -9,6 +9,7 @@ const FAST_RETRY = 1000;
 const PAUSED_RETRY = 60000;
 const PING_MS = 15000;
 const PONG_WAIT = 10000;
+const READY_WAIT = 30000;
 const DEAD_CODE = 1006;
 const REQUEST_TIMEOUT = 8000;
 const SYLLABLE_MAX = 30;
@@ -86,6 +87,18 @@ export class Realtime extends Emitter<RealtimeEvents> {
     ws.onmessage = (ev) => this.receive(ev.data);
     ws.onerror = () => this.lost(ws, DEAD_CODE);
     ws.onclose = (ev) => this.lost(ws, ev.code);
+    this.expect(ws, READY_WAIT);
+  }
+
+  private expect(ws: WebSocket, ms: number): void {
+    if (this.silence) clearTimeout(this.silence);
+    this.silence = setTimeout(() => {
+      this.silence = null;
+      try {
+        ws.close();
+      } catch {}
+      this.lost(ws, DEAD_CODE);
+    }, ms);
   }
 
   private lost(ws: WebSocket, code: number): void {
@@ -124,13 +137,7 @@ export class Realtime extends Emitter<RealtimeEvents> {
     this.beat = setInterval(() => {
       if (this.ws !== ws || this.silence) return;
       this.send("ping", undefined);
-      this.silence = setTimeout(() => {
-        this.silence = null;
-        try {
-          ws.close();
-        } catch {}
-        this.lost(ws, DEAD_CODE);
-      }, PONG_WAIT);
+      this.expect(ws, PONG_WAIT);
     }, PING_MS);
   }
 

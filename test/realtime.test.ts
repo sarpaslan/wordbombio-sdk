@@ -96,6 +96,18 @@ describe("realtime connection", () => {
     rt.close();
   });
 
+  it("tries again when a connection opens and the server never says it's ready", (t) => {
+    const { rt, socket, downs } = setup(t);
+    socket.onclose?.({ code: 1006 });
+    t.mock.timers.tick(5_000);
+    assert.equal(FakeSocket.all.length, 2);
+    t.mock.timers.tick(30_000);
+    assert.equal(downs.length, 2);
+    t.mock.timers.tick(downs[1]?.retryInMs ?? 0);
+    assert.equal(FakeSocket.all.length, 3);
+    rt.close();
+  });
+
   for (const code of [4001, 4009]) {
     it(`stops reconnecting when another connection takes over (${code})`, (t) => {
       const { socket, downs } = setup(t);
