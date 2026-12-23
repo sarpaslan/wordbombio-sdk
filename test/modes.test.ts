@@ -2127,6 +2127,36 @@ describe("late join", () => {
     assert.deepEqual(errors, []);
   });
 
+  it("says nothing when the room closed before a change or the details reached it", async (t) => {
+    const { net, errors, open } = await setup(t);
+    const game = open({ started: true });
+    net.reply = () => ({ ok: false, reason: "room" });
+    game.on("stop", () => (game.lateJoin = false));
+    game.details = [{ label: "Rounds", value: 1 }];
+    const ending = game.end({ ranking: ["s1"] });
+    net.push("stop", { k: "K1" });
+    net.push("close", { k: "K1" });
+    await assert.rejects(ending, { code: "NOT_IN_ROOM", message: "game K1 is closed" });
+    assert.deepEqual(errors, []);
+  });
+
+  it("tells the room again when a change got no answer, but only the newest", async (t) => {
+    const { net, errors, open } = await setup(t);
+    const game = open();
+    const reply = net.reply;
+    net.reply = () => null;
+    game.lateJoin = false;
+    game.lateJoin = true;
+    game.lateJoin = false;
+    t.mock.timers.tick(8000);
+    await settle();
+    net.reply = reply;
+    t.mock.timers.tick(20_000);
+    await settle();
+    assert.deepEqual(net.frames("late").map((f) => f.on), [false, true, false, false]);
+    assert.equal(errors.length, 1);
+  });
+
   it("reports a refused change", async (t) => {
     const { net, open, errors } = await setup(t);
     net.reply = (t) => (t === "late" ? { ok: false, reason: "invalid" } : { ok: true });

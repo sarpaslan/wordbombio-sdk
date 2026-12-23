@@ -31,6 +31,7 @@ const MODE_OFF_MS = 60000;
 const KEEP_GAP_MS = 2200;
 const KEPT_WAIT_MS = 500;
 const DETAILS_MS = 1000;
+const LATE_RETRY_MS = 2000;
 const HOLD_MAX = 10_000;
 const OLD_SERVER = "the game server is too old for byte frames, so byte frames, kept bytes and worlds wait until it's updated";
 
@@ -359,6 +360,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private keeping: Uint8Array | null = null;
   private keepAt = Number.NEGATIVE_INFINITY;
   private lateOpen: boolean;
+  private lateAsks = 0;
   private noted: readonly MatchDetail[] = [];
   private notedAt = Number.NEGATIVE_INFINITY;
   private noting: (() => void) | null = null;
@@ -653,7 +655,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   }
 
   async end(result: MatchResult): Promise<void> {
-    if (!this.open) throw new WordBombError("NOT_IN_ROOM", `game ${this.key} is closed`);
+    if (!this.open) throw this.gone();
     if (!isObject(result)) throw invalid("end", "takes { ranking, outcome, scores }, and abort() ends a match with no results");
     const { outcome } = result;
     if (outcome !== undefined && outcome !== "win" && outcome !== "loss") throw invalid("outcome", 'is "win", "loss" or left out');
@@ -683,18 +685,23 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   }
 
   async abort(): Promise<void> {
-    if (!this.open) throw new WordBombError("NOT_IN_ROOM", `game ${this.key} is closed`);
+    if (!this.open) throw this.gone();
     await this.finish({ k: this.key, r: [] });
   }
 
-  private tellLateJoin(): void {
+  private tellLateJoin(again = false): void {
     if (!this.open || !this.live) return;
+    const ask = ++this.lateAsks;
     this.ctx.link.request("late", { k: this.key, on: this.lateOpen }).then(
       (reply) => {
-        if (reply.ok !== true) this.ctx.failed(refusal("lateJoin", reasonOf(reply)));
+        if (reply.ok !== true && this.open) this.ctx.failed(refusal("lateJoin", reasonOf(reply)));
       },
       (e: unknown) => {
-        if (!(e instanceof WordBombError && e.code === "GAME_SERVER_DOWN")) this.ctx.failed(e);
+        if (!this.open || ask !== this.lateAsks || (e instanceof WordBombError && e.code === "GAME_SERVER_DOWN")) return;
+        if (!again) this.ctx.failed(e);
+        this.ctx.clock.after(LATE_RETRY_MS, () => {
+          if (ask === this.lateAsks) this.tellLateJoin(true);
+        });
       },
     );
   }
@@ -718,19 +725,25 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.ctx.link.request("details", { k: this.key, d: this.noted.map(({ label, value }) => ({ l: label, v: value })) }).then(
       (reply) => {
         const reason = reasonOf(reply);
-        if (reply.ok !== true && reason !== "stopped") this.ctx.failed(refusal("details", reason));
+        if (reply.ok !== true && reason !== "stopped" && this.open) this.ctx.failed(refusal("details", reason));
       },
       (e: unknown) => {
-        if (!(e instanceof WordBombError && e.code === "GAME_SERVER_DOWN")) this.ctx.failed(e);
+        if (this.open && !(e instanceof WordBombError && e.code === "GAME_SERVER_DOWN")) this.ctx.failed(e);
       },
     );
+  }
+
+  private gone(): WordBombError {
+    return new WordBombError("NOT_IN_ROOM", `game ${this.key} is closed`);
   }
 
   private async finish(body: Record<string, unknown>): Promise<void> {
     if (this.noting) this.sendDetails();
     this.flush();
     const reply = await this.ctx.link.request("end", body);
-    if (reply.ok !== true) throw refusal("end", reasonOf(reply));
+    if (reply.ok === true) return;
+    if (!this.open) throw this.gone();
+    throw refusal("end", reasonOf(reply));
   }
 
   private begin(): void {
