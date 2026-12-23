@@ -327,6 +327,57 @@ describe("world networking: the app process", () => {
     assert.equal(log.doubles, 0);
   });
 
+  it("runs input on time after the app was down for half a second", () => {
+    const net = new Net(runners(newLog()), { seed: 34, ...spawner() });
+    const a = net.add("a", { lag: 80 });
+    net.advance(6000);
+    net.host?.spawn("crate", { x: 3 });
+    net.advance(300);
+    net.crash();
+    net.advance(500);
+    net.revive(true);
+    net.advance(1000);
+    a.world.input.set("move", { x: -1, y: 0 });
+    net.advance(400);
+    const host = net.host;
+    assert.ok(host);
+    assert.ok(a.world.tick <= host.tick + 2, `the page is at tick ${a.world.tick}, the app at ${host.tick}`);
+  });
+
+  it("lets a refused page in once the app runs the same world, with that world's data", () => {
+    const now = runners(newLog());
+    const net = new Net<WalkData>({ ...now, cues: ["old"] }, { seed: 35, setup: (host) => void (host.data = { bounds: { r: 9 } }) });
+    const a = net.add("a", { lag: 80 }, now);
+    const b = net.add("b", { lag: 80 });
+    net.advance(1500);
+    assert.ok(a.world.mismatch && b.world.data);
+    net.crash();
+    net.advance(500);
+    net.revive(false, now);
+    net.advance(2000);
+    assert.ok(a.world.ready && a.world.mismatch === null);
+    assert.ok(b.world.mismatch);
+  });
+
+  it("forgets the old world's data when the new one has none", () => {
+    let first = true;
+    const net = new Net(runners(newLog()), {
+      seed: 36,
+      setup: (host) => {
+        if (first) host.data = { bounds: { r: 9 } };
+        first = false;
+      },
+    });
+    const a = net.add("a", { lag: 80 });
+    net.advance(1500);
+    assert.ok(a.world.data);
+    net.crash();
+    net.advance(1500);
+    net.revive(false);
+    net.advance(2000);
+    assert.equal(a.world.data, undefined);
+  });
+
   it("refuses a page running an older world definition and never runs its commands", () => {
     const log = newLog();
     const old = runners(log);
@@ -415,6 +466,42 @@ describe("world networking: bad networks", () => {
     assert.equal(a.world.stats.syncs, 2);
     assert.equal(a.world.stats.corrections, 0);
     assert.deepEqual(problems(net), []);
+  });
+
+  it("keeps its player moving through two losses within two seconds", () => {
+    const net = new Net(runners(newLog()), { seed: 83, ...spawner() });
+    const a = net.add("a", { lag: 80 });
+    const b = net.add("b", { lag: 80 });
+    net.advance(3500);
+    for (const p of [a, b]) p.world.input.set("move", { x: 1, y: 0 });
+    net.advance(1000);
+    for (let i = 0; i < 2; i++) {
+      net.cut("a", 110, false);
+      net.advance(500);
+    }
+    let x = a.world.mine?.x ?? 0;
+    for (let i = 0; i < 40; i++) {
+      net.advance(48);
+      const next = a.world.mine?.x ?? 0;
+      assert.ok(next > x, `frame ${i}: ${x} to ${next}`);
+      x = next;
+    }
+  });
+
+  it("never steps its player back when the link gets slower for good", () => {
+    const net = new Net(runners(newLog()), { seed: 84, join: (host, sid) => void host.spawn("runner", { owner: sid, x: -100 }) });
+    const a = net.add("a", { lag: 40 });
+    net.advance(1500);
+    a.world.input.set("move", { x: 1, y: 0 });
+    net.advance(1000);
+    net.setFault("a", { lag: 400 });
+    let x = a.world.mine?.x ?? 0;
+    for (let i = 0; i < 1500; i++) {
+      net.advance(16);
+      const next = a.world.mine?.x ?? 0;
+      assert.ok(next > x - 0.01, `frame ${i}: ${x} to ${next}`);
+      x = next;
+    }
   });
 
   for (const speed of [undefined, 6.4]) {

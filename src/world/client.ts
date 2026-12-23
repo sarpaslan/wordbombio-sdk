@@ -240,6 +240,7 @@ class Client<D> implements ClientWorld<D> {
   private offline = false;
   private appDown = false;
   private wantSync = false;
+  private adrift = false;
   private missedAt = Infinity;
   private slowUntil = -Infinity;
   private everSynced = false;
@@ -326,11 +327,13 @@ class Client<D> implements ClientWorld<D> {
     if (this.disposed) return;
     if (!online) {
       this.appDown = true;
+      this.adrift = true;
       this.offline = true;
       this.lose();
       return;
     }
     this.appDown = false;
+    this.refused = false;
     this.wantSync = true;
     this.askAt = -Infinity;
   }
@@ -495,7 +498,11 @@ class Client<D> implements ClientWorld<D> {
   }
 
   private delta(r: Reader): void {
-    if (!this.synced || this.missedAt !== Infinity) return;
+    if (!this.synced) return;
+    if (this.missedAt !== Infinity) {
+      this.frameAt = this.port.now();
+      return;
+    }
     r.u8();
     const n = r.u8();
     if (n !== ((this.lastN + 1) & 255)) {
@@ -855,13 +862,15 @@ class Client<D> implements ClientWorld<D> {
     if (shape !== this.spec.shape) {
       if (!this.refused) {
         this.refused = true;
-        this.refusal = MISMATCH;
         this.synced = false;
+        if (this.refusal) return;
+        this.refusal = MISMATCH;
         this.bus.emit("mismatch", { reason: MISMATCH });
         this.bus.emit("error", new Error(MISMATCH));
       }
       return;
     }
+    this.refusal = null;
     if (source !== this.spec.source && !this.warned) {
       this.warned = true;
       console.warn("[wordbomb world] the app runs a different world definition; restart the app to load the new one");
@@ -874,7 +883,7 @@ class Client<D> implements ClientWorld<D> {
       const json = r.str();
       data = { tick, value: json ? JSON.parse(json) : undefined };
     }
-    const same = this.synced && T >= this.seen && this.wclock.now(now) - T * this.spec.stepMs < OFFLINE_MS;
+    const same = this.synced && !this.adrift && T >= this.seen && this.wclock.now(now) - T * this.spec.stepMs < OFFLINE_MS;
     const count = r.varint();
     const keep = new Set<number>();
     const listed: CEnt[] = [];
@@ -961,7 +970,7 @@ class Client<D> implements ClientWorld<D> {
     this.frameAt = now;
     this.offline = this.appDown;
     this.gen = gen;
-    if (data) this.dataVersions = [data];
+    this.dataVersions = data ? [data] : [];
     if (this.ct > (same ? Math.max(T, Math.floor(this.clockTick(now))) : T) + 2) this.restart();
     const base = Math.max(last, T - Math.ceil(LATE_MS / this.spec.stepMs));
     this.ack = base;
@@ -974,6 +983,7 @@ class Client<D> implements ClientWorld<D> {
     this.showFresh(now);
     this.stats.syncs++;
     this.wantSync = false;
+    this.adrift = false;
     this.everSynced = true;
     this.frameTick = T;
     this.bus.emit("sync", { tick: T });
@@ -1169,7 +1179,10 @@ class Client<D> implements ClientWorld<D> {
       let next = Math.max(this.ct, this.ack) + 1;
       if (Number.isFinite(target)) {
         if (next < target - 6) next = target;
-        if (next > target + 2) continue;
+        if (next > target + 2) {
+          for (const c of this.own) this.keepPrev(c);
+          continue;
+        }
       }
       this.ct = next;
       const bytes = this.scratch;
