@@ -113,7 +113,7 @@ export class Lobby {
 
 export class RoomRegistry {
   private readonly seats = new Map<string, SeatHandle>();
-  private readonly rejoins = new Set<ReturnType<typeof setTimeout>>();
+  private readonly rejoins = new Map<string, ReturnType<typeof setTimeout>>();
   private queue: Promise<unknown> = Promise.resolve();
   private epoch = 0;
 
@@ -167,12 +167,15 @@ export class RoomRegistry {
   }
 
   async leave(roomId: string): Promise<void> {
-    await this.seats.get(normalizeId(roomId))?.room.leave();
+    const id = normalizeId(roomId);
+    clearTimeout(this.rejoins.get(id));
+    this.rejoins.delete(id);
+    await this.seats.get(id)?.room.leave();
   }
 
   async leaveAll(): Promise<void> {
     this.epoch++;
-    for (const timer of this.rejoins) clearTimeout(timer);
+    for (const timer of this.rejoins.values()) clearTimeout(timer);
     this.rejoins.clear();
     await Promise.all(this.seated.map((room) => room.leave()));
   }
@@ -212,19 +215,20 @@ export class RoomRegistry {
       });
   }
 
-  private later(ms: number, fn: () => void): void {
+  private later(id: string, ms: number, fn: () => void): void {
+    clearTimeout(this.rejoins.get(id));
     const timer = setTimeout(() => {
-      this.rejoins.delete(timer);
+      this.rejoins.delete(id);
       fn();
     }, ms);
-    this.rejoins.add(timer);
+    this.rejoins.set(id, timer);
   }
 
   private recover(info: RestartInfo, opts: JoinOptions, attempt: number, epoch = this.epoch): void {
-    this.later(Math.min(RESTART_FIRST_DELAY * 2 ** attempt, RESTART_MAX_DELAY), () => {
+    this.later(info.roomId, Math.min(RESTART_FIRST_DELAY * 2 ** attempt, RESTART_MAX_DELAY), () => {
       if (this.seats.has(info.roomId)) return;
       this.serial(async () => this.seats.get(info.roomId)?.room ?? this.back(epoch, () => this.reconnect(info, opts), opts)).catch((e: unknown) => {
-        if (epoch !== this.epoch) return;
+        if (epoch !== this.epoch || this.rejoins.has(info.roomId)) return;
         const code = e instanceof WordBombError ? e.code : null;
         if (attempt + 1 >= RESTART_ATTEMPTS || (code && RESTART_FATAL.has(code))) this.ctx.failed(e);
         else this.recover(info, opts, attempt + 1, epoch);
@@ -233,7 +237,7 @@ export class RoomRegistry {
   }
 
   private rejoin(id: string, opts: JoinOptions, attempt: number, epoch = this.epoch): void {
-    this.later(Math.min(REJOIN_DELAY * 2 ** attempt, RESTART_MAX_DELAY), () => {
+    this.later(id, Math.min(REJOIN_DELAY * 2 ** attempt, RESTART_MAX_DELAY), () => {
       if (this.seats.has(id)) return;
       this.ctx
         .canSeat()
@@ -242,7 +246,7 @@ export class RoomRegistry {
           return this.serial(async () => this.seats.get(id)?.room ?? this.back(epoch, () => this.connectById(id, opts), opts));
         })
         .catch((e: unknown) => {
-          if (epoch !== this.epoch) return;
+          if (epoch !== this.epoch || this.rejoins.has(id)) return;
           const code = e instanceof WordBombError ? e.code : null;
           if (attempt + 1 < RESTART_ATTEMPTS && code && REJOIN_PASSING.has(code)) this.rejoin(id, opts, attempt + 1, epoch);
           else this.ctx.failed(e);
@@ -253,7 +257,7 @@ export class RoomRegistry {
   private async back(epoch: number, connect: () => Promise<ColyseusRoom<RawState>>, opts: JoinOptions): Promise<GameRoom> {
     if (epoch !== this.epoch) throw new WordBombError("JOIN_FAILED", "the bot left its rooms before this one came back");
     const raw = await connect();
-    if (epoch === this.epoch) return this.adopt(raw, opts);
+    if (epoch === this.epoch) return this.adopt(raw, opts, true);
     raw.leave().catch(() => {});
     throw new WordBombError("JOIN_FAILED", "the bot left its rooms before this one came back");
   }
@@ -284,7 +288,8 @@ export class RoomRegistry {
     throw new WordBombError("JOIN_FAILED", `room ${info.roomId} is coming back under another id, trying again`);
   }
 
-  private async adopt(raw: ColyseusRoom<RawState>, rejoinWith: JoinOptions): Promise<GameRoom> {
+  private async adopt(raw: ColyseusRoom<RawState>, rejoinWith: JoinOptions, returning = false): Promise<GameRoom> {
+    let settled = false;
     let restart: RestartInfo | null = null;
     const seat = GameRoom.open(raw, {
       ...this.ctx,
@@ -298,11 +303,12 @@ export class RoomRegistry {
       if (this.seats.get(room.id) === seat) this.seats.delete(room.id);
       if (!this.ctx.rejoin) return;
       if (reason === "restart" && restart) this.recover(restart, rejoinWith, 0);
-      else if (reason === "disconnected") this.rejoin(room.id, rejoinWith, 0);
+      else if (reason === "disconnected" && (settled || !returning)) this.rejoin(room.id, rejoinWith, 0);
     });
     seat.announce();
     await seat.settled(SETTLE_TIMEOUT);
-    if (!room.isOpen) throw new WordBombError("JOIN_FAILED", `room ${room.id} closed right after joining`);
+    settled = room.isOpen;
+    if (!settled) throw new WordBombError("JOIN_FAILED", `room ${room.id} closed right after joining`);
     return room;
   }
 }

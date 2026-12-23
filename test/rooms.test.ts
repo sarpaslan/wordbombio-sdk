@@ -141,6 +141,28 @@ describe("seated rooms", () => {
     assert.deepEqual(errors, []);
   });
 
+  it("keeps one line of tries for a room that drops the bot again right after each rejoin", async (t) => {
+    const { raws, errors, seat, step, joins } = setup(t);
+    await seat("ABCD");
+    raws[0]?.drop(1006);
+    for (let i = 0; i < 120; i++) {
+      await step(1000);
+      raws.at(-1)?.drop(1006);
+      await settle();
+    }
+    assert.ok(joins() <= 11, `${joins()} joins`);
+    assert.ok(errors.length <= 1);
+  });
+
+  it("doesn't come back to a dropped room the app left while the bot waited to rejoin", async (t) => {
+    const { rooms, raws, seat, step, joins } = setup(t);
+    await seat("ABCD");
+    raws[0]?.drop(1006);
+    await rooms.leave("ABCD");
+    await step(120_000);
+    assert.equal(joins(), 1);
+  });
+
   it("stops rejoining at once when the room is gone", async (t) => {
     const { rooms, raws, plan, errors, seat, step } = setup(t);
     await seat("ABCD");
