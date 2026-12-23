@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.15.1 - 2026-12-23
+
+### Fixed
+
+- A page uploads no more than usual once something a player pushed lies still. It used to send about twice as much until that entity was gone.
+
 ## 5.15.0 - 2026-12-23
 
 ### Added
