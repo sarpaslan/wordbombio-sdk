@@ -22,6 +22,9 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 Worlds:
 
+- A page that missed the last frame before everything went quiet no longer waits for its own entity, a removal or `world.data` until something moves. A quiet world sends an empty 4-byte frame, every 16 seconds at most.
+- A correction that gets lost on the way is sent again.
+- When the frame budget runs out with several zones, all of them slow down and take turns, instead of the same players missing frames over and over.
 - Another player whose connection stalled no longer shoots across the screen when it comes back. They walk to their place at a bit over twice their own speed, in kinds with a `speed` too.
 - A page that missed a frame or two turned `ready` false or stopped its own player. It plays on now, and `reconnecting` turns true only after a second.
 - After a stall, a page sent its waiting input so fast that the server dropped part of it. It sends less often while nothing gets through.
