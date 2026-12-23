@@ -172,6 +172,17 @@ describe("client bundles", () => {
     await assert.rejects(packBundle(await folder(t, files)), /file list is \d+ bytes, the limit is 65536/);
   });
 
+  it("passes a refused login on as it is instead of calling the server unreachable", async (t) => {
+    const dir = await folder(t, { "index.html": "" });
+    const session = fakeSession();
+    const refused = new WordBombError("RATE_LIMITED", "login: too fast", 429, 2000);
+    session.refresh = () => Promise.reject(refused);
+    t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 401 }));
+    await assert.rejects(bundlePublisher(session)(dir), (e) => e === refused);
+    t.mock.method(globalThis, "fetch", async () => Promise.reject(new TypeError("fetch failed")));
+    await assert.rejects(bundlePublisher(session)(dir), /could not reach .*: fetch failed/);
+  });
+
   it("uploads only what the server doesn't have, and waits out the hourly upload limit", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
     const dir = await folder(t, { "index.html": "v0" });

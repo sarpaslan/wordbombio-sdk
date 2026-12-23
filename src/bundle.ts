@@ -116,6 +116,7 @@ async function call(session: Session, url: string, init: RequestInit): Promise<R
     }
     return res;
   } catch (e) {
+    if (e instanceof WordBombError) throw e;
     throw new WordBombError("HTTP", `could not reach ${url}: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
