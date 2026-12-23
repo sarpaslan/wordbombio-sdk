@@ -162,6 +162,44 @@ describe("world scene", () => {
     assert.ok(ma && pa && near(ma.parent ?? 0, plat.id, 0));
   });
 
+  it("lets a player the app stops go quiet, without the whole world again", () => {
+    const def: WorldDef = {
+      kinds: {
+        runner: {
+          fields: { n: "int", done: "flag" },
+          step(me) {
+            if (!me.done) me.n = Number(me.n) + 1;
+          },
+        },
+      },
+    };
+    const r = rig(def, [{ sid: "a", lag: 80 }], 55);
+    const me = r.host.spawn("runner", { owner: "a" });
+    r.run(2000);
+    r.host.set(me, { done: 1 });
+    r.run(1000);
+    const { stats } = r.client("a");
+    const { uploads, syncs } = stats;
+    r.run(4000);
+    assert.equal(stats.syncs, syncs);
+    assert.ok(stats.uploads - uploads <= 1, `${stats.uploads - uploads} uploads`);
+  });
+
+  it("moves a computed platform every frame for someone without an entity", () => {
+    const def: WorldDef = { kinds: { platform: { at: (me, tick) => void (me.x = tick / 10) } } };
+    const r = rig(def, [{ sid: "a", lag: 60, jitter: 10 }], 54);
+    const plat = r.host.spawn("platform");
+    r.run(3000);
+    const seen = r.client("a").get(plat.id);
+    assert.ok(seen);
+    let last = seen.x;
+    r.lane.frame(() => {
+      assert.ok(seen.x > last && seen.x < last + 0.1, `${last} to ${seen.x}`);
+      last = seen.x;
+    });
+    r.run(1000);
+  });
+
   it("shows a spawn from step at once and swaps in the app's entity", () => {
     const def: WorldDef = {
       input: { place: "button" },

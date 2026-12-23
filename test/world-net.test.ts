@@ -557,13 +557,18 @@ describe("world networking: bad networks", () => {
     net.advance(1500);
     a.world.input.set("move", { x: 1, y: 0 });
     net.advance(1000);
+    const from = { ...(a.world.mine ?? { x: 0, tick: 0 }) };
+    net.advance(500);
+    const mine = a.world.mine;
+    assert.ok(mine);
+    const pace = (mine.x - from.x) / (mine.tick - from.tick);
     net.setFault("a", { lag: 400 });
-    let x = a.world.mine?.x ?? 0;
+    let { x } = mine;
     for (let i = 0; i < 1500; i++) {
       net.advance(16);
-      const next = a.world.mine?.x ?? 0;
-      assert.ok(next > x - 0.01, `frame ${i}: ${x} to ${next}`);
-      x = next;
+      assert.ok(mine.x > x - 0.01, `frame ${i}: ${x} to ${mine.x}`);
+      assert.ok(Math.abs(mine.x - from.x - pace * (mine.tick - from.tick)) < 0.01, `frame ${i}: drawn at ${mine.x} for tick ${mine.tick}`);
+      ({ x } = mine);
     }
   });
 

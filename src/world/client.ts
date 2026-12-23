@@ -211,6 +211,7 @@ class Client<D> implements ClientWorld<D> {
   private ack = -Infinity;
   private ct = -Infinity;
   private acc = 0;
+  private paused = false;
   private lastNow = -1;
   private readonly ringTick: Float64Array;
   private readonly ringSeen: Float64Array;
@@ -1058,6 +1059,10 @@ class Client<D> implements ClientWorld<D> {
     out[2] = (c.prev[2] ?? 0) + (me.z - (c.prev[2] ?? 0)) * a + (c.err[2] ?? 0);
   }
 
+  private drawnTick(): number {
+    return this.paused ? this.ct : this.ct - 1 + this.alpha();
+  }
+
   private alpha(): number {
     const a = this.acc / this.spec.stepMs;
     return a < 0 ? 0 : a > 1 ? 1 : a;
@@ -1168,8 +1173,12 @@ class Client<D> implements ClientWorld<D> {
     const stepMs = this.spec.stepMs;
     const target = Math.floor(this.clockTick(now));
     if (this.own.length === 0) {
-      if (Number.isFinite(target)) this.ct = Math.max(this.ct, target);
-      this.acc = 0;
+      if (Number.isFinite(target)) {
+        const at = Math.max(this.ct + this.alpha(), this.clockTick(now));
+        this.ct = Math.floor(at);
+        this.acc = (at - this.ct) * stepMs;
+      }
+      this.paused = false;
       this.input.untap();
       return;
     }
@@ -1197,10 +1206,12 @@ class Client<D> implements ClientWorld<D> {
         if (next < target - 6) next = target;
         if (next > target + 2) {
           for (const c of this.own) this.keepPrev(c);
+          this.paused = true;
           continue;
         }
       }
       this.ct = next;
+      this.paused = false;
       const bytes = this.scratch;
       if (this.offline) {
         bytes.set(this.neutralBytes.subarray(0, size));
@@ -1878,7 +1889,7 @@ class Client<D> implements ClientWorld<D> {
     if (c.pred && c.me) {
       const p = this.pos;
       this.render(c, p);
-      out.tick = this.ct - 1 + this.alpha();
+      out.tick = this.drawnTick();
       lx = p[0] ?? 0;
       ly = p[1] ?? 0;
       lz = p[2] ?? 0;
@@ -1897,7 +1908,7 @@ class Client<D> implements ClientWorld<D> {
       c.ride += ((c.under === frameId ? 1 : 0) - c.ride) * (1 - this.glideKeep);
       const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs + c.ride * (REMOTE_SMOOTH_MS + c.clock.behind());
       let at = drawAt > -Infinity ? drawAt / this.spec.stepMs : out.tick;
-      if (k.computed) at = this.ct + this.alpha();
+      if (k.computed) at = this.drawnTick() + 1;
       let src = 0;
       let cut = false;
       let on = c.parent;
@@ -1960,7 +1971,7 @@ class Client<D> implements ClientWorld<D> {
           const f = k.fields[j];
           if (f) view[f.name] = v[3 + j] ?? 0;
         }
-        this.compute(view, k, this.ct + this.alpha());
+        this.compute(view, k, this.drawnTick() + 1);
         v[0] = view.x;
         v[1] = view.y;
         v[2] = view.z;
@@ -2080,7 +2091,7 @@ class Client<D> implements ClientWorld<D> {
           c.placing = true;
           this.place(old, now, dt, frameId);
           c.placing = false;
-          const f = 1 - this.alpha() - (this.ct - left.tick);
+          const f = left.tick - this.drawnTick();
           ex = old.wx - left.at.x + left.slip.x * f;
           ey = old.wy - left.at.y + left.slip.y * f;
           ez = old.wz - left.at.z + left.slip.z * f;

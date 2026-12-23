@@ -24,6 +24,9 @@ Worlds:
 
 - A page that missed the last frame before everything went quiet no longer waits for its own entity, a removal or `world.data` until something moves. A quiet world sends an empty 4-byte frame, every 16 seconds at most.
 - A correction that gets lost on the way is sent again.
+- A player your process places or stops, who then stands still, no longer sends input again and again for 2 seconds and then loads the whole world once more.
+- Someone without an entity, like a spectator, sees kinds with an `at` move every frame, not once per tick.
+- `tick` of a player's own entity matches where it is drawn while their page waits for the app to catch up.
 - When the frame budget runs out with several zones, all of them slow down and take turns, instead of the same players missing frames over and over.
 - Another player whose connection stalled no longer shoots across the screen when it comes back. They walk to their place at a bit over twice their own speed, in kinds with a `speed` too.
 - A page that missed a frame or two turned `ready` false or stopped its own player. It plays on now, and `reconnecting` turns true only after a second.
