@@ -50,7 +50,7 @@ const RANK_WORDS = 100;
 const POOL_SEED = 1;
 const FRAME_MS = 16;
 const SECOND_MS = 1000;
-const LIMITS: AppLimits = { frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
+const LIMITS: AppLimits = { details: 4, frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
 
 export interface TestPlayer {
   name: string;

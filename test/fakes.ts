@@ -13,7 +13,7 @@ export interface Frame {
   at: number;
 }
 
-export const LIMITS = { frames: 30, events: 40, bytes: 98_304, seatBytes: 32_768, seatFrames: 30, appFrames: 400, appBytes: 196_608, appEgress: 2_097_152, appSends: 10_000, rooms: 16, stateMax: 65_000, viewMax: 8_192, eventMax: 8_192, frameMax: 163_840, controlMax: 32_768, controlBytes: 131_072, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
+export const LIMITS = { details: 4, frames: 30, events: 40, bytes: 98_304, seatBytes: 32_768, seatFrames: 30, appFrames: 400, appBytes: 196_608, appEgress: 2_097_152, appSends: 10_000, rooms: 16, stateMax: 65_000, viewMax: 8_192, eventMax: 8_192, frameMax: 163_840, controlMax: 32_768, controlBytes: 131_072, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
 
 const toggles = new WeakMap<Session, (next: Partial<Capabilities>) => void>();
 

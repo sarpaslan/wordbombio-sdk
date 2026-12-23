@@ -4,7 +4,7 @@ export type { AnswerOptions, ChatMessage, FindOptions, GameRoom, GameRoomEvents,
 export type { WatchedRoom, WatchedRoomEvents } from "./watched.js";
 export type { EmitOptions, HostedBytes, HostedGame, HostedGameClosed, HostedGameEvents, HostedInput, HostedLanguagesChange, HostedOptionsChange, HostedPlayer, HostedPlayerChange, HostedPlayerEvent, HostedSubmit, MatchResult, ModeDef, ModeHandler } from "./modes.js";
 export type { HostWorld, WorldDef } from "./world/index.js";
-export type { OptionChoice, OptionDef, OptionDefs, OptionLabel, OptionValues } from "./options.js";
+export type { MatchDetail, OptionChoice, OptionDef, OptionDefs, OptionLabel, OptionValues } from "./options.js";
 export type { FedPrompt, FedQuestion, FedSyllable, FeedMatch, PromptAsk, PromptFeeder, PromptsDef } from "./prompts.js";
 export type { LanguageDef, LetterCase, WordCheck, WordChecker } from "./language.js";
 export type { Countdown, Eliminated, Finished, GameEnd, GameStart, Heal, Hurt, LeaveReason, Miss, MissReason, PlayerEvent, PodiumEntry, RoomClosed, RoomRef, SharedRoomEvents, Solve } from "./feed.js";

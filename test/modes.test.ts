@@ -2115,3 +2115,35 @@ describe("late join", () => {
     assert.match(String(errors[0]), /lateJoin/);
   });
 });
+
+describe("match details", () => {
+  const level = (value: string) => [{ label: { en: "Level reached", fr: "Niveau atteint" }, value }];
+
+  it("tells the room each time, again after a reconnect, and starts every match with none", async (t) => {
+    const { net, open, errors } = await setup(t);
+    const game = open({ started: true, match: 1 });
+    game.details = level("1-2");
+    const told = [{ k: "K1", d: [{ l: { en: "Level reached", fr: "Niveau atteint" }, v: "1-2" }] }];
+    assert.deepEqual(net.frames("details"), told);
+    assert.throws(() => {
+      game.details = [{ label: "Level", value: "x".repeat(33) }];
+    }, isCode("INVALID", /^details\[0\]\.value /));
+    net.clear();
+    await reconnect(t, net);
+    net.push("open", { k: "K1", locale: "en-US", started: true, match: 1, players: [ANN, BOB] });
+    assert.deepEqual(net.frames("details"), told);
+    net.push("stop", { k: "K1", match: 1 });
+    net.push("start", { k: "K1", match: 2 });
+    assert.deepEqual(game.details, []);
+    await settle();
+    assert.deepEqual(errors, []);
+  });
+
+  it("stays quiet on a game server that doesn't know them", async (t) => {
+    const { net, open, errors } = await setup(t, { limits: { details: 0 } });
+    open({ started: true, match: 1 }).details = level("1-1");
+    await settle();
+    assert.deepEqual(net.frames("details"), []);
+    assert.deepEqual(errors, []);
+  });
+});

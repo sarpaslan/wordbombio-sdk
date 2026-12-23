@@ -3,6 +3,11 @@ import { record } from "./util.js";
 
 export type OptionLabel = string | Readonly<Record<string, string>>;
 
+export interface MatchDetail {
+  readonly label: OptionLabel;
+  readonly value: OptionLabel | number | boolean;
+}
+
 export type OptionChoice = string | { readonly value: string; readonly label?: OptionLabel; readonly seats?: { readonly min?: number; readonly max?: number } };
 
 export type OptionDef =
@@ -31,6 +36,7 @@ const LOOSE_JOINER = /\u200d(?:(?<!\p{Extended_Pictographic}[\ufe0f\p{Emoji_Modi
 const FIRST_MARK = /^[\p{Mn}\p{Me}]/u;
 const MARK_RUN = /[\p{Mn}\p{Me}]{5}/u;
 const OPTIONS_MAX = 8;
+const DETAILS_MAX = 4;
 const LABEL_MAX = 32;
 const LANGUAGES_MAX = 24;
 const CHOICES_MIN = 2;
@@ -81,6 +87,18 @@ function labelOf(value: unknown, path: string): OptionLabel {
     out[language] = text(label, `${path}.${language}`);
   }
   return out;
+}
+
+export function detailsOf(value: unknown): readonly MatchDetail[] {
+  if (!Array.isArray(value) || value.length > DETAILS_MAX) throw invalid("details", `is a list of up to ${DETAILS_MAX} { label, value }`);
+  const out = value.map((raw: unknown, i) => {
+    const path = `details[${i}]`;
+    if (!isObject(raw)) throw invalid(path, "is { label, value }");
+    const v = raw.value;
+    if (typeof v === "number" && !Number.isFinite(v)) throw invalid(`${path}.value`, "is a finite number");
+    return Object.freeze({ label: labelOf(raw.label, `${path}.label`), value: typeof v === "number" || typeof v === "boolean" ? v : labelOf(v, `${path}.value`) });
+  });
+  return Object.freeze(out);
 }
 
 function seatsOf(value: unknown, path: string): { min?: number; max?: number } | undefined {

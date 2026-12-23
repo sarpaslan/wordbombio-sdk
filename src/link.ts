@@ -42,8 +42,9 @@ const CLOSES: Record<number, { outcome: Outcome; error?: [code: ErrorCode, text:
 
 const LIMIT_KEYS = ["frames", "events", "bytes", "seatBytes", "seatFrames", "appFrames", "appBytes", "appEgress", "appSends", "rooms", "stateMax", "viewMax", "eventMax", "frameMax", "controlMax", "controlBytes", "checkMs", "logPatches", "logBytes", "targets"] as const;
 const BYTE_KEYS = ["byteFrames", "byteMax", "inFrames", "inMax", "keepMax"] as const;
+const NEW_KEYS = ["details"] as const;
 
-export type AppLimits = Record<(typeof LIMIT_KEYS)[number] | (typeof BYTE_KEYS)[number], number>;
+export type AppLimits = Record<(typeof LIMIT_KEYS)[number] | (typeof BYTE_KEYS)[number] | (typeof NEW_KEYS)[number], number>;
 
 const limit = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;
 
@@ -61,13 +62,17 @@ function limitsOf(value: unknown): AppLimits | null {
     if (told.length && !limit(n)) return null;
     limits[key] = told.length ? (n as number) : 0;
   }
+  for (const key of NEW_KEYS) {
+    const n = r[key];
+    limits[key] = limit(n) ? n : 0;
+  }
   return limits;
 }
 
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
 function sameLimits(a: AppLimits | null, b: AppLimits): boolean {
-  return !!a && [...LIMIT_KEYS, ...BYTE_KEYS].every((key) => a[key] === b[key]);
+  return !!a && [...LIMIT_KEYS, ...BYTE_KEYS, ...NEW_KEYS].every((key) => a[key] === b[key]);
 }
 
 export const sizeOf = (frame: string | Uint8Array) => (typeof frame === "string" ? Buffer.byteLength(frame) : frame.length);

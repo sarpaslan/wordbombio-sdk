@@ -4,7 +4,7 @@ import { Emitter } from "./emitter.js";
 import { invalid, refusal, WordBombError } from "./errors.js";
 import { byteFrame, type AppLimits, type AppLink, type LinkBytes } from "./link.js";
 import type { AppBudget } from "./pace.js";
-import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
+import { detailsOf, type MatchDetail, ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
 import { Window, WINDOW_MS } from "./pace.js";
 import { applyPatch, Differ, isObject, type Patch } from "./patch.js";
 import { reasonOf } from "./realtime.js";
@@ -357,6 +357,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private keeping: Uint8Array | null = null;
   private keepAt = Number.NEGATIVE_INFINITY;
   private lateOpen: boolean;
+  private noted: readonly MatchDetail[] = [];
 
   static open<S extends object, V extends object, O extends OptionDefs, D>(key: string, frame: Record<string, unknown>, ctx: HostedContext): { game: HostedGame<S, V, O, D>; handle: HostedHandle } {
     const game = new HostedGame<S, V, O, D>(key, frame, ctx);
@@ -439,6 +440,17 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (on === this.lateOpen) return;
     this.lateOpen = on;
     this.tellLateJoin();
+  }
+
+  get details(): readonly MatchDetail[] {
+    return this.noted;
+  }
+
+  set details(next: readonly MatchDetail[]) {
+    const details = detailsOf(next);
+    if (!this.running) throw new WordBombError("INVALID", `game ${this.key}: details belong to a match, and none is running`);
+    this.noted = details;
+    this.tellDetails();
   }
 
   get state(): S {
@@ -676,6 +688,19 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.ctx.link.request("late", { k: this.key, on: this.lateOpen }).then(
       (reply) => {
         if (reply.ok !== true) this.ctx.failed(refusal("lateJoin", reasonOf(reply)));
+      },
+      (e: unknown) => {
+        if (!(e instanceof WordBombError && e.code === "GAME_SERVER_DOWN")) this.ctx.failed(e);
+      },
+    );
+  }
+
+  private tellDetails(): void {
+    if (!this.open || !this.live || !this.ctx.link.limits?.details) return;
+    this.ctx.link.request("details", { k: this.key, d: this.noted.map(({ label, value }) => ({ l: label, v: value })) }).then(
+      (reply) => {
+        const reason = reasonOf(reply);
+        if (reply.ok !== true && reason !== "stopped") this.ctx.failed(refusal("details", reason));
       },
       (e: unknown) => {
         if (!(e instanceof WordBombError && e.code === "GAME_SERVER_DOWN")) this.ctx.failed(e);
@@ -983,6 +1008,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.setOptions(frame.o);
     if ((frame.lj !== 0) !== this.lateOpen) this.tellLateJoin();
     this.track(started, match);
+    if (this.running && this.noted.length) this.tellDetails();
   }
 
   private track(started: boolean, match: number | null): void {
@@ -998,6 +1024,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.running = started;
     if (started) {
       this.used.clear();
+      this.noted = [];
       this.events.fire("start", { game: this });
       return;
     }
