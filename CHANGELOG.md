@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.10.3 - 2026-12-23
+
+### Fixed
+
+- Another player's `angle` fields turn smoothly from one update to the next, the short way round, like their position. They changed only when an update showed, so a camera looking through someone's eyes turned in steps.
+
 ## 5.10.2 - 2026-12-23
 
 ### Fixed
