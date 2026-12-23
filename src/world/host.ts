@@ -30,6 +30,7 @@ import {
 } from "./codec.js";
 import {
   decodeInput,
+  doubts,
   FINE,
   LATE_MS,
   makeEnt,
@@ -38,6 +39,7 @@ import {
   neutral,
   numValue,
   packInput,
+  Q16,
   loops,
   parentOf,
   positionOf,
@@ -84,6 +86,8 @@ const SYNC_GAP_MS = 2000;
 const WIRE_AGE = 0x7000;
 const PAUSE_MS = 40;
 const EXTRA = 2;
+const SET_KEYS: readonly string[] = ["parent"];
+const SPAWN_KEYS: readonly string[] = ["owner", "parent", "zone"];
 const OWN_EXTRA = 4;
 
 interface Held {
@@ -238,6 +242,7 @@ class Host<D> implements HostWorld<D> {
 
   constructor(def: WorldDef<D>, private readonly port: HostPort) {
     this.spec = makeSpec(def);
+    for (const doubt of doubts(def)) this.warn(doubt);
     if (typeof def.size === "number" && def.size > this.spec.unit * FINE) console.warn(`[wordbomb world] size ${def.size} is past ${this.spec.unit * FINE}, where positions, kept as 32-bit floats, start moving in steps coarser than unit ${this.spec.unit}; keep the world inside that or use a bigger unit`);
     this.kit = new KitState(this.spec);
     this.input = makeInput(this.spec);
@@ -305,6 +310,34 @@ class Host<D> implements HostWorld<D> {
     const e = this.ents.get(id);
     return e && !e.removed ? e.me.parent : null;
   };
+
+  private warn(text: string, about = text): void {
+    let known = said.get(this.spec.def);
+    if (!known) said.set(this.spec.def, (known = new Set()));
+    if (known.has(about)) return;
+    known.add(about);
+    console.warn(`[wordbomb world] ${text}`);
+  }
+
+  private settled(me: Ent, k: KindSpec, by: string, whose = ""): void {
+    const bad = settle(me, k);
+    if (bad) this.codeFailed(new RangeError(`${by}${whose && ` of "${whose}"`} set ${bad} of a "${k.name}" to something that isn't a finite number, like 0 / 0, so it became 0`));
+  }
+
+  private known(k: KindSpec, values: Record<string, unknown>, extra: readonly string[]): void {
+    for (const key in values) {
+      const v = values[key];
+      if (v === undefined || extra.includes(key) || (typeof v === "number" && k.slots.has(key))) continue;
+      const why = k.slots.has(key) ? `${key} is ${String(v)}, not a number` : `it has no field ${key}`;
+      this.warn(`a value given to a "${k.name}" was left out: ${why}`, `${k.name}.${key}`);
+    }
+  }
+
+  private edge(k: KindSpec, key: string, v: number): void {
+    const { unit, wide } = this.spec;
+    if (wide || Math.abs(v) <= (Q16 + 1) * unit) return;
+    this.warn(`${key} of a "${k.name}" is ${v}, past the ${Q16 * unit} that unit ${unit} reaches, so players see it stop there: give the world the size it needs${(k.slots.get(key) ?? 0) > 2 ? ', or use "int" for whole numbers' : ""}`, `${k.name}.${key} edge`);
+  }
 
   private codeFailed(err: unknown): void {
     const e = err instanceof Error ? err : new Error(String(err));
@@ -465,11 +498,12 @@ class Host<D> implements HostWorld<D> {
     const asked = typeof init.parent === "number" && init.parent > 0 ? init.parent : null;
     const parentId = asked !== null && loops(id, asked, this.up) ? null : asked;
     const me = makeEnt(k, id, owner, parentId);
+    this.known(k, init, SPAWN_KEYS);
     for (const key of k.keys) {
       const v = init[key];
       if (typeof v === "number") me[key] = v;
     }
-    settle(me, k);
+    this.settled(me, k, "world.spawn");
     const e: HEnt = {
       id,
       kind: k,
@@ -595,6 +629,7 @@ class Host<D> implements HostWorld<D> {
   set(target: Ent | number, values: Record<string, number | null>): void {
     const e = this.ent(target);
     if (!e) return;
+    this.known(e.kind, values, SET_KEYS);
     for (const [k, v] of Object.entries(values)) {
       if (k === "parent") {
         const p = typeof v === "number" && v > 0 ? v : null;
@@ -603,7 +638,7 @@ class Host<D> implements HostWorld<D> {
       }
       else if (e.kind.keys.includes(k) && typeof v === "number") e.me[k] = v;
     }
-    settle(e.me, e.kind);
+    this.settled(e.me, e.kind, "world.set");
     this.touch(e, true);
     this.schedule();
   }
@@ -905,6 +940,9 @@ class Host<D> implements HostWorld<D> {
       this.beginCall(next, e, null, t, t, 0, data);
       try {
         return Boolean(limit.call(k.def, e.me, next, this.sw));
+      } catch (err) {
+        this.codeFailed(err);
+        return false;
       } finally {
         this.call = null;
       }
@@ -974,7 +1012,7 @@ class Host<D> implements HostWorld<D> {
       this.codeFailed(err);
     }
     const busy = this.kit.busy;
-    settle(e.me, k);
+    this.settled(e.me, k, "step", k.name);
     if (refuseLoops(e.me, parentBefore, this.before, call, this.up, this.viewOf)) settle(e.me, k);
     if (call.contested && !e.refused && p) e.fixDue = true;
     e.refused = call.contested;
@@ -1005,7 +1043,7 @@ class Host<D> implements HostWorld<D> {
       const h = v.h;
       if (h.removed) continue;
       const k = h.kind;
-      settle(v.view, k);
+      this.settled(v.view, k, call.p ? "step" : "tick", call.me.kind);
       readValues(v.view, k, this.after);
       const n = v.n;
       let diff = v.parent !== v.view.parent;
@@ -1072,7 +1110,8 @@ class Host<D> implements HostWorld<D> {
       },
       cue: (name) => {
         const i = this.spec.cueIndex.get(name);
-        if (i !== undefined && this.call) this.call.cues |= 1 << i;
+        if (i === undefined) this.codeFailed(new RangeError(`w.cue("${name}"): the world's cues don't list it, so nobody gets it`));
+        else if (this.call) this.call.cues |= 1 << i;
       },
       spawn: (kind, init) => {
         const call = this.call;
@@ -1176,7 +1215,7 @@ class Host<D> implements HostWorld<D> {
       this.codeFailed(err);
     }
     const busy = this.kit.busy;
-    settle(e.me, k);
+    this.settled(e.me, k, "tick", k.name);
     if (refuseLoops(e.me, parentBefore, this.before, call, this.up, this.viewOf)) settle(e.me, k);
     this.endCall(call);
     if (e.me.parent !== parentBefore && loops(e.id, e.me.parent, this.up)) e.me.parent = parentBefore;
@@ -1331,7 +1370,11 @@ class Host<D> implements HostWorld<D> {
     for (let i = 0; i < k.fields.length; i++) {
       const fs = k.fields[i];
       if (!fs) continue;
-      f[i] = quantField(fs.type, numValue(e.me[fs.name]), grid);
+      const v = numValue(e.me[fs.name]);
+      f[i] = quantField(fs.type, v, grid);
+      if (fs.type === "u8") {
+        if (f[i] !== Math.round(v)) this.warn(`${fs.name} of a "${k.name}" is ${v} and a "u8" holds 0 to 255, so players get ${f[i]}: use "int"`, `${k.name}.${fs.name} u8`);
+      } else if (fs.type === "num") this.edge(k, fs.name, v);
       if (f[i] !== e.sentF[i] || !e.born) mask |= 1 << i;
     }
     let moved = false;
@@ -1341,6 +1384,7 @@ class Host<D> implements HostWorld<D> {
         const d = (q[i] ?? 0) - (e.sentQ[i] ?? 0);
         if (d !== 0) moved = true;
         if (d > 127 || d < -127) far = true;
+        if (Math.abs(q[i] ?? 0) >= Q16) this.edge(k, k.keys[i] ?? "", numValue(e.me[k.keys[i] ?? ""]));
       }
       if (!e.born) {
         moved = true;
@@ -1801,6 +1845,8 @@ class Host<D> implements HostWorld<D> {
     this.dataDirty = this.dataVersions.length > 0;
   }
 }
+
+const said = new WeakMap<object, Set<string>>();
 
 function zoneKey(zones: readonly number[]): string {
   return [...new Set(zones.filter((z) => Number.isInteger(z) && z > 0 && z < 256))].sort((a, b) => a - b).join(",");

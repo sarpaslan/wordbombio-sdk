@@ -183,6 +183,30 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
   };
 }
 
+export function doubts<D>(def: WorldDef<D>): string[] {
+  const out: string[] = [];
+  const range = (name: string, v: unknown, lo: number, hi: number, fallback: number): void => {
+    if (v === undefined || (typeof v === "number" && v >= lo && v <= hi)) return;
+    out.push(`${name} is ${String(v)}, not a number from ${lo} to ${hi}, so the world runs at ${clampInt(typeof v === "number" ? v : undefined, lo, hi, fallback)}`);
+  };
+  const above = (name: string, v: unknown, instead: string): void => {
+    if (v !== undefined && !(typeof v === "number" && v > 0)) out.push(`${name} is ${String(v)}, not a number above 0, so ${instead}`);
+  };
+  if (def.axes !== undefined && !["xy", "xz", "xyz"].includes(def.axes)) out.push(`axes is ${JSON.stringify(def.axes)}, not "xy", "xz" or "xyz", so the world runs in "xz"`);
+  range("tick", def.tick, 20, 60, 30);
+  range("rate", def.rate, 1, 30, 10);
+  range("up", def.up, 1, 30, 10);
+  above("unit", def.unit, "it's 1/128");
+  above("size", def.size, "it's left out");
+  if (def.cues && def.cues.length > 32) out.push(`cues lists ${def.cues.length} names, and a world has room for 32, so ${def.cues.slice(32).join(", ")} never fire`);
+  for (const [name, kind] of Object.entries(def.kinds)) {
+    if (kind.authority !== undefined && kind.authority !== "app" && kind.authority !== "player") out.push(`kind "${name}": authority is ${JSON.stringify(kind.authority)}, not "app" or "player", so it's "app"`);
+    for (const fn of ["step", "tick", "at", "limit"] as const) if (kind[fn] !== undefined && typeof kind[fn] !== "function") out.push(`kind "${name}": ${fn} is not a function, so it never runs`);
+    if (kind.speed !== Infinity) above(`kind "${name}": speed`, kind.speed, "it's left out");
+  }
+  return out;
+}
+
 function inputBytes(type: InputType, dims: number, wide: boolean): number {
   if (type === "stick") return 2;
   if (type === "point") return dims * (wide ? 4 : 2);
@@ -407,17 +431,21 @@ export function readExact(r: Reader, kind: KindSpec, i: number): number {
   return kind.ints[i] ? r.i32() : r.f32();
 }
 
-export function settle(e: Ent, kind: KindSpec): void {
+export function settle(e: Ent, kind: KindSpec): string {
   const keys = kind.keys;
   const ints = kind.ints;
+  let bad = "";
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i] ?? "";
     const v = e[k];
     const n = ints[i] ? int32(numOf(v)) : Math.fround(numOf(v));
-    if (v !== n) e[k] = n;
+    if (v === n) continue;
+    if (typeof v === "number" && !Number.isFinite(v)) bad = k;
+    e[k] = n;
   }
   const p = e.parent;
   if (p !== null && (typeof p !== "number" || !Number.isFinite(p) || p <= 0)) e.parent = null;
+  return bad;
 }
 
 export function sameValues(a: Float64Array, b: Float64Array, size: number): boolean {

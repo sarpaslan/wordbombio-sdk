@@ -238,6 +238,50 @@ describe("world reads", () => {
   });
 });
 
+describe("world mistakes", () => {
+  it("names each mistake once, and says what to change", () => {
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (text: string) => warned.push(text);
+    const errors: string[] = [];
+    try {
+      const def: WorldDef = {
+        tick: 120,
+        cues: Array.from({ length: 33 }, (_, i) => `c${i}`),
+        kinds: {
+          runner: {
+            authority: "player",
+            fields: { score: "num", hp: "u8" },
+            limit: () => {
+              throw new Error("limit broke");
+            },
+            step(me) {
+              me.x += 0.1;
+            },
+          },
+          mob: {
+            tick(me, w) {
+              me.x = me.z / me.z;
+              w.cue("c32");
+            },
+          },
+        },
+      };
+      const r = rig(def, [{ sid: "a" }], 12, (host) => host.on("error", (e) => errors.push(e.message)));
+      r.host.spawn("mob", { x: 4 });
+      const e = r.host.spawn("runner", { owner: "a", score: 1200, hp: 300 });
+      r.host.set(e, { hpp: 3 });
+      r.run(2000);
+    } finally {
+      console.warn = warn;
+    }
+    const about = [/tick is 120, not a number from 20 to 60/, /33 names.*32, so c32/, /no field hpp/, /score of a "runner" is 1200, past.*size/, /hp of a "runner" is 300.*"int"/];
+    assert.deepEqual(about.filter((text) => warned.filter((w) => text.test(w)).length !== 1), []);
+    assert.equal(warned.length, about.length);
+    assert.deepEqual(errors.map((e) => /limit broke|tick of "mob" set x|w\.cue\("c32"\)/.exec(e)?.[0]).sort(), ["limit broke", 'tick of "mob" set x', 'w.cue("c32")']);
+  });
+});
+
 describe("world data size and mismatch", () => {
   it("warns once when world.data passes half of the kept limit", () => {
     const plain: WorldDef<{ solids: never[]; text: string }> = { kinds: { k: {} } };
