@@ -96,6 +96,10 @@ describe("preview", () => {
     assert.equal(await wb.avatar("s1"), null);
     assert.equal(wb.avatars, undefined);
     assert.equal(wb.asset, undefined);
+    assert.equal(wb.focused, true);
+    assert.throws(() => wb.alert("x".repeat(301)), /text of wb\.alert is 1 to 300 characters/);
+    assert.throws(() => wb.confirm("one\ntwo"), /no control/);
+    assert.equal(await wb.ask("Trade your \u{1f408}?"), null);
   });
 
   it("runs simulated players who join the world and wander", async () => {

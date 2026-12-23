@@ -109,7 +109,19 @@ const emit = (name, ...args) => {
     try { box.fn(...args); } catch (e) { console.error(e); }
   }
 };
-const textOf = (o) => (typeof o === "string" ? o : o && typeof o.text === "string" ? o.text : "");
+const UNSENDABLE = /[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]/u;
+const popupText = (what, v, max) => {
+  const t = typeof v === "string" ? v.trim() : "";
+  if (!t || [...t].length > max || UNSENDABLE.test(t)) throw new TypeError(what + " is 1 to " + max + " characters, with no control (newlines included), bidi or unpaired surrogate characters");
+  return t;
+};
+const textOf = (name, raw, needed = true) => {
+  const o = typeof raw === "string" ? { text: raw } : raw;
+  if (!o || typeof o !== "object") throw new TypeError("wb." + name + " takes the text or an object like { text }");
+  if (o.title !== undefined) popupText("title of wb." + name, o.title, 48);
+  for (const key of ["ok", "confirm", "cancel", "accept", "decline"]) if (o[key] !== undefined) popupText(key + " of wb." + name, o[key], 24);
+  return needed || o.text !== undefined ? popupText("text of wb." + name, o.text, 300) : "";
+};
 const current = {
   ready: () => [wb],
   state: () => [wb.state, null],
@@ -118,9 +130,11 @@ const current = {
   volume: () => [wb.volume],
   keys: () => [wb.keys],
   options: () => [wb.options, null],
+  focus: () => [wb.focused],
 };
 const wb = {
   version: 1,
+  focused: typeof document === "undefined" || document.hasFocus(),
   me,
   players: Object.freeze(roster),
   state: null,
@@ -252,14 +266,32 @@ const wb = {
   playLoop() {},
   stopLoop() {},
   setButtons(buttons) { bar(buttons); },
-  alert(o) { window.alert(textOf(o)); return Promise.resolve(); },
-  confirm(o) { return Promise.resolve(window.confirm(textOf(o))); },
-  ask(o) { console.info("[preview] wb.ask", textOf(o)); return Promise.resolve(null); },
-  pick(o) { console.info("[preview] wb.pick", o); return Promise.resolve(null); },
+  alert(o) { window.alert(textOf("alert", o)); return Promise.resolve(); },
+  confirm(o) { return Promise.resolve(window.confirm(textOf("confirm", o))); },
+  ask(o) { console.info("[preview] wb.ask", textOf("ask", o)); return Promise.resolve(null); },
+  pick(o) { textOf("pick", o, false); console.info("[preview] wb.pick", o); return Promise.resolve(null); },
   closePopup() {},
   profile(sid) { console.info("[preview] wb.profile", sid); },
 };
 let barEl = null;
+const keyed = new Map();
+const colorOf = (b) => (b.on ? "#3a7" : b.danger ? "#a33" : "#444");
+const typing = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+if (typeof document !== "undefined") {
+  const focus = (on) => {
+    if (wb.focused === on) return;
+    wb.focused = on;
+    emit("focus", on);
+  };
+  addEventListener("focus", () => focus(true));
+  addEventListener("blur", () => focus(false));
+  addEventListener("keydown", (e) => {
+    const el = keyed.get(e.code);
+    if (!el || e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+    e.preventDefault();
+    if (!e.repeat) el.click();
+  }, true);
+}
 const bar = (buttons) => {
   if (!Array.isArray(buttons)) throw new TypeError("wb.setButtons takes a list of buttons");
   if (typeof document === "undefined") return;
@@ -269,12 +301,13 @@ const bar = (buttons) => {
     document.body.appendChild(barEl);
   }
   barEl.replaceChildren();
+  keyed.clear();
   barEl.style.display = buttons.length ? "flex" : "none";
   const make = (b, onPick) => {
     const el = document.createElement("button");
     el.type = "button";
     el.title = String(b.label || b.id);
-    el.style.cssText = "display:flex;align-items:center;gap:4px;padding:4px 8px;border:0;border-radius:6px;cursor:pointer;color:#fff;background:" + (b.on ? "#3a7" : b.danger ? "#a33" : "#444");
+    el.style.cssText = "display:flex;align-items:center;gap:4px;padding:4px 8px;border:0;border-radius:6px;cursor:pointer;color:#fff;background:" + colorOf(b);
     if (typeof b.icon === "string" && (b.icon.includes("/") || b.icon.includes("."))) {
       const img = document.createElement("img");
       img.src = b.icon;
@@ -304,11 +337,16 @@ const bar = (buttons) => {
         setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }));
       }));
     } else {
-      barEl.appendChild(make(b, () => {
-        const on = b.on === undefined ? false : !b.on;
+      let on = b.on === true;
+      barEl.appendChild(make(b, (el) => {
+        if (b.on !== undefined) {
+          on = !on;
+          el.style.background = colorOf({ ...b, on });
+        }
         try { if (b.onClick) b.onClick(on); } catch (e) { console.error(e); }
       }));
     }
+    if (typeof b.key === "string") keyed.set(b.key, barEl.lastChild);
   }
 };
 wb.ready = Promise.resolve().then(() => {
