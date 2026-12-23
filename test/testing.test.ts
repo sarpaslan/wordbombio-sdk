@@ -762,6 +762,38 @@ describe("createTestGame with a world", () => {
     t.close();
   });
 
+  it("opens the game again after a restart with the players, the state, the views and the world it had", () => {
+    const def = { size: 100, kinds: { crate: { fields: { hp: "u8" as const } } } };
+    type State = { round: number };
+    const seen: unknown[] = [];
+    const t = createTestGame<State, { card: string }>(
+      (game) => {
+        seen.push([game.resumed, game.started, game.match, { ...game.state }, [...game.players.keys()].map((sid) => game.view(sid).card)]);
+        if (game.resumed) return;
+        game.on("start", () => {
+          game.state = { round: 3 };
+          game.view("s1", { card: "ace" });
+          game.world.spawn("crate", { x: 5, hp: 7 });
+        });
+      },
+      { world: def, players: [{ name: "Ann" }], lateJoin: false },
+    );
+    t.start();
+    t.advance(3000);
+    const at = t.now();
+    const back = t.restart();
+    assert.equal(t.game.isOpen, false);
+    assert.equal(back.now(), at);
+    assert.equal(back.game.lateJoin, false);
+    assert.deepEqual(seen[1], [true, true, 1, { round: 3 }, ["ace"]]);
+    assert.deepEqual(back.game.world.all("crate").map((e) => [e.x, e.hp]), [[5, 7]]);
+    assert.deepEqual(back.view("s1"), { card: "ace" });
+    back.advance(500);
+    assert.equal(back.client("s1").world.entities.length, 1);
+    assert.equal(back.join({ name: "Bob" }).sid, "s2");
+    assert.deepEqual([...t.errors, ...back.errors], []);
+  });
+
   it("types game.world.data and the client's data from the world definition", () => {
     interface Level {
       solids: { x: number; z: number; r: number }[];

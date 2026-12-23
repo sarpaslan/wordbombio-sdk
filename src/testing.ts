@@ -114,6 +114,7 @@ export interface TestGame<S extends object = Shape, V extends object = Shape, O 
   submit(sid: string, typed: string, verdict?: TestSubmit): void;
   view(sid: string): V | null;
   client(sid: string): TestWorldClient<D>;
+  restart(handler?: ModeHandler<S, V, O, D>): TestGame<S, V, O, D>;
   close(): void;
 }
 
@@ -187,7 +188,7 @@ function json(data: unknown): unknown {
 
 class TestHost<S extends object, V extends object, O extends OptionDefs, D> implements TestGame<S, V, O, D> {
   readonly game: HostedGame<S, V, O, D>;
-  private readonly clock = new ManualClock();
+  private readonly clock: ManualClock;
   private readonly options: ModeOptions;
   private readonly handle: HostedHandle;
   private readonly sent: TestEvent[] = [];
@@ -204,18 +205,28 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   private readonly trips = new Map<string, { ms: number; jitter: number; up: number; down: number; random: () => number }>();
   private readonly inbound = new Map<string, Window>();
   private lateJoin: boolean;
+  private kept: Uint8Array | null = null;
+  private shown: unknown;
 
-  constructor(handler: ModeHandler<S, V, O, D>, opts: TestGameOptions<O, D>) {
+  constructor(
+    private readonly handler: ModeHandler<S, V, O, D>,
+    private readonly opts: TestGameOptions<O, D>,
+    from: TestHost<S, V, O, D> | null = null,
+  ) {
     if (typeof handler !== "function") throw invalid("handler", "must be a function");
     if (opts.lateJoin !== undefined && typeof opts.lateJoin !== "boolean") throw invalid("lateJoin", "is true or false");
-    this.lateJoin = opts.lateJoin !== false;
+    this.clock = from?.clock ?? new ManualClock();
+    this.lateJoin = from ? from.lateJoin : opts.lateJoin !== false;
     if (opts.words !== undefined && !(opts.words instanceof FakeWords)) throw invalid("words", "is what createTestWords returned");
     if (opts.world !== undefined && (typeof opts.world !== "object" || opts.world === null)) throw invalid("world", "is the world definition your client's world.js exports");
     this.def = opts.world ? strictWorld(opts.world, (e) => this.fail(e)) : null;
     this.language = opts.language?.trim() || "en-US";
     this.options = ModeOptions.of(opts.options?.defs);
-    const values = this.options.merge(this.options.defaults, opts.options?.values ?? {});
-    this.match = opts.started === true ? 1 : 0;
+    const values = from ? from.game.options : this.options.merge(this.options.defaults, opts.options?.values ?? {});
+    this.match = from ? from.match : opts.started === true ? 1 : 0;
+    const started = from ? from.game.started : this.match > 0;
+    this.players = from?.players ?? 0;
+    const again = from ? { resume: true, state: { f: from.shown }, views: Object.fromEntries([...from.seen].map(([sid, f]) => [sid, { f }])) } : {};
     const link: GameLink = {
       limits: LIMITS,
       budget: new AppBudget(),
@@ -227,8 +238,8 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
         return Promise.resolve({ ok: true });
       },
     };
-    const players = (opts.players ?? []).map((player) => this.seat(player));
-    const opened = HostedGame.open<S, V, O, D>(KEY, { k: KEY, locale: this.language, started: this.match > 0, match: this.match, players, o: values, ...(this.lateJoin ? {} : { lj: 0 }) }, {
+    const players = from ? [...from.game.players.values()].map((p) => ({ s: p.sid, u: p.userId, n: p.name, l: p.language, sp: p.spectating ? 1 : 0, g: p.guest ? 1 : 0, lk: p.look })) : (opts.players ?? []).map((player) => this.seat(player));
+    const opened = HostedGame.open<S, V, O, D>(KEY, { k: KEY, locale: this.language, started, match: this.match, players, o: values, ...(this.lateJoin ? {} : { lj: 0 }), ...again }, {
       link,
       clock: this.clock,
       differ: new Differ(),
@@ -240,6 +251,10 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     });
     this.game = opened.game;
     this.handle = opened.handle;
+    if (from?.kept) this.handle.kept(from.kept);
+    this.kept = from?.kept ?? null;
+    this.shown = from?.shown;
+    if (from) for (const [sid, view] of from.seen) this.seen.set(sid, view);
     if (opts.words instanceof FakeWords) opts.words.follow(this.clock);
     attempt(
       () => {
@@ -356,6 +371,16 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     return client;
   }
 
+  restart(handler: ModeHandler<S, V, O, D> = this.handler): TestGame<S, V, O, D> {
+    this.answer();
+    if (!this.game.isOpen) throw new WordBombError("INVALID", "the test game is closed");
+    this.game.flush();
+    this.stopTicking();
+    this.handle.close("lost");
+    for (const sid of [...this.clients.keys()]) this.disconnect(sid);
+    return new TestHost<S, V, O, D>(handler, this.opts, this);
+  }
+
   close(): void {
     this.stopTicking();
     this.handle.close("closed");
@@ -435,6 +460,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
 
   private down(header: string, body: Uint8Array): void {
     const [kind = "", , to = ""] = header.split(" ");
+    if (kind === "k") this.kept = new Uint8Array(body);
     if (kind !== "b") return;
     for (const sid of to ? to.split(",") : [...this.clients.keys()]) {
       const client = this.clients.get(sid);
@@ -502,6 +528,8 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     const body = bytes.subarray(end + 1);
     if (kind === "e") this.sent.push({ name, data: body.length ? JSON.parse(body.toString()) : undefined, to: to ? to.split(",") : null });
     if (kind === "v") this.views(body);
+    if (kind === "f") this.shown = JSON.parse(body.toString());
+    if (kind === "p") this.shown = applyPatch(this.shown, list(JSON.parse(body.toString())) as Patch[]);
     return true;
   }
 
