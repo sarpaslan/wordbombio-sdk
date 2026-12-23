@@ -70,6 +70,24 @@ describe("world jumps", () => {
     }
   }
 
+  it("cuts each time the app moves a player who has stopped", () => {
+    const r = rig(world(10, 8, []), [{ sid: "a", lag: 60 }, { sid: "b", lag: 60 }], 31);
+    const one = r.host.spawn("runner", { owner: "a", x: 0, y: 0 });
+    r.run(1500);
+    r.client("a").input.set("move", 1);
+    r.run(500);
+    r.client("a").input.set("move", 0);
+    r.run(1000);
+    const seen: number[] = [];
+    r.lane.frame(() => seen.push(r.client("b").get(one.id)?.x ?? 0));
+    for (const x of [8, 13]) {
+      r.host.set(one, { x });
+      r.run(1000);
+      assert.ok(Math.abs((seen.at(-1) ?? 0) - x) < 0.1);
+    }
+    assert.deepEqual(seen.filter((x) => (x > 3.6 && x < 7.8) || (x > 8.2 && x < 12.8)), []);
+  });
+
   for (const rate of [1, 2, 4, 10, 30]) {
     it(`a kind at its full speed never cuts on a jittery link at rate ${rate}`, () => {
       const worst = (speed: number | undefined): number => {
