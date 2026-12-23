@@ -742,7 +742,7 @@ describe("HostedGame", () => {
 
   it("end flushes the state and asks the server to end", async (t) => {
     const { net, open } = await setup(t);
-    const game = open();
+    const game = open({ started: true });
     game.state.over = true;
     await game.end({ ranking: ["s2", "s1"] });
     assert.deepEqual(
@@ -761,7 +761,7 @@ describe("HostedGame", () => {
 
   it("sends a co-op outcome and the ranked players' scores", async (t) => {
     const { net, open } = await setup(t);
-    const game = open({ players: [ANN, BOB, CEM] });
+    const game = open({ started: true, players: [ANN, BOB, CEM] });
     await game.end({ ranking: new Set(["s3", "s1"]), outcome: "win", scores: { s1: 40, s3: -5, s2: 99 } });
     await game.end({ ranking: ["s1"], outcome: "loss", scores: new Map([["s1", 1_000_000_000], ["gone", 3]]) });
     await game.end({ ranking: [], outcome: "loss", scores: { s1: 2 } });
@@ -1685,6 +1685,18 @@ describe("the room's match counter", () => {
       net.frames("event").map((frame) => `${frame.n} ${JSON.stringify(frame.d)}`),
       ['match-over {"match":3}', 'left {"sid":"s1"}', 'hi {"sid":"s3"}', 'go {"match":4}'],
     );
+  });
+
+  it("doesn't end the new match with the old one's results when players are found gone", async (t) => {
+    const { net, open } = await setup(t);
+    const game = open({ started: true, match: 1 });
+    let refused: unknown;
+    game.on("leave", () => void game.end({ ranking: ["s1"] }).catch((e: unknown) => (refused = e)));
+    await reconnect(t, net);
+    open({ started: true, match: 2, players: [ANN] });
+    await settle();
+    assert.deepEqual(net.frames("end"), []);
+    assert.ok(isCode("INVALID", /no match is running/)(refused));
   });
 
   it("fires only start when the game wasn't in a match, and nothing when the match is the same", async (t) => {

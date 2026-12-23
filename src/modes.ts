@@ -365,6 +365,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private noted: readonly MatchDetail[] = [];
   private notedAt = Number.NEGATIVE_INFINITY;
   private noting: (() => void) | null = null;
+  private holding: (() => void) | null = null;
 
   static open<S extends object, V extends object, O extends OptionDefs, D>(key: string, frame: Record<string, unknown>, ctx: HostedContext): { game: HostedGame<S, V, O, D>; handle: HostedHandle } {
     const game = new HostedGame<S, V, O, D>(key, frame, ctx);
@@ -668,6 +669,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     const sc = scoresOf(result.scores, r);
     const hold = result.holdMs;
     if (hold !== undefined && (typeof hold !== "number" || !Number.isFinite(hold) || hold < 0 || hold > HOLD_MAX)) throw invalid("holdMs", `is how long the match goes on before its results show, 0 to ${HOLD_MAX} milliseconds`);
+    this.assertMatch("end");
     if (hold) await this.hold(hold);
     await this.finish({ k: this.key, r, ...(outcome ? { out: outcome } : {}), ...(sc ? { sc } : {}) });
   }
@@ -675,21 +677,41 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private hold(ms: number): Promise<void> {
     return new Promise((done, fail) => {
       let fired = false;
-      const cancel = this.ctx.clock.after(ms, () => {
+      const over = (): void => {
         fired = true;
+        cancel();
         this.timers.delete(stop);
+        if (this.holding === over) this.holding = null;
         done();
-      });
+      };
+      const cancel = this.ctx.clock.after(ms, over);
+      if (this.seatedCount() > 1) this.holding = over;
       const stop = (): void => {
         cancel();
+        if (this.holding === over) this.holding = null;
         if (!fired) fail(new WordBombError("INVALID", `game ${this.key}: the match stopped during end's holdMs, so these results weren't sent`));
       };
       this.timers.add(stop);
     });
   }
 
+  private assertMatch(what: string): void {
+    if (this.live && !this.running) throw refusal(what, "stopped");
+  }
+
+  private seatedCount(): number {
+    let n = 0;
+    for (const player of this.roster.values()) if (!player.spectating) n++;
+    return n;
+  }
+
+  private hurry(): void {
+    if (this.holding && this.seatedCount() < 2) this.holding();
+  }
+
   async abort(): Promise<void> {
     if (!this.open) throw this.gone();
+    this.assertMatch("end");
     await this.finish({ k: this.key, r: [] });
   }
 
@@ -1120,6 +1142,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       this.events.fire("join", { game: this, player });
     }
     this.relanguage();
+    this.hurry();
   }
 
   private leave(sid: string): void {
@@ -1131,6 +1154,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.events.fire("leave", { game: this, player });
     this.toWorld((world) => world.leave(sid));
     this.relanguage();
+    this.hurry();
   }
 
   private seatedLanguages(): readonly string[] {
