@@ -202,6 +202,7 @@ interface Queued {
 export interface GameLink {
   readonly limits: AppLimits | null;
   readonly budget: AppBudget;
+  readonly holds?: boolean;
   now(): number;
   send(frame: string | Uint8Array, bytes?: number, out?: number, sends?: number): boolean;
   request(t: string, body: Record<string, unknown>): Promise<Record<string, unknown>>;
@@ -670,11 +671,21 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     const hold = result.holdMs;
     if (hold !== undefined && (typeof hold !== "number" || !Number.isFinite(hold) || hold < 0 || hold > HOLD_MAX)) throw invalid("holdMs", `is how long the match goes on before its results show, 0 to ${HOLD_MAX} milliseconds`);
     this.assertMatch("end");
-    if (hold) await this.hold(hold);
-    await this.finish({ k: this.key, r, ...(outcome ? { out: outcome } : {}), ...(sc ? { sc } : {}) });
+    const body = { k: this.key, r, ...(outcome ? { out: outcome } : {}), ...(sc ? { sc } : {}) };
+    if (hold && !(await this.hold(hold, body))) return;
+    await this.finish(body);
   }
 
-  private hold(ms: number): Promise<void> {
+  private hold(ms: number, body: Record<string, unknown>): Promise<boolean> {
+    let kept = false;
+    if (this.live && this.ctx.link.holds) {
+      this.ctx.link.request("hold", body).then(
+        (reply) => {
+          kept = reply.ok === true;
+        },
+        () => {},
+      );
+    }
     return new Promise((done, fail) => {
       let fired = false;
       const over = (): void => {
@@ -682,14 +693,16 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
         cancel();
         this.timers.delete(stop);
         if (this.holding === over) this.holding = null;
-        done();
+        done(true);
       };
       const cancel = this.ctx.clock.after(ms, over);
       if (this.seatedCount() > 1) this.holding = over;
       const stop = (): void => {
         cancel();
         if (this.holding === over) this.holding = null;
-        if (!fired) fail(new WordBombError("INVALID", `game ${this.key}: the match stopped during end's holdMs, so these results weren't sent`));
+        if (fired) return;
+        if (kept) done(false);
+        else fail(new WordBombError("INVALID", `game ${this.key}: the match stopped during end's holdMs, so these results weren't sent`));
       };
       this.timers.add(stop);
     });

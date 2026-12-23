@@ -1687,6 +1687,20 @@ describe("the room's match counter", () => {
     );
   });
 
+  it("leaves its results with a game server that keeps them during a hold, so a match that stops then still has them", async (t) => {
+    const { net, open } = await setup(t);
+    open({ started: true });
+    net.reply = (type) => (type === "hello" ? { ok: true, rooms: 0, limits: LIMITS, now: Date.now(), hold: 1 } : { ok: true });
+    await reconnect(t, net);
+    const game = open({ started: true });
+    const done = game.end({ ranking: ["s2", "s1"], outcome: "win", holdMs: 5000 });
+    await settle();
+    assert.deepEqual(net.frames("hold"), [{ k: "K1", r: ["s2", "s1"], out: "win" }]);
+    net.push("stop", { k: "K1" });
+    await done;
+    assert.deepEqual(net.frames("end"), []);
+  });
+
   it("doesn't end the new match with the old one's results when players are found gone", async (t) => {
     const { net, open } = await setup(t);
     const game = open({ started: true, match: 1 });

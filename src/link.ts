@@ -162,6 +162,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
   private readonly hellos = new Window(HELLOS, HELLO_WINDOW_MS);
   private helloTimer: Timer | null = null;
   private offset = 0;
+  private keepsResults = false;
   private current: AppLimits | null = null;
   private readonly told = new Set<string>();
   private shares = 0;
@@ -182,6 +183,10 @@ export class AppLink extends Emitter<AppLinkEvents> {
       this.connect();
       if (this.allowed) this.emit("allowed", undefined);
     });
+  }
+
+  get holds(): boolean {
+    return this.keepsResults;
   }
 
   get allowed(): boolean {
@@ -406,6 +411,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
       this.ctx.failed(new WordBombError("INVALID", "the game server's hello reply had no limits, so the application can't send game frames until it does"));
       return;
     }
+    this.keepsResults = reply.hold === 1;
     if (!sameLimits(this.current, limits)) {
       this.current = limits;
       this.budget.limit(limits);
