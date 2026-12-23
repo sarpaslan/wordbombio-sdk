@@ -501,7 +501,7 @@ class Client<D> implements ClientWorld<D> {
 
   private delta(r: Reader): void {
     if (!this.synced) return;
-    if (this.missedAt !== Infinity) {
+    if (this.missedAt !== Infinity || this.adrift) {
       this.frameAt = this.port.now();
       return;
     }
@@ -981,6 +981,7 @@ class Client<D> implements ClientWorld<D> {
     this.gen = gen;
     this.dataVersions = data ? [data] : [];
     if (this.ct > (same ? Math.max(T, Math.floor(this.clockTick(now))) : T) + 2) this.restart();
+    this.reclaim();
     const base = Math.max(last, T - Math.ceil(LATE_MS / this.spec.stepMs));
     this.ack = base;
     if (this.lastSent > this.ack) this.lastSent = this.ack;
@@ -1010,9 +1011,6 @@ class Client<D> implements ClientWorld<D> {
     this.lastCmd = -Infinity;
     this.lastEffective = -Infinity;
     this.lastSent = -Infinity;
-    this.claimed = -Infinity;
-    this.claimId = 0;
-    this.claimKey = 0;
   }
 
   private readExact(r: Reader, k: KindSpec, out: Float64Array): number | null {
@@ -1038,10 +1036,14 @@ class Client<D> implements ClientWorld<D> {
     this.gen = gen;
     this.stats.fixes++;
     this.adopt(c, T, vals, parent, false);
+    this.reclaim();
     if (c.kind.authority === "player") {
       c.report = vals.slice(0, 3 + c.kind.fields.length);
       this.unackedAt = Infinity;
     }
+  }
+
+  private reclaim(): void {
     this.claimed = -Infinity;
     this.claimId = 0;
     this.claimKey = 0;
@@ -1596,6 +1598,7 @@ class Client<D> implements ClientWorld<D> {
 
   private upload(now: number, force: boolean): void {
     const resend = this.lastSent > this.ack && this.overdue(now);
+    if (resend) this.reclaim();
     const claim = this.claimed < this.lastCmd && (this.claimDue || this.claimId !== 0 || now - this.lastClaimAt >= CLAIM_MS);
     if (this.lastCmd <= this.lastSent && !force && !resend && !claim) return;
     if (!force && now - this.lastUpAt < this.upGap(now)) return;

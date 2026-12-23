@@ -532,6 +532,25 @@ describe("world networking: bad networks", () => {
     }
   });
 
+  it("puts a player who stopped between two losses where the app has them", () => {
+    const def: WorldDef<WalkData> = {
+      axes: "xz",
+      input: { move: "axis" },
+      kinds: { runner: { step: (me, input, w) => void (me.x += (typeof input.move === "number" ? input.move : 0) * 6.4 * w.dt) } },
+    };
+    const net = new Net(def, { seed: 85, ...spawner() });
+    const a = net.add("a", { lag: 80 });
+    net.advance(1500);
+    a.world.input.set("move", 1);
+    net.advance(500);
+    net.cut("a", 70, false);
+    net.advance(300);
+    a.world.input.set("move", 0);
+    net.cut("a", 340, false);
+    net.advance(6000);
+    assert.deepEqual(problems(net), []);
+  });
+
   it("never steps its player back when the link gets slower for good", () => {
     const net = new Net(runners(newLog()), { seed: 84, join: (host, sid) => void host.spawn("runner", { owner: sid, x: -100 }) });
     const a = net.add("a", { lag: 40 });
