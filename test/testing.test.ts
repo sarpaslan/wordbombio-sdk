@@ -90,7 +90,7 @@ describe("@wordbombio/sdk/testing", () => {
     assert.deepEqual(t.result, { ranking: ["s1", "s2"], scores: { s1: 5, s2: 3 } });
     t.start();
     t.change("s2", { spectating: true });
-    assert.equal(t.game.started, false);
+    assert.equal(t.result, "aborted");
     assert.equal(stops, 2);
   });
   it("plays a whole match of a mode on a manual clock", async () => {

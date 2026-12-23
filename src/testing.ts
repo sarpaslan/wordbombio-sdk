@@ -425,7 +425,9 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   }
 
   private stopEmpty(): void {
-    if (this.game.started && [...this.game.players.values()].every((p) => p.spectating)) this.handle.receive("stop", { k: KEY, match: this.match });
+    if (!this.game.started || [...this.game.players.values()].some((p) => !p.spectating)) return;
+    this.ended = "aborted";
+    this.handle.receive("stop", { k: KEY, match: this.match });
   }
 
   private fail(e: unknown): void {
