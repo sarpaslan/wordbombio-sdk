@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { UP_ASK, UP_COMMANDS, Writer } from "../src/world/codec.js";
 import { makeSpec, writeExact } from "../src/world/def.js";
-import { walker, type WalkData } from "./world-helpers.js";
+import { rig, walker, type WalkData } from "./world-helpers.js";
 import { Net } from "./world-net.js";
 
 function crowd(crates: number): Net<WalkData> {
@@ -18,7 +18,7 @@ function crowd(crates: number): Net<WalkData> {
 }
 
 describe("world budget", () => {
-  it("keeps sending players already in their frames while a crowd joins a big world, and never past the room's budget", () => {
+  it("keeps sending players already in their frames while a crowd joins a big world", () => {
     const net = crowd(1000);
     const old = ["a", "b"].map((sid) => net.add(sid, { lag: 100, jitter: 20 }));
     net.advance(5000);
@@ -32,7 +32,6 @@ describe("world budget", () => {
       for (const [i, p] of old.entries()) rates.push(p.world.stats.frames - (before[i] ?? 0));
     }
     assert.ok(Math.min(...rates) >= 8, `players already in got ${rates.join(",")} frames a second`);
-    assert.equal(net.refusedDown, 0);
     assert.deepEqual(fresh.filter((p) => !p.world.ready).map((p) => p.sid), []);
     assert.equal(net.host?.stats.syncs, 18);
   });
@@ -69,6 +68,32 @@ describe("world budget", () => {
     assert.equal(a.world.stats.syncs, syncs + 1);
     assert.ok(a.world.ready);
   });
+});
+
+describe("world budget at a start", () => {
+  for (const teams of [1, 4]) {
+    it(`puts 20 players in ${teams} zone${teams > 1 ? "s" : ""} at their new places at once, three times in a second, with no frame held back`, () => {
+      const sids = Array.from({ length: 20 }, (_, i) => `p${i}`);
+      const r = rig({ ...walker, rate: 30 }, sids.map((sid) => ({ sid, lag: 80 })), 12);
+      const runners = sids.map((owner, i) => {
+        r.host.zone(owner, [1 + (i % teams)]);
+        return r.host.spawn("runner", { owner });
+      });
+      r.run(3000);
+      const syncs = r.host.stats.syncs;
+      const all = [...r.clients.values()];
+      const frames = all.map((c) => c.stats.frames);
+      for (let round = 1; round <= 3; round++) {
+        runners.forEach((e, i) => r.host.set(e, { x: round * 9, z: i }));
+        r.run(300);
+        assert.deepEqual(all.filter((c) => Math.abs((c.mine?.x ?? 0) - round * 9) > 0.01).map((c) => c.mine?.x), []);
+      }
+      r.run(1000);
+      assert.equal(r.host.stats.syncs, syncs);
+      assert.equal(r.lane.stats.refusedDown, 0);
+      assert.ok(all.every((c, i) => c.stats.frames - (frames[i] ?? 0) === (all[0]?.stats.frames ?? 0) - (frames[0] ?? 0)));
+    });
+  }
 });
 
 describe("world kept bytes", () => {

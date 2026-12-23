@@ -82,6 +82,8 @@ const DATA_WARN = KEEP_MAX / 2;
 const WINDOW_MS = 1000;
 const SYNC_GAP_MS = 2000;
 const WIRE_AGE = 0x7000;
+const EXTRA = 2;
+const OWN_EXTRA = 4;
 
 interface Held {
   frame: number;
@@ -132,7 +134,6 @@ interface Player {
   seen: number;
   back: number;
   heard: number;
-  zones: number[];
   aud: Audience;
   askAt: number;
   syncAt: number;
@@ -147,6 +148,7 @@ interface Player {
   ents: Set<HEnt>;
   order: HEnt[] | null;
   extraAt: number[];
+  sentAt: number[];
 }
 
 interface Rec {
@@ -326,7 +328,6 @@ class Host<D> implements HostWorld<D> {
       seen: -Infinity,
       back: 0,
       heard: this.port.now(),
-      zones: [],
       aud,
       askAt: -Infinity,
       syncAt: -Infinity,
@@ -341,6 +342,7 @@ class Host<D> implements HostWorld<D> {
       ents: new Set(),
       order: null,
       extraAt: [],
+      sentAt: [],
     };
     for (const e of this.ents.values()) if (e.me.owner === sid && !e.removed) p.ents.add(e);
     this.players.set(sid, p);
@@ -364,11 +366,10 @@ class Host<D> implements HostWorld<D> {
   }
 
   private audienceFor(zones: readonly number[]): Audience {
-    const list = [...new Set(zones.filter((z) => Number.isInteger(z) && z > 0 && z < 256))].sort((a, b) => a - b);
-    const key = list.join(",");
+    const key = zoneKey(zones);
     let aud = this.audiences.get(key);
     if (!aud) {
-      aud = { key, zones: new Set(list), sids: new Set(), n: 0, known: new Set() };
+      aud = { key, zones: new Set(zones), sids: new Set(), n: 0, known: new Set() };
       for (const e of this.ents.values()) if (e.born && !e.removed && this.visible(e, aud)) aud.known.add(e.id);
       this.audiences.set(key, aud);
     }
@@ -381,9 +382,8 @@ class Host<D> implements HostWorld<D> {
 
   zone(sid: string, zones: readonly number[]): void {
     const p = this.players.get(sid);
-    if (!p) return;
+    if (!p || zoneKey(zones) === p.aud.key) return;
     this.leaveAudience(p);
-    p.zones = [...zones];
     p.aud = this.audienceFor(zones);
     p.aud.sids.add(sid);
     p.needSync = true;
@@ -631,30 +631,35 @@ class Host<D> implements HostWorld<D> {
     frame[0] = DOWN_BYTES;
     frame.set(data, 1);
     if (frame.length > this.limits().bytes) return false;
-    if (!this.take(1)) return false;
+    if (!this.take(1, to)) return false;
     return this.out(frame, to);
   }
 
-  private take(k: number, p?: Player): boolean {
+  private take(k: number, to?: readonly string[], p?: Player): boolean {
     const now = this.port.now();
     const max = this.limits().frames;
-    const sent = this.sentAt;
-    prune(sent, now);
-    if (sent.length + k + (p ? this.keepFree : 0) > max) return false;
+    const lists: number[][] = [];
+    if (to) {
+      for (const sid of to) {
+        const seat = this.players.get(sid);
+        if (seat) lists.push(seat.sentAt);
+      }
+    } else lists.push(this.sentAt);
+    for (const sent of lists) {
+      prune(sent, now);
+      if (sent.length + k + (p ? this.keepFree : 0) > max) return false;
+    }
     if (p) {
       const all = this.extraAt;
       const own = p.extraAt;
       prune(all, now);
       prune(own, now);
       const cap = max - Math.min(Math.ceil(max / 2), this.spec.rate * this.deltaFrames);
-      if (all.length > 0 && all.length + k > cap) return false;
-      if (own.length > 0 && own.length + k > Math.max(2, Math.floor(cap / this.players.size))) return false;
-      for (let i = 0; i < k; i++) {
-        all.push(now);
-        own.push(now);
-      }
+      if (all.length > 0 && all.length + k > EXTRA * max) return false;
+      if (own.length > 0 && own.length + k > Math.max(OWN_EXTRA, Math.floor(cap / this.players.size))) return false;
+      lists.push(all, own);
     }
-    for (let i = 0; i < k; i++) sent.push(now);
+    for (const sent of lists) for (let i = 0; i < k; i++) sent.push(now);
     return true;
   }
 
@@ -670,7 +675,7 @@ class Host<D> implements HostWorld<D> {
   private sendPayload(payload: Uint8Array, to?: readonly string[], p?: Player): boolean {
     const frames = chunk(payload, this.limits().bytes, this.partSet);
     if (frames.length === 0) return false;
-    if (!this.take(frames.length, p)) return false;
+    if (!this.take(frames.length, to, p)) return false;
     if (frames.length > 1) this.partSet = (this.partSet + 1) & 255;
     for (const f of frames) if (!this.out(f, to)) return false;
     return true;
@@ -721,7 +726,7 @@ class Host<D> implements HostWorld<D> {
     w.u32(this.tick);
     w.u32(this.spec.shape);
     w.u32(this.spec.source);
-    if (this.take(1, p)) this.out(w.finish(), [p.sid]);
+    if (this.take(1, [p.sid], p)) this.out(w.finish(), [p.sid]);
   }
 
   private unsynced(p: Player): boolean {
@@ -1528,9 +1533,9 @@ class Host<D> implements HostWorld<D> {
     const room = Math.max(1, this.limits().bytes - 4);
     const deltas = auds.map((aud) => this.buildDelta(aud, recs, T, removed, regive));
     let frames = 0;
-    for (const built of deltas) if (built) frames += Math.ceil(built.payload.length / room);
+    for (const built of deltas) if (built) frames = Math.max(frames, Math.ceil(built.payload.length / room));
     this.deltaFrames = Math.max(1, frames);
-    this.keepFree = frames;
+    this.keepFree = single ? 0 : frames;
     for (const p of this.players.values()) {
       if (p.owed && now >= p.syncAt + SYNC_GAP_MS) p.needSync = true;
       if (p.needSync) this.sync(p, regive);
@@ -1629,7 +1634,7 @@ class Host<D> implements HostWorld<D> {
     w.u16(tick === -Infinity ? T : Math.max(tick, T - WIRE_AGE));
     this.writeExact(w, e);
     const frame = w.finish();
-    if (!this.take(1, p) || !this.out(frame, [p.sid])) return;
+    if (!this.take(1, [p.sid], p) || !this.out(frame, [p.sid])) return;
     p.gen = gen;
     e.fixDue = false;
     this.stats.fixes++;
@@ -1785,6 +1790,10 @@ class Host<D> implements HostWorld<D> {
     }
     this.dataDirty = this.dataVersions.length > 0;
   }
+}
+
+function zoneKey(zones: readonly number[]): string {
+  return [...new Set(zones.filter((z) => Number.isInteger(z) && z > 0 && z < 256))].sort((a, b) => a - b).join(",");
 }
 
 function prune(list: number[], now: number): void {

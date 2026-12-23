@@ -36,6 +36,7 @@ interface Peer {
   downAt: number;
   upAt: number;
   upFrames: number[];
+  downFrames: number[];
   drop: number;
   stats: LaneStats;
 }
@@ -102,7 +103,7 @@ export function createLane(options: LaneOptions = {}): Lane {
   const peerOf = (sid: string): Peer => {
     let p = peers.get(sid);
     if (!p) {
-      p = { sid, link: { lag: 0, jitter: 0 }, receive: null, downAt: 0, upAt: 0, upFrames: [], drop: 0, stats: emptyStats() };
+      p = { sid, link: { lag: 0, jitter: 0 }, receive: null, downAt: 0, upAt: 0, upFrames: [], downFrames: [], drop: 0, stats: emptyStats() };
       peers.set(sid, p);
     }
     return p;
@@ -148,13 +149,14 @@ export function createLane(options: LaneOptions = {}): Lane {
       return {
         now: () => clock,
         send(data, to) {
-          while (hostFrames.length && (hostFrames[0] ?? 0) <= clock - 1000) hostFrames.shift();
-          if (data.length > bytes || hostFrames.length >= frames) {
+          const list = to ? to.map((sid) => peers.get(sid)).filter((p): p is Peer => p !== undefined) : [...peers.values()];
+          const counts = to ? list.map((p) => p.downFrames) : [hostFrames];
+          for (const sent of counts) while (sent.length && (sent[0] ?? 0) <= clock - 1000) sent.shift();
+          if (data.length > bytes || counts.some((sent) => sent.length >= frames)) {
             stats.refusedDown++;
             return false;
           }
-          hostFrames.push(clock);
-          const list = to ? to.map((sid) => peers.get(sid)).filter((p): p is Peer => p !== undefined) : [...peers.values()];
+          for (const sent of counts) sent.push(clock);
           for (const p of list) {
             stats.down++;
             stats.downBytes += data.length;
