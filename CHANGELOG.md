@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.11.0 - 2026-12-23
+
+### Added
+
+- `game.details`: up to 4 lines of your own on the match's history page, like the level the players reached. The last list you set counts, however the match ends.
+
 ## 5.10.3 - 2026-12-23
 
 ### Fixed
