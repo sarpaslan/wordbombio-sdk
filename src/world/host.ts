@@ -86,6 +86,7 @@ const SYNC_GAP_MS = 2000;
 const WIRE_AGE = 0x7000;
 const PAUSE_MS = 40;
 const EXTRA = 2;
+const STUCK_MS = 5000;
 const SET_KEYS: readonly string[] = ["parent"];
 const SPAWN_KEYS: readonly string[] = ["owner", "parent", "zone"];
 const OWN_EXTRA = 4;
@@ -154,6 +155,7 @@ interface Player {
   order: HEnt[] | null;
   extraAt: number[];
   sentAt: number[];
+  stuckAt: number;
 }
 
 interface Rec {
@@ -227,6 +229,8 @@ class Host<D> implements HostWorld<D> {
   private readonly sentAt: number[] = [];
   private readonly extraAt: number[] = [];
   private deltaFrames = 1;
+  stuckAt = Infinity;
+  private stuckTold = false;
   private keepFree = 0;
   private partSet = 0;
   private call: StepCall | null = null;
@@ -378,6 +382,7 @@ class Host<D> implements HostWorld<D> {
       order: null,
       extraAt: [],
       sentAt: [],
+      stuckAt: Infinity,
     };
     for (const e of this.ents.values()) if (e.me.owner === sid && !e.removed) p.ents.add(e);
     this.players.set(sid, p);
@@ -711,11 +716,24 @@ class Host<D> implements HostWorld<D> {
 
   private sendPayload(payload: Uint8Array, to?: readonly string[], p?: Player): boolean {
     const frames = chunk(payload, this.limits().bytes, this.partSet);
-    if (frames.length === 0) return false;
-    if (!this.take(frames.length, to, p)) return false;
+    if (frames.length === 0 || !this.take(frames.length, to, p)) return false;
     if (frames.length > 1) this.partSet = (this.partSet + 1) & 255;
-    for (const f of frames) if (!this.out(f, to)) return false;
+    const lane = p ?? this;
+    for (const f of frames) {
+      if (this.out(f, to)) continue;
+      if (f !== frames[0]) this.stuck(lane, payload.length);
+      return false;
+    }
+    lane.stuckAt = Infinity;
     return true;
+  }
+
+  private stuck(lane: { stuckAt: number }, size: number): void {
+    const now = this.port.now();
+    if (now < lane.stuckAt) lane.stuckAt = now;
+    if (this.stuckTold || now - lane.stuckAt < STUCK_MS) return;
+    this.stuckTold = true;
+    this.bus.emit("error", new Error(`the world is ${size} bytes, more than ${lane === this ? "everyone" : "one player"} can be sent at once, so it never reaches ${lane === this ? "anyone" : "players who join or come back"}: make world.data or the number of entities smaller`));
   }
 
   receive(sid: string, raw: Uint8Array | ArrayBuffer): void {

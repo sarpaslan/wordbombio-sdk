@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { WorldDef } from "../src/world/index.js";
-import { rig } from "./world-helpers.js";
+import { createTestGame } from "../src/testing.js";
+import { rig, walker } from "./world-helpers.js";
 
 type Log = Map<string, number>;
 
@@ -61,4 +62,18 @@ describe("world data over time", () => {
       }
     });
   }
+});
+
+describe("world data past what a player can be sent", () => {
+  it("tells the app why a player who joins never gets the world", () => {
+    const g = createTestGame((game) => game.on("start", () => (game.world.data = { text: "x".repeat(60_000) })), { players: [{ name: "Ann" }], world: walker as WorldDef<unknown> });
+    g.advance(2000);
+    g.start();
+    g.advance(2000);
+    const { sid } = g.join({ name: "Bob" });
+    g.advance(10_000);
+    assert.equal(g.client(sid).world.ready, false);
+    assert.equal(g.errors.filter((e) => /more than one player can be sent at once.*world\.data/.test(e.message)).length, 1);
+    g.close();
+  });
 });
