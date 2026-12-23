@@ -143,8 +143,10 @@ bot.mode<{ scores: Record<string, number> }>({ client: new URL("./client", impor
 ```
 
 ```js
-wb.on("state", (state) => draw(state.scores));
-input.onkeydown = (e) => e.key === "Enter" && wb.submit(input.value);
+wb.on("state", (state) => draw(state?.scores ?? {}));
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") wb.submit(input.value);
+});
 ```
 
 **Adding room settings:**
