@@ -225,6 +225,50 @@ describe("world networking: a backgrounded tab", () => {
   });
 });
 
+describe("world networking: presses and cues nobody was there for", () => {
+  const def: WorldDef<WalkData> = {
+    axes: "xz",
+    input: { dash: "button" },
+    cues: ["dash"],
+    kinds: { runner: { step: (_me, input, w) => void (input.dash && w.cue("dash")) } },
+  };
+
+  it("fires no pile of old cues when a tab comes back, and no press from before the player had an entity", () => {
+    const net = new Net(def, { seed: 23, join: (host, sid) => void (sid === "b" && host.spawn("runner", { owner: sid })) });
+    const a = net.add("a", { lag: 80 });
+    const b = net.add("b", { lag: 80 });
+    net.advance(1500);
+    const heard: boolean[] = [];
+    a.world.on("cue", (c) => heard.push(c.mine));
+    a.world.input.tap("dash");
+    net.background("a", 30010);
+    for (let i = 0; i < 30; i++) {
+      b.world.input.tap("dash");
+      net.advance(1000);
+    }
+    net.advance(500);
+    assert.ok(heard.length <= 3, `${heard.length} cues at once`);
+    net.host?.spawn("runner", { owner: "a" });
+    net.advance(1000);
+    assert.equal(heard.includes(true), false);
+  });
+});
+
+describe("world input", () => {
+  it("keeps the new keys when the old binding goes after them", () => {
+    const net = new Net(runners(newLog()), { seed: 24, ...spawner() });
+    const a = net.add("a");
+    const page = new EventTarget();
+    const old = a.world.input.bind(page, { keyTarget: page });
+    a.world.input.bind(page, { keyTarget: page, keys: { move: ["KeyI", "KeyK", "KeyJ", "KeyL"] } });
+    old();
+    net.advance(500);
+    page.dispatchEvent(Object.assign(new Event("keydown"), { code: "KeyL" }));
+    net.advance(500);
+    assert.ok((a.world.mine?.x ?? 0) > 1.5);
+  });
+});
+
 describe("world networking: the app process", () => {
   it("crashes mid-match and comes back from kept bytes: reconnecting, then the same entities, with the plain spawn-on-join handler", () => {
     const log = newLog();

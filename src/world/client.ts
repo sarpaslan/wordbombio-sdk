@@ -95,6 +95,7 @@ const HUSH_UP_MS = 250;
 const HUSH_SHARE = 0.6;
 const UPLOAD_SPAN = 64;
 const CUE_KEEP = 256;
+const CUE_LATE_MS = 1500;
 
 interface Held {
   c: number;
@@ -117,7 +118,7 @@ interface CEnt {
   clock: Clock;
   refQ: Int32Array;
   fields: Float64Array;
-  cues: { at: number; bits: number }[];
+  cues: { at: number; bits: number; got: number }[];
   held: Held | null;
   disp: Held | null;
   me: Ent | null;
@@ -560,7 +561,10 @@ class Client<D> implements ClientWorld<D> {
           ack = this.sample(c, stamp, T, now, touched, ack);
           if (bits) {
             if (c.pred) this.hostCues.push({ stamp, bits });
-            else c.cues.push({ at: stamp * this.spec.stepMs, bits });
+            else {
+              while (c.cues[0] && this.staleCue(c.cues[0].got, now)) c.cues.shift();
+              c.cues.push({ at: stamp * this.spec.stepMs, bits, got: now });
+            }
           }
         } else if (type === S_DATA) {
           const tick = unwrap16(r.u16(), T);
@@ -675,6 +679,10 @@ class Client<D> implements ClientWorld<D> {
     if (span > (missed ? MISS_SPAN_MS : STALL_SPAN_MS)) return false;
     const switched = c.kind.fields.some((f, i) => f.type !== "num" && f.type !== "angle" && c.out.fields[f.name] !== v[3 + i]);
     return (missed && !switched) || c.draw.ran(c.top * STALL_PACE, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, switched);
+  }
+
+  private staleCue(got: number, now: number): boolean {
+    return now - got > this.marginMs + CUE_LATE_MS;
   }
 
   private seed(c: CEnt, v: Float64Array): void {
@@ -1155,6 +1163,7 @@ class Client<D> implements ClientWorld<D> {
     if (this.own.length === 0) {
       if (Number.isFinite(target)) this.ct = Math.max(this.ct, target);
       this.acc = 0;
+      this.input.untap();
       return;
     }
     this.acc += dt;
@@ -1186,7 +1195,10 @@ class Client<D> implements ClientWorld<D> {
       }
       this.ct = next;
       const bytes = this.scratch;
-      if (this.offline) bytes.set(this.neutralBytes.subarray(0, size));
+      if (this.offline) {
+        bytes.set(this.neutralBytes.subarray(0, size));
+        this.input.untap();
+      }
       else this.input.sample(now, bytes, 0);
       const still = neutral(bytes, 0, size);
       let resting = true;
@@ -2003,6 +2015,7 @@ class Client<D> implements ClientWorld<D> {
       while (c.cues.length && (c.cues[0]?.at ?? Infinity) <= drawAt) {
         const cue = c.cues.shift();
         if (!cue) break;
+        if (this.staleCue(cue.got, now)) continue;
         for (let i = 0; i < this.spec.cues.length; i++) {
           if (cue.bits & (1 << i)) this.bus.emit("cue", { entity: out, name: this.spec.cues[i] ?? "", mine: false });
         }

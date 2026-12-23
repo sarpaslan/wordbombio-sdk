@@ -128,6 +128,10 @@ export class InputState implements WorldInput {
     if (this.spec.buttons.some((b) => b.name === name)) this.latched.add(name);
   }
 
+  untap(): void {
+    this.latched.clear();
+  }
+
   release(): void {
     for (const b of this.spec.buttons) this.value[b.name] = false;
     for (const i of this.spec.inputs) {
@@ -369,8 +373,10 @@ export class InputState implements WorldInput {
       target.removeEventListener("contextmenu", block);
       target.removeEventListener("touchstart", block);
       target.removeEventListener("touchmove", block);
-      this.keyHeld.clear();
-      this.aim = null;
+      if (this.bound.size === 0) {
+        this.keyHeld.clear();
+        this.aim = null;
+      }
       this.release();
     };
     this.bound.add(unbind);
