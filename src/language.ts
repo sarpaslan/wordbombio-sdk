@@ -2,7 +2,7 @@ import { invalid, WordBombError } from "./errors.js";
 import type { AppLink } from "./link.js";
 import type { OptionDefs, OptionValues } from "./options.js";
 import { MATCHES, type FeedMatch } from "./prompts.js";
-import { oncePerText, str, wholeNumber } from "./util.js";
+import { oncePerText, REAL_CLOCK, str, wholeNumber } from "./util.js";
 
 const LETTERS_MAX = 200;
 const BAR_MAX = 40;
@@ -184,7 +184,7 @@ export class AppLanguage {
     const id = `${room}\n${String(i)}`;
     if (this.pending.has(id)) return;
     const waitMs = limits.checkMs - CHECK_MARGIN_MS;
-    const until = Date.now() + limits.checkMs - ANSWER_MARGIN_MS;
+    const until = REAL_CLOCK.now() + limits.checkMs - ANSWER_MARGIN_MS;
     let open = true;
     const cancel = () => {
       open = false;

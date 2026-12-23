@@ -2,7 +2,7 @@ import { invalid, WordBombError } from "./errors.js";
 import type { AppLink } from "./link.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
 import { reasonOf } from "./realtime.js";
-import { list, num, oncePerText, record, remember, str } from "./util.js";
+import { list, num, oncePerText, REAL_CLOCK, record, remember, str } from "./util.js";
 
 const PROMPTS_MAX = 32;
 const SYLLABLE_MAX = 6;
@@ -143,7 +143,7 @@ export class PromptFeed {
     const languages = Object.freeze(list(frame.languages).filter((l): l is string => typeof l === "string" && l.length > 0));
     for (const sent of this.doubts.get(room) ?? []) if (languages.includes(sent.language)) this.refused(sent);
     this.doubts.delete(room);
-    const now = Date.now();
+    const now = REAL_CLOCK.now();
     const since = this.busy.get(room);
     if (since !== undefined && now - since < FEEDER_MS) return;
     if (since !== undefined) this.report("TIMEOUT", `a feeder call hadn't finished after ${FEEDER_MS / 1000} seconds, so its room asks again without it: put a time limit on what it waits for`);
@@ -200,7 +200,7 @@ export class PromptFeed {
     if (full) this.report("INVALID", `the prompts didn't fit the server's ${limits.controlMax} bytes for one answer, so the last ones weren't sent`);
     if (!count) return;
     remember(this.answered, ask.room, sent, ANSWERED_ROOMS);
-    this.ctx.link.queue(head + body + tail, Date.now() + BUDGET_WAIT_MS, () => this.report("RATE_LIMITED", "prompts waited too long for the application's frame and byte budget and were dropped"));
+    this.ctx.link.queue(head + body + tail, REAL_CLOCK.now() + BUDGET_WAIT_MS, () => this.report("RATE_LIMITED", "prompts waited too long for the application's frame and byte budget and were dropped"));
   }
 
   private wire(prompt: unknown, ask: Asked): Wire | null {

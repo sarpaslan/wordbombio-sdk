@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { AppLink } from "../src/link.js";
 import { HostedGames, type HostedGame } from "../src/modes.js";
 import type { WorldDef } from "../src/world/index.js";
@@ -65,5 +66,21 @@ describe("a world resumed by bot.mode", () => {
     assert.equal(net2.frames("keep").length, 0, "the server refuses bytes sooner than 1.5 seconds after the last process's");
     t.mock.timers.tick(1000);
     assert.equal(net2.frames("keep").length, 1);
+  });
+
+  it("runs on when the system clock is set back", async (t) => {
+    const net = new FakeNet(t);
+    const { opened } = await app(t, net);
+    net.push("open", { k: "K1", locale: "en-US", started: true, players: [ANN] });
+    const game = opened[0];
+    assert.ok(game);
+    await sleep(200);
+    const tick = game.world.tick;
+    const now = game.now();
+    const real = Date.now;
+    t.mock.method(Date, "now", () => real() - 5000);
+    await sleep(300);
+    assert.ok(game.world.tick > tick, "the world runs on");
+    assert.ok(game.now() > now, "game.now() never goes back");
   });
 });

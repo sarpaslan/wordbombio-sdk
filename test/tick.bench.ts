@@ -10,7 +10,7 @@ const TICKS = 4000;
 const RUNS = 7;
 
 let clock = 1_000_000;
-Date.now = () => clock;
+performance.now = () => clock - performance.timeOrigin;
 
 const sent = { frames: 0, bytes: 0 };
 let socket: BenchSocket | null = null;

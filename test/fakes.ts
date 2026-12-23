@@ -4,6 +4,12 @@ import { Session, type Capabilities } from "../src/session.js";
 import { resolveTarget } from "../src/targets.js";
 import { record } from "../src/util.js";
 
+const RealDate = Date;
+const realNow = Performance.prototype.now;
+Performance.prototype.now = function () {
+  return Date === RealDate ? realNow.call(this) : Date.now() - performance.timeOrigin;
+};
+
 const KEY = "wbb_12345678901234567_abcdefghijklmnopqrstuvwxyz";
 
 export interface Frame {

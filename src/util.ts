@@ -9,7 +9,7 @@ export interface GameClock {
 }
 
 export const REAL_CLOCK: GameClock = {
-  now: () => Date.now(),
+  now: () => Math.round(performance.timeOrigin + performance.now()),
   after: (ms, fn) => {
     const timer = setTimeout(fn, ms);
     return () => clearTimeout(timer);

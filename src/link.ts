@@ -3,7 +3,7 @@ import { MODE_OFF_TEXT, refusal, WordBombError, type ErrorCode } from "./errors.
 import { AppBudget, Window } from "./pace.js";
 import { reasonOf } from "./realtime.js";
 import type { Session } from "./session.js";
-import { epochMs, record, str } from "./util.js";
+import { epochMs, REAL_CLOCK, record, str } from "./util.js";
 
 const MIN_BACKOFF = 1000;
 const MAX_BACKOFF = 30000;
@@ -197,7 +197,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
   }
 
   now(): number {
-    return Date.now() + this.offset;
+    return REAL_CLOCK.now() + this.offset;
   }
 
   use(what: string): void {
@@ -238,7 +238,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     if (this.helloTimer || !this.isOpen) return;
     const body = this.greeting();
     if (!body) return;
-    const now = Date.now();
+    const now = REAL_CLOCK.now();
     const wait = this.hellos.wait(1, now);
     if (wait > 0) {
       this.helloTimer = setTimeout(() => {
@@ -268,7 +268,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     ws.send(frame);
-    this.budget.take(bytes, Date.now(), out, sends);
+    this.budget.take(bytes, REAL_CLOCK.now(), out, sends);
     return true;
   }
 
@@ -288,7 +288,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
           this.outbox.length = 0;
           return;
         }
-        const now = Date.now();
+        const now = REAL_CLOCK.now();
         const wait = this.budget.controlWait(next.bytes, now);
         if (!Number.isFinite(wait) || now + wait > next.until) {
           this.outbox.shift();
@@ -333,7 +333,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
           reject(e);
         },
       });
-      this.queue(JSON.stringify({ t, id, ...body }), Date.now() + REQUEST_TIMEOUT, () => {
+      this.queue(JSON.stringify({ t, id, ...body }), REAL_CLOCK.now() + REQUEST_TIMEOUT, () => {
         const waiter = this.waiting.get(id);
         this.waiting.delete(id);
         waiter?.reject(new WordBombError("RATE_LIMITED", `${t} waited too long for the application's control frame budget and wasn't sent`));
@@ -359,7 +359,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
 
   private opened(ws: WebSocket): void {
     if (this.ws !== ws) return;
-    this.heardAt = Date.now();
+    this.heardAt = REAL_CLOCK.now();
     if (this.silence) clearTimeout(this.silence);
     this.silence = null;
     this.watch(ws);
@@ -368,13 +368,13 @@ export class AppLink extends Emitter<AppLinkEvents> {
 
   private watch(ws: WebSocket): void {
     const due = Math.max(this.heardAt + QUIET_MS, this.pingAt + PING_GAP_MS);
-    this.quiet = setTimeout(() => this.ping(ws), Math.max(0, due - Date.now()));
+    this.quiet = setTimeout(() => this.ping(ws), Math.max(0, due - REAL_CLOCK.now()));
   }
 
   private ping(ws: WebSocket): void {
     this.quiet = null;
     if (this.ws !== ws) return;
-    const now = Date.now();
+    const now = REAL_CLOCK.now();
     if (now < this.heardAt + QUIET_MS || now < this.pingAt + PING_GAP_MS) {
       this.watch(ws);
       return;
@@ -400,7 +400,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
       this.refuse(reply, this.explain(reply) ?? refusal("hello", reasonOf(reply)));
       return;
     }
-    if (typeof reply.now === "number" && Number.isFinite(reply.now)) this.offset = reply.now - (sent + Date.now()) / 2;
+    if (typeof reply.now === "number" && Number.isFinite(reply.now)) this.offset = reply.now - (sent + REAL_CLOCK.now()) / 2;
     const limits = limitsOf(reply.limits);
     if (!limits) {
       this.ctx.failed(new WordBombError("INVALID", "the game server's hello reply had no limits, so the application can't send game frames until it does"));
@@ -487,7 +487,7 @@ export class AppLink extends Emitter<AppLinkEvents> {
 
   private receive(ws: WebSocket, raw: unknown): void {
     if (this.ws !== ws) return;
-    this.heardAt = Date.now();
+    this.heardAt = REAL_CLOCK.now();
     if (this.silence) {
       clearTimeout(this.silence);
       this.silence = null;

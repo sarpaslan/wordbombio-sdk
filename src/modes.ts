@@ -1542,7 +1542,7 @@ export class HostedGames {
     const handles = [...this.games.values()];
     const n = handles.length;
     if (!n || !this.ctx.link.limits) return;
-    const now = Date.now();
+    const now = REAL_CLOCK.now();
     const first = this.turn % n;
     for (let i = 0; i < n; i++) {
       const at = (first + i) % n;
