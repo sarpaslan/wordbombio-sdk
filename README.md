@@ -252,7 +252,18 @@ requestAnimationFrame(function frame(now) {
 });
 ```
 
-WASD, the arrows and a touch stick steer your square. `npx @wordbombio/sdk preview client` shows your client in a browser without a room, with your world running in the page.
+WASD, the arrows and a touch stick steer your square. To see it in a browser without a room, give the preview a file that spawns what your handler would:
+
+```js
+// preview.js, next to main.ts
+export default (world, wb) => {
+  for (const player of wb.players) world.spawn("runner", { owner: player.sid });
+};
+```
+
+```sh
+npx @wordbombio/sdk preview client --host preview.js --players 2
+```
 
 - [Real-time multiplayer in AGENTS.md](./AGENTS.md#real-time-multiplayer): the world file, shared code rules, input, timers, the networking guarantees, preview and testing.
 - [Wob Park](https://github.com/sarpaslan/wordbombio-wob-park): a co-op platformer for 1 to 8 players.
