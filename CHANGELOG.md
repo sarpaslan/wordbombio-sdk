@@ -2,6 +2,15 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- `wb.chat`, for talking while playing. The player's chat key opens the room chat from inside your game, and Enter or Escape gives the keyboard back. `wb.chat.setKey("Enter")` adds a key of your own, `focus()` and `blur()` do it from code, and `focused` with the `chatfocus` event say where the keyboard is. A pointer lock comes back by itself.
+- `wb.on("chat", ({ player, text, mine }) => ...)`: every line this player's chat shows from someone in the room.
+- `wb.chat.bubbles((sid) => ({ x, y }))` draws speech bubbles over your players, spread out where they would cover each other and kept at the edge for a player off the screen.
+- All of it works in `wordbomb preview`, where simulated players answer.
+
 ## 5.12.0 - 2026-12-23
 
 ### Added

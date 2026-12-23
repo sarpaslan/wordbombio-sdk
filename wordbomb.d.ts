@@ -107,6 +107,27 @@ interface WbPickMany {
   readonly cancel?: string;
 }
 
+interface WbChatMessage {
+  readonly player: WbPlayer;
+  readonly text: string;
+  readonly mine: boolean;
+}
+
+interface WbBubblePlace {
+  readonly x: number;
+  readonly y: number;
+  readonly scale?: number;
+}
+
+interface WbChat {
+  readonly available: boolean;
+  readonly focused: boolean;
+  focus(): boolean;
+  blur(): void;
+  setKey(code?: string | null): void;
+  bubbles(place: (sid: string) => WbBubblePlace | null | undefined, options?: { parent?: Element }): () => void;
+}
+
 type WbOptionValues = Readonly<Record<string, string | number | boolean>>;
 
 interface WbEvents<State, View, Options = WbOptionValues> {
@@ -119,6 +140,8 @@ interface WbEvents<State, View, Options = WbOptionValues> {
   host: [online: boolean];
   volume: [volume: number];
   focus: [focused: boolean];
+  chat: [message: WbChatMessage];
+  chatfocus: [focused: boolean];
   keys: [keys: Readonly<Record<string, string>>];
   event: [name: string, data: unknown];
   verdict: [verdict: WbVerdict];
@@ -139,6 +162,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   readonly locale: string;
   readonly volume: number;
   readonly focused: boolean;
+  readonly chat: WbChat;
   readonly keys: Readonly<Record<string, string>>;
   readonly options: Readonly<Options>;
   readonly app: WbApp | null;

@@ -41,6 +41,11 @@ export async function typedClient(): Promise<number> {
   wb.on("players", (players) => players.map((p) => p.sid));
   wb.on("host", (online) => online === true);
   wb.on("volume", (volume) => volume * 2);
+  wb.on("chat", ({ player, text, mine }) => `${player.name}${text}${mine ? 1 : 0}`);
+  wb.on("chatfocus", (on) => wb.send("typing", on === true));
+  wb.chat.setKey("Enter");
+  const offBubbles = wb.chat.bubbles((sid) => (wb.player(sid) ? { x: 1, y: 2 } : null));
+  if (wb.chat.available && !wb.chat.focused && !wb.chat.focus()) offBubbles();
   wb.on("keys", (keys) => Object.keys(keys).length);
   wb.on("event", (name, data) => `${name}${String(data)}`);
   wb.on("verdict", ({ typed, word, valid, categories }) => (valid ? `${typed}${word}${categories.map((id) => wb.categoryName(id)).join(",")}` : ""));

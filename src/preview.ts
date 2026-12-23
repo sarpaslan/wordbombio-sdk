@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { CHAT_BUBBLES } from "./bubbles.js";
 import { worldFile } from "./bundle.js";
 import { WordBombError } from "./errors.js";
 
@@ -131,10 +132,98 @@ const current = {
   keys: () => [wb.keys],
   options: () => [wb.options, null],
   focus: () => [wb.focused],
+  chatfocus: () => [chat.focused],
+};
+const typing = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+${CHAT_BUBBLES}
+const REPLIES = ["on my way", "wait for me", "nice one", "😂", "this way, up the stairs on the left"];
+const chatLayers = new Set();
+let chatKey = "";
+let chatKeysOff = false;
+let chatBox = null;
+let replies = 0;
+const heard = (from, text) => {
+  for (const layer of chatLayers) layer.say(from.sid, text);
+  emit("chat", Object.freeze({ player: from, text, mine: from === me }));
+};
+let chatLock = null;
+if (typeof document !== "undefined" && document.exitPointerLock) {
+  const unlock = document.exitPointerLock;
+  document.exitPointerLock = () => { chatLock = null; return unlock.call(document); };
+}
+const chatFocus = (on) => {
+  if (chat.focused === on) return;
+  if (!on) dispatchEvent(new Event("focus"));
+  chat.focused = on;
+  emit("chatfocus", on);
+  if (on) dispatchEvent(new Event("blur"));
+  if (on && document.pointerLockElement) {
+    const held = document.pointerLockElement;
+    document.exitPointerLock();
+    chatLock = held;
+  } else if (!on && chatLock) {
+    const held = chatLock;
+    chatLock = null;
+    if (held.isConnected) Promise.resolve(held.requestPointerLock()).catch(() => {});
+  }
+};
+const chatLine = (raw) => raw.replace(/https?:\\/\\/\\S+/gi, "\u{1f517}").replace(/\\s+/g, " ").trim();
+const makeChat = () => {
+  const box = document.createElement("input");
+  box.placeholder = "Room chat (preview)";
+  box.maxLength = 255;
+  box.style.cssText = "position:fixed;right:8px;bottom:48px;width:min(320px,calc(100vw - 16px));box-sizing:border-box;padding:8px 10px;border:2px solid #47f;border-radius:8px;outline:0;background:#111;color:#fff;font:14px system-ui,sans-serif;z-index:2147483647";
+  let held = "";
+  box.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.repeat && (e.key === "Enter" || held)) { e.preventDefault(); return; }
+    held = "";
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault();
+    const text = e.key === "Enter" ? chatLine(box.value) : "";
+    if (e.key === "Enter") box.value = "";
+    box.blur();
+    if (!text) return;
+    heard(me, text);
+    const others = roster.slice(1);
+    if (others.length) setTimeout(() => heard(others[replies % others.length], REPLIES[replies++ % REPLIES.length]), 900);
+  });
+  box.addEventListener("keyup", (e) => e.stopPropagation());
+  box.addEventListener("blur", () => {
+    box.remove();
+    chatFocus(false);
+  });
+  return { box, open() { held = "opening"; document.body.append(box); box.focus(); chatFocus(true); } };
+};
+const chat = {
+  available: typeof document !== "undefined",
+  focused: false,
+  focus() {
+    if (!chat.available) return false;
+    if (!chat.focused) (chatBox ||= makeChat()).open();
+    return true;
+  },
+  blur() {
+    if (chat.focused && chatBox.box.value === "") chatBox.box.blur();
+  },
+  setKey(code) {
+    if (code !== undefined && code !== null && (typeof code !== "string" || !/^[A-Z][A-Za-z0-9]{0,23}$/.test(code))) throw new TypeError('wb.chat.setKey takes a KeyboardEvent.code, like "Enter" or "KeyT", nothing for the player\\'s own chat key only, or null for no key at all');
+    chatKeysOff = code === null;
+    chatKey = code || "";
+  },
+  bubbles(place, options = {}) {
+    if (typeof place !== "function") throw new TypeError("wb.chat.bubbles takes a function that gets a session id and returns where that player's bubble goes, like { x, y }, or null");
+    if (!chat.available) return () => {};
+    const layer = chatBubbles(place, options, (sid) => wb.player(sid) !== null, (sid) => wb.player(sid).name);
+    chatLayers.add(layer);
+    return () => { if (chatLayers.delete(layer)) layer.stop(); };
+  },
 };
 const wb = {
   version: 1,
   focused: typeof document === "undefined" || document.hasFocus(),
+  chat,
   me,
   players: Object.freeze(roster),
   state: null,
@@ -276,7 +365,6 @@ const wb = {
 let barEl = null;
 const keyed = new Map();
 const colorOf = (b) => (b.on ? "#3a7" : b.danger ? "#a33" : "#444");
-const typing = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
 if (typeof document !== "undefined") {
   const focus = (on) => {
     if (wb.focused === on) return;
@@ -290,6 +378,14 @@ if (typeof document !== "undefined") {
     if (!el || e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
     e.preventDefault();
     if (!e.repeat) el.click();
+  }, true);
+  addEventListener("keydown", (e) => {
+    const field = typing(e.target);
+    if (chatKeysOff || chat.focused || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (field && e.target.value !== "")) return;
+    if (e.key !== "/" && (field || !chatKey || e.code !== chatKey)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    chat.focus();
   }, true);
 }
 const bar = (buttons) => {
