@@ -1,11 +1,14 @@
 import { WordBombError } from "./errors.js";
 import type { Target } from "./targets.js";
-import { errorText, httpError, readBody, record, str } from "./util.js";
+import { errorText, httpError, readBody, record, sleep, str } from "./util.js";
 
 const KEY_PATTERN = /^wbb_(\d{17,20})_[A-Za-z0-9_-]{20,}$/;
 const REFRESH_MS = 100 * 60 * 1000;
 const RETRY_MS = 30 * 1000;
 const RECHECK_MS = 60 * 1000;
+const LOGIN_GAP_MS = 2100;
+const LOGIN_TRIES = 4;
+const LOGIN_TIMEOUT_MS = 15 * 1000;
 
 export interface Me {
   id: string;
@@ -17,6 +20,12 @@ export interface Capabilities {
   seat: boolean;
   events: boolean;
   mode: boolean;
+}
+
+interface Answer {
+  res: Response;
+  data: unknown;
+  text: string;
 }
 
 const claimed = (value: unknown) => value === 1 || value === true;
@@ -42,6 +51,7 @@ export class Session {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private recheckedAt = 0;
+  private answeredAt = 0;
 
   constructor(
     readonly target: Target,
@@ -85,18 +95,32 @@ export class Session {
     this.timer = null;
   }
 
-  private async exchange(): Promise<void> {
-    let res: Response;
+  private async login(): Promise<Answer> {
+    for (let left = LOGIN_TRIES; ; left--) {
+      const wait = this.answeredAt + LOGIN_GAP_MS - Date.now();
+      if (wait > 0) await sleep(wait);
+      const answer = await this.ask();
+      this.answeredAt = Date.now();
+      if (answer.res.status !== 429 || left <= 1) return answer;
+    }
+  }
+
+  private async ask(): Promise<Answer> {
     try {
-      res = await fetch(`${this.target.game}/auth/bot`, {
+      const res = await fetch(`${this.target.game}/auth/bot`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ key: this.key }),
+        signal: AbortSignal.timeout(LOGIN_TIMEOUT_MS),
       });
+      return { res, ...(await readBody(res)) };
     } catch (e) {
       throw new WordBombError("HTTP", `could not reach ${this.target.game}: ${e instanceof Error ? e.message : String(e)}`);
     }
-    const { data, text } = await readBody(res);
+  }
+
+  private async exchange(): Promise<void> {
+    const { res, data, text } = await this.login();
     const body = record(data);
     if (body.banned === true) throw new WordBombError("BANNED", str(body.banReason, "this application is banned"), res.status);
     if (res.status === 503) {

@@ -3,6 +3,8 @@ import { describe, it, type TestContext } from "node:test";
 import { WordBombError } from "../src/errors.js";
 import { AppLink, type Hello } from "../src/link.js";
 import { RestartNotice } from "../src/restart.js";
+import { Session } from "../src/session.js";
+import { resolveTarget } from "../src/targets.js";
 import { FakeNet, fakeSession, LIMITS, toggle } from "./fakes.js";
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -24,6 +26,35 @@ function setup(t: TestContext, mode = true) {
   link.on("ready", () => readies++);
   return { net, session, link, errors, frames, readies: () => readies, downs: () => downs, closes: () => closes };
 }
+
+describe("login", () => {
+  it("leaves the server's 2 seconds between logins, its own and those of a process that just stopped", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+    let last = Date.now() - 500;
+    const answers: number[] = [];
+    t.mock.method(globalThis, "fetch", async () => {
+      const early = Date.now() - last < 2000;
+      if (!early) last = Date.now();
+      answers.push(early ? 429 : 200);
+      return Response.json(early ? { error: "Too many login attempts" } : { token: "a.e30.c" }, { status: answers.at(-1) });
+    });
+    const session = new Session(resolveTarget("local"), "wbb_12345678901234567_abcdefghijklmnopqrstuvwxyz", () => {}, () => {});
+    t.after(() => session.close());
+    const login = async () => {
+      let done = false;
+      const refreshed = session.refresh().finally(() => (done = true));
+      refreshed.catch(() => {});
+      for (let i = 0; i < 50 && !done; i++) {
+        await settle();
+        if (!done) t.mock.timers.tick(100);
+      }
+      await refreshed;
+    };
+    await login();
+    await login();
+    assert.deepEqual(answers, [429, 200, 200]);
+  });
+});
 
 describe("app link", () => {
   it("opens one connection to the game server's app route once a feature uses it", (t) => {
