@@ -4,13 +4,67 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ## Unreleased
 
+### Added
+
+- The preview plays your own sound files, and `wb.loadSound` works there.
+- `end` with `holdMs` also leaves the results with game servers that can keep them, so a match still ends with them when everyone leaves at once or your process goes away during the hold.
+
+### Changed
+
+- The preview refuses what a room refuses: input names and data, long words, byte frames, buttons and popup options. It also blocks other servers, storage, cookies and inline event attributes.
+- Test games throw for inputs a page can't send, trim text like the server, stop when nobody is left seated, and rank only who played.
+- When one event name floods a game's queue, its own events are dropped, not rarer ones.
+- `end` with `holdMs` sends the results early when only one seated player is left.
+- `end` and `abort` are refused when no match is running, so they can't end the next match.
+- Mistakes in a world's definition, steps and values are named once, with what to change.
+
 ### Fixed
 
-- Worlds: another player whose connection stalled for a moment no longer shoots across the screen when it comes back. They walk to their place at a bit over twice their own speed.
-- Worlds: a page that missed one frame turned `ready` false and froze its own player until the whole world came again. It plays on now, and `reconnecting` turns true only after a second.
-- Worlds: after a stall, a page sent its waiting input so fast that the server dropped part of it. It sends less often while nothing gets through.
-- Worlds: one long stall no longer draws every other player up to a second in the past for the next ten seconds.
-- Worlds: after several drops in a row, a player standing still could see themselves somewhere else than everyone else did until they moved again.
+Worlds:
+
+- Another player whose connection stalled no longer shoots across the screen when it comes back. They walk to their place at a bit over twice their own speed, in kinds with a `speed` too.
+- A page that missed a frame or two turned `ready` false or stopped its own player. It plays on now, and `reconnecting` turns true only after a second.
+- After a stall, a page sent its waiting input so fast that the server dropped part of it. It sends less often while nothing gets through.
+- One long stall no longer draws every other player up to a second in the past for the next ten seconds.
+- A player who stopped during a bad connection no longer sees themselves in a different place than others do.
+- After a process restart of under a second, players' input no longer runs late.
+- A page refused for a different world definition joins once your process runs the matching one, without a reload.
+- When 12 or more players were placed at once, some saw their own move up to a quarter of a second late. Frames for one player or zone now count against that player's budget, so worlds with several zones no longer lose frames either.
+- In a world older than 9 minutes, players who joined could walk through things on their screen, and a player who had stood still that long could not move after reconnecting.
+- `world.zone` with the zones a player already has no longer sends them the whole world again.
+- An entity woken in a quiet world no longer runs five ticks at once.
+- A process that stood still for a second no longer stops and corrects every moving player.
+- A world back from a restart waits 2 seconds before it saves again, so the server no longer refuses that save.
+- A connection that gets slower no longer makes the player's own entity twitch back.
+- A tab that comes back no longer fires every cue it missed at once, and a press from before the player had an entity does nothing.
+- Removing an old `input.bind` after making a new one no longer turns the new keys off.
+- `authority: "player"` entities slowing to a stop no longer show as reconnecting.
+- `world.data` is `undefined` again when the new world has none.
+- A `limit` that throws fires `error` once instead of on every report, and `error` says when a world is too big to reach players who join (about 50 KB).
+- Worlds take about half the processor time per tick.
+
+Games and rooms:
+
+- `lateJoin` is sent again until the room has it, so a lost message can't keep a room closed. Closed rooms no longer cause errors.
+- The app says hello again when the game server gives no answer, and gives up on connections that never open.
+- Hosted games and their worlds no longer freeze when the computer's clock is changed while they run.
+- Kept bytes the server dropped are sent again.
+- `end` gets through while a game sends at its limit.
+- Logins are spaced and retried, so quick restarts no longer fail with 429, and a refused login during a client upload is reported as itself.
+- The client uploads only while Game mode is on, and at once when it is turned on.
+- Refused prompts are named by language and example, and a feeder call that hangs no longer blocks its room.
+- Dropped rooms are rejoined with one line of tries, and not after `rooms.leave`.
+- `off` removes listeners added with `once`.
+- The live connection tries again when it opens and the server never says it's ready.
+- `solves`, `WordList` and turn matching compare Korean words by their letters, like Word Bomb.
+
+Tools and docs:
+
+- The preview applies a player's key bindings, keeps held chat keys out of your game, and calls late `wb.on` listeners after your code, like a room. Its bar buttons respect `off` and `cool`, keep the keyboard in your game, and can be set before the page has loaded.
+- A preview port that's taken says so and names `--port`.
+- `createLane` counts frames to listed players per player, as the game server does.
+- The MCP server answers DM commands after 14 seconds too.
+- The README's first mode lets players type, and its world example shows how to preview it.
 
 ## 5.13.0 - 2026-12-23
 
