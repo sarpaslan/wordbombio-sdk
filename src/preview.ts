@@ -10,6 +10,8 @@ export interface PreviewOptions {
   host?: string;
   lag?: number;
   players?: number;
+  still?: boolean;
+  avatars?: boolean;
   world?: () => Promise<Uint8Array>;
   files?: Readonly<Record<string, string>>;
 }
@@ -95,24 +97,26 @@ export function injectRuntime(html: string): string {
   return TAG + html;
 }
 
-export const PREVIEW_PLAYERS: readonly { name: string; language: string }[] = [
-  { name: "You", language: "en-US" },
-  { name: "Ay\u015fe", language: "tr-TR" },
-  { name: "Jos\u00e9", language: "es-ES" },
-  { name: "\u0110\u1ee9c", language: "vi-VN" },
-  { name: "\u3055\u304f\u3089", language: "ja-JP" },
-  { name: "\u041e\u043b\u044c\u0433\u0430", language: "ru-RU" },
-  { name: "\u0645\u062d\u0645\u062f", language: "ar-SA" },
-  { name: "Zo\u00eb", language: "fr-FR" },
+export const PREVIEW_PLAYERS: readonly { name: string; language: string; look: string }[] = [
+  { name: "You", language: "en-US", look: "5.2.0.1" },
+  { name: "Ay\u015fe", language: "tr-TR", look: "1.3.0.0" },
+  { name: "Jos\u00e9", language: "es-ES", look: "2.0.1.2" },
+  { name: "\u0110\u1ee9c", language: "vi-VN", look: "7.5.0.3" },
+  { name: "\u3055\u304f\u3089", language: "ja-JP", look: "3.1.2.0" },
+  { name: "\u041e\u043b\u044c\u0433\u0430", language: "ru-RU", look: "0.4.0.1" },
+  { name: "\u0645\u062d\u0645\u062f", language: "ar-SA", look: "6.0.3.2" },
+  { name: "Zo\u00eb", language: "fr-FR", look: "4.6.1.0" },
 ];
 
-export function previewRuntime(config: { host: string | null; lag: number; players?: number }): string {
-  const roster = PREVIEW_PLAYERS.slice(0, Math.max(1, Math.min(PREVIEW_PLAYERS.length, config.players ?? 1))).map((p, i) => ({ sid: `s${i + 1}`, id: `u${i + 1}`, name: p.name, language: p.language, spectating: false, look: "" }));
+export function previewRuntime(config: { host: string | null; lag: number; players?: number; still?: boolean; avatars?: boolean }): string {
+  const seats = PREVIEW_PLAYERS.slice(0, Math.max(1, Math.min(PREVIEW_PLAYERS.length, config.players ?? 1)));
+  const looks = config.avatars ? seats.map((p) => p.look) : null;
+  const roster = seats.map((p, i) => ({ sid: `s${i + 1}`, id: `u${i + 1}`, name: p.name, language: p.language, spectating: false, look: "" }));
   return `(() => {
 "use strict";
-const config = ${JSON.stringify({ host: config.host, lag: config.lag })};
+const config = ${JSON.stringify({ host: config.host, lag: config.lag, still: config.still === true, looks })};
 const roster = ${JSON.stringify(roster)}.map((p) => Object.freeze(p));
-const me = roster[0];
+let hostGame = null;
 const listeners = new Map();
 let isReady = false;
 const add = (name, fn) => {
@@ -203,7 +207,7 @@ let chatSaidAt = -Infinity;
 let chatBox = null;
 let replies = 0;
 const heard = (from, text) => {
-  emit("chat", Object.freeze({ player: from, text, mine: from === me }));
+  emit("chat", Object.freeze({ player: from, text, mine: from === wb.me }));
 };
 let chatLock = null;
 if (typeof document !== "undefined" && document.exitPointerLock) {
@@ -228,9 +232,8 @@ const chatFocus = (on) => {
 };
 const chatLine = (raw) => raw.replace(/https?:\\/\\/\\S+/gi, "\u{1f517}").replace(/\\s+/g, " ").trim();
 const say = (text) => {
-  heard(me, text);
-  const others = roster.slice(1);
-  if (others.length) setTimeout(() => heard(others[replies % others.length], REPLIES[replies++ % REPLIES.length]), 900);
+  heard(wb.me, text);
+  if (roster.length > 1) setTimeout(() => heard(wb.players[1 + (replies % (roster.length - 1))], REPLIES[replies++ % REPLIES.length]), 900);
 };
 const chatPanel = (on) => {
   if (chat.opened === on) return;
@@ -347,12 +350,136 @@ const voiceOf = (buffer, volume, rate) => {
   node.connect(level).connect(audio.gain);
   return { node, level };
 };
+const refusal = (field, rule, code = "INVALID") => Object.assign(new Error(field + " " + rule), { name: "WordBombError", code });
+const copyOf = (data) => (data === undefined ? undefined : JSON.parse(JSON.stringify(data)));
+const makeGame = (world, half) => {
+  const failed = (e) => console.error("[preview] game:", e);
+  const run = (fn, ...args) => {
+    try { Promise.resolve(fn(...args)).catch(failed); } catch (e) { failed(e); }
+  };
+  const playerOf = (p) => Object.freeze({ sid: p.sid, userId: p.id, name: p.name, language: p.language, spectating: p.spectating, guest: false, look: p.look });
+  const players = new Map(wb.players.map((p) => [p.sid, playerOf(p)]));
+  const subs = new Map();
+  const timers = new Set();
+  const views = new Map();
+  const sent = { state: "{}", view: "{}" };
+  let state = {};
+  let events = [];
+  let abort = null;
+  let begun = false;
+  const timer = (start, stop, ms, min, fn) => {
+    if (typeof ms !== "number" || !(ms >= min)) throw refusal("ms", "is a number of milliseconds, at least " + min);
+    if (typeof fn !== "function") throw refusal("fn", "must be a function");
+    if (!game.isOpen) return () => {};
+    const cancel = () => { stop(id); timers.delete(cancel); };
+    const id = start(() => { if (min === 0) timers.delete(cancel); run(fn); }, ms);
+    timers.add(cancel);
+    return cancel;
+  };
+  const fire = (event, payload) => {
+    for (const fn of [...(subs.get(event) || [])]) run(fn, { game, ...payload });
+  };
+  const game = {
+    key: "PREVIEW",
+    language: wb.language,
+    languages: Object.freeze([...new Set([...players.values()].map((p) => p.language))].sort()),
+    players,
+    options: Object.freeze({}),
+    used: new Set(),
+    started: true,
+    match: 1,
+    resumed: false,
+    isOpen: true,
+    lateJoin: true,
+    kept: null,
+    world,
+    get signal() { return (abort ||= new AbortController()).signal; },
+    get state() { return state; },
+    set state(next) {
+      if (!isObject(next)) throw refusal("state", "must be an object");
+      state = next;
+    },
+    view(sid, next) {
+      if (!players.has(sid)) throw refusal("no player with session", sid, "NOT_FOUND");
+      if (next !== undefined && !isObject(next)) throw refusal("view", "must be an object");
+      if (next !== undefined || !views.has(sid)) views.set(sid, next ?? {});
+      return views.get(sid);
+    },
+    emit(name, data, { to } = {}) {
+      if (typeof name !== "string" || !NAME.test(name)) throw refusal("event name", "is 1 to 24 characters of a-z, 0-9 and -, starting with a letter");
+      const sids = to === undefined ? null : typeof to === "string" ? [to] : [...to];
+      if (sids && sids.some((sid) => typeof sid !== "string" || !sid)) throw refusal("to", "is a session id or a list of them");
+      const json = data === undefined ? undefined : JSON.stringify(data);
+      if (data !== undefined && (json === undefined || new TextEncoder().encode(json).length > 32768)) throw refusal("event data", "must be JSON of at most 32768 bytes");
+      if (!game.isOpen || (sids && !sids.some((sid) => players.has(sid)))) return false;
+      events.push({ name, json, mine: !sids || sids.includes(wb.me.sid) });
+      return true;
+    },
+    now: () => wb.now(),
+    after: (ms, fn) => timer(setTimeout, clearTimeout, ms, 0, fn),
+    every: (ms, fn) => timer(setInterval, clearInterval, ms, 1, fn),
+    flush() {
+      const out = [];
+      for (const [name, value] of [["state", state], ["view", views.get(wb.me.sid) ?? {}]]) {
+        const json = JSON.stringify(value);
+        if (json === sent[name]) continue;
+        sent[name] = json;
+        out.push(() => {
+          const previous = wb[name];
+          wb[name] = JSON.parse(json);
+          emit(name, wb[name], previous);
+        });
+      }
+      for (const e of events) if (e.mine) out.push(() => emit("event", e.name, e.json === undefined ? undefined : JSON.parse(e.json)));
+      events = [];
+      if (out.length) game.after(half, () => out.forEach((go) => go()));
+    },
+    on(event, fn) {
+      if (typeof fn !== "function") throw new TypeError("game.on takes a function");
+      if (!subs.has(event)) subs.set(event, new Set());
+      subs.get(event).add(fn);
+      return () => game.off(event, fn);
+    },
+    once(event, fn) {
+      const off = game.on(event, (payload) => { off(); return fn(payload); });
+      return off;
+    },
+    off(event, fn) { if (subs.has(event)) subs.get(event).delete(fn); },
+    async end(result) { console.info("[preview] game.end", result); },
+    async abort() { console.info("[preview] game.abort"); },
+  };
+  return {
+    game,
+    begin() {
+      begun = true;
+      game.every(100, game.flush);
+      for (const player of [...players.values()]) fire("join", { player });
+      fire("start", {});
+    },
+    receive(event, payload) {
+      if (game.isOpen) game.after(half, () => fire(event, { player: players.get(wb.me.sid), ...payload }));
+    },
+    dress() {
+      for (const p of wb.players) {
+        const previous = players.get(p.sid);
+        const player = playerOf(p);
+        players.set(p.sid, player);
+        if (begun) fire("change", { player, previous });
+      }
+    },
+    close() {
+      game.isOpen = false;
+      for (const cancel of [...timers]) cancel();
+      if (abort) abort.abort();
+    },
+  };
+};
 const wb = {
   version: 1,
   focused: typeof document === "undefined" || document.hasFocus(),
   chat,
   insets: Object.freeze({ top: 0, bottom: 0 }),
-  me,
+  me: roster[0],
   players: Object.freeze(roster),
   state: null,
   view: null,
@@ -401,6 +528,7 @@ const wb = {
     if (typeof name !== "string" || !NAME.test(name)) throw new TypeError("input names are a-z, 0-9 and -, starting with a letter, up to 24 characters");
     checkData(data);
     console.info("[preview] wb.send", name, data);
+    if (hostGame) hostGame.receive("input", { name, data: copyOf(data) });
   },
   submit(raw, data) {
     const word = String(raw ?? "").trim();
@@ -409,6 +537,7 @@ const wb = {
     if (UNSENDABLE.test(word)) throw new TypeError("words can't hold control, bidi or unpaired surrogate characters");
     checkData(data);
     console.info("[preview] wb.submit", word, data);
+    if (hostGame) hostGame.receive("submit", { word: word.toLocaleUpperCase(wb.language), typed: word, valid: true, folded: false, categories: [], data: copyOf(data) });
   },
   sendBytes(data) {
     const tag = Object.prototype.toString.call(data);
@@ -453,7 +582,7 @@ const wb = {
       clients.set(sid, c);
       return c;
     };
-    const client = join(me.sid, opts);
+    const client = join(wb.me.sid, opts);
     const inputs = Object.entries(def.input || {});
     const stick = inputs.find(([, t]) => t === "stick");
     const axis = inputs.find(([, t]) => t === "axis");
@@ -462,31 +591,36 @@ const wb = {
     const wander = bots.length ? setInterval(() => {
       const now = performance.now();
       for (const bot of bots) {
-        if (now >= bot.turn) {
+        if (!config.still && now >= bot.turn) {
           bot.turn = now + 800 + Math.random() * 1200;
           const a = Math.floor(Math.random() * (bot.turn ? 9 : 8));
           const dir = a === 8 ? { x: 0, y: 0 } : { x: Math.round(Math.cos(a * Math.PI / 4) * 100) / 100, y: Math.round(Math.sin(a * Math.PI / 4) * 100) / 100 };
           if (stick) bot.world.input.set(stick[0], dir);
           if (axis) bot.world.input.set(axis[0], Math.sign(dir.x));
         }
-        if (buttons.length && now >= bot.tap) {
+        if (!config.still && buttons.length && now >= bot.tap) {
           if (bot.tap) bot.world.input.tap(buttons[Math.floor(Math.random() * buttons.length)]);
           bot.tap = now + 3000 + Math.random() * 4000;
         }
         bot.world.update(now);
       }
     }, 1000 / 60) : null;
+    let app = null;
     if (config.host) {
       const setup = (await import(config.host)).default;
-      if (typeof setup === "function") await setup(host, wb);
-      else console.warn("[preview] the host file has no default export function (world, wb)");
+      app = hostGame = makeGame(host, half);
+      if (typeof setup === "function") await setup(host, wb, app.game);
+      else console.warn("[preview] the host file has no default export function (world, wb, game)");
+      app.begin();
     } else {
-      console.info("[preview] no host file, so the world stays empty: run the preview with --host <file> whose default export (world, wb) spawns your entities");
+      console.info("[preview] no host file, so the world stays empty: run the preview with --host <file> whose default export (world, wb, game) spawns your entities");
     }
     const dispose = client.dispose;
     client.dispose = function () {
       dispose.call(client);
       if (wander !== null) clearInterval(wander);
+      if (app) app.close();
+      if (hostGame === app) hostGame = null;
       for (const bot of bots) bot.world.dispose();
       host.dispose();
     };
@@ -762,6 +896,12 @@ wb.ready = Promise.resolve().then(() => {
   isReady = true;
   emit("ready", wb);
   emit("players", wb.players);
+  if (config.looks) setTimeout(() => {
+    wb.players = Object.freeze(wb.players.map((p, i) => Object.freeze({ ...p, look: config.looks[i] })));
+    wb.me = wb.players[0];
+    emit("players", wb.players);
+    if (hostGame) hostGame.dress();
+  }, 300);
   return wb;
 });
 window.wb = wb;
@@ -820,7 +960,7 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     if (!(await fileAt(host)) || !/\.m?js$/.test(host)) throw invalid("--host", `is ${host}, which isn't a .js or .mjs file`);
     hostUrl = ROOT_PATH + urlPath(root, host);
   }
-  const runtime = previewRuntime({ host: hostUrl, lag, players });
+  const runtime = previewRuntime({ host: hostUrl, lag, players, still: options.still, avatars: options.avatars });
   const extra = await Promise.all(
     Object.entries(options.files ?? {}).map(async ([p, local]) => {
       if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(p)) throw invalid("--file", `${p} isn't a bundle path: letters, digits, _ . - and /`);

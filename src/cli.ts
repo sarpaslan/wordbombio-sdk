@@ -16,8 +16,9 @@ usage: npx @wordbombio/sdk <command>
   whoami          log in with ${ENV.key} and print the application's name and capabilities
   mcp             run the MCP server on stdio so an agent can drive the application
   preview [dir]   serve a game mode's client folder (default ./client) on 127.0.0.1 with a stand-in wb, to see it without a room
-                  --port n (default 8790), --host file.js (its default export (world, wb) sets up the world), --lag ms,
-                  --players n (1 to 8: you and simulated players who wander),
+                  --port n (default 8790), --host file.js (its default export (world, wb, game) sets up the world), --lag ms,
+                  --players n (1 to 8: you and simulated players who wander), --still (they stand still),
+                  --avatars (everyone has an avatar look, like in a mode with avatars: true),
                   --file path=local (serve a file or folder at path, like bot.mode's files; local may start with a package name from node_modules; repeat it for more)
 
 environment (read from .env in the current folder too):
@@ -46,6 +47,8 @@ async function main(): Promise<void> {
         host: args.host,
         lag: args.lag === undefined ? undefined : Number(args.lag),
         players: args.players === undefined ? undefined : Number(args.players),
+        still: args.still,
+        avatars: args.avatars,
         files: args.files,
       });
       console.log(`previewing ${args.positional[0] ?? "client"} at ${preview.url} (Ctrl+C stops it)`);
@@ -68,14 +71,30 @@ async function main(): Promise<void> {
   }
 }
 
-function flags(args: readonly string[]): { positional: string[]; port?: string; host?: string; lag?: string; players?: string; files: Record<string, string> } {
-  const out: { positional: string[]; port?: string; host?: string; lag?: string; players?: string; files: Record<string, string> } = { positional: [], files: {} };
+interface Flags {
+  positional: string[];
+  port?: string;
+  host?: string;
+  lag?: string;
+  players?: string;
+  still?: boolean;
+  avatars?: boolean;
+  files: Record<string, string>;
+}
+
+function flags(args: readonly string[]): Flags {
+  const out: Flags = { positional: [], files: {} };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
     const eq = arg.indexOf("=");
     const [name, inline] = arg.startsWith("--") ? (eq < 0 ? [arg.slice(2), undefined] : [arg.slice(2, eq), arg.slice(eq + 1)]) : [null, undefined];
     if (name === null) {
       out.positional.push(arg);
+      continue;
+    }
+    if (name === "still" || name === "avatars") {
+      if (inline !== undefined) throw new WordBombError("INVALID", `preview: --${name} takes no value`);
+      out[name] = true;
       continue;
     }
     if (name !== "port" && name !== "host" && name !== "lag" && name !== "players" && name !== "file") throw new WordBombError("INVALID", `preview: unknown option --${name}`);

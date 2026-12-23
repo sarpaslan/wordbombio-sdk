@@ -5,6 +5,7 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createContext, runInContext } from "node:vm";
+import type { HostedGame } from "@wordbombio/sdk";
 import { injectRuntime, previewRuntime, startPreview, type Preview } from "../src/preview.js";
 import * as worldLib from "../src/world/index.js";
 
@@ -133,8 +134,12 @@ describe("preview", () => {
     assert.equal(wb.direction("ar-SA"), "rtl");
   });
 
-  it("runs simulated players who join the world and wander", async () => {
-    const code = previewRuntime({ host: "/host.js", lag: 40, players: 3 });
+  const def: worldLib.WorldDef = {
+    input: { move: "stick" },
+    kinds: { runner: { step(me, input, w) { const m = input.move; if (typeof m === "object") { me.x += m.x * 4 * w.dt; me.z += m.y * 4 * w.dt; } } } },
+  };
+
+  const sandbox = (code: string, setup: unknown) => {
     let clock = 0;
     let seq = 0;
     let seed = 1;
@@ -168,6 +173,7 @@ describe("preview", () => {
       console,
       performance: { now: () => clock },
       queueMicrotask,
+      TextEncoder,
       Math: Object.create(Math, { random: { value: random } }),
       setTimeout: (run: () => void, ms = 0) => later(run, ms, 0),
       clearTimeout: stop,
@@ -175,23 +181,27 @@ describe("preview", () => {
       clearInterval: stop,
     });
     context.window = context;
-    const host = { default: (world: worldLib.HostWorld, wb: { players: { sid: string }[] }) => wb.players.forEach((p, i) => world.spawn("runner", { owner: p.sid, x: i * 3 })) };
-    context.load = async (specifier: string) => (specifier === "/_sdk/world.js" ? worldLib : host);
+    context.load = async (specifier: string) => (specifier === "/_sdk/world.js" ? worldLib : { default: setup });
     runInContext(code.replaceAll("await import(", "await load("), context);
-    const wb = context.wb;
-    await wb.ready;
-    assert.equal(wb.players.map((p: { sid: string }) => p.sid).join(","), "s1,s2,s3");
-    assert.equal(wb.player("s2").name, "Ay\u015fe");
-    const def: worldLib.WorldDef = {
-      input: { move: "stick" },
-      kinds: { runner: { step(me, input, w) { const m = input.move; if (typeof m === "object") { me.x += m.x * 4 * w.dt; me.z += m.y * 4 * w.dt; } } } },
-    };
-    const world = await wb.world(def);
-    try {
-      for (let i = 0; i < 44; i++) {
+    const run = (world: worldLib.ClientWorld, ms: number) => {
+      for (let at = 0; at < ms; at += 16) {
         advance(16);
         world.update(clock);
       }
+    };
+    return { wb: context.wb, advance, run, live: () => timers.filter((t) => t.live).length };
+  };
+
+  const spawnAll = (world: worldLib.HostWorld, wb: { players: { sid: string }[] }) => wb.players.forEach((p, i) => world.spawn("runner", { owner: p.sid, x: i * 3 }));
+
+  it("runs simulated players who join the world and wander", async () => {
+    const { wb, advance, run, live } = sandbox(previewRuntime({ host: "/host.js", lag: 40, players: 3 }), spawnAll);
+    await wb.ready;
+    assert.equal(wb.players.map((p: { sid: string }) => p.sid).join(","), "s1,s2,s3");
+    assert.equal(wb.player("s2").name, "Ay\u015fe");
+    const world = await wb.world(def);
+    try {
+      run(world, 700);
       assert.ok(world.ready);
       assert.equal(world.entities.length, 3);
       const moved = world.entities.filter((e: worldLib.WorldEntity) => !e.mine && (Math.abs(e.x - (Number(e.owner?.slice(1)) - 1) * 3) > 0.05 || Math.abs(e.z) > 0.05));
@@ -200,8 +210,70 @@ describe("preview", () => {
       world.dispose();
     }
     advance(1000);
-    assert.equal(timers.filter((t) => t.live).length, 0);
+    assert.equal(live(), 0);
     await assert.rejects(() => startPreview({ dir, port: 0, players: 9 }), /--players/);
+  });
+
+  it("gives the host file a game that talks to the page like a process does", async () => {
+    const log: unknown[] = [];
+    const { wb, advance, run, live } = sandbox(previewRuntime({ host: "/host.js", lag: 40, players: 2 }), (world: worldLib.HostWorld, page: { players: { sid: string }[] }, game: HostedGame<{ round: number }, { card: string }>) => {
+      spawnAll(world, page);
+      assert.equal(game.world, world);
+      game.on("join", ({ player }) => log.push(`join ${player.sid}`));
+      game.on("start", () => {
+        log.push("start");
+        game.every(1000, () => { game.state.round += 1; });
+      });
+      game.on("input", ({ player, name, data }) => {
+        log.push([name, player.name, data]);
+        game.emit("opened", data);
+        game.emit("secret", 1, { to: "s2" });
+        assert.equal(game.emit("nobody", 1, { to: "s9" }), false);
+        assert.throws(() => game.emit("Bad name"), { code: "INVALID" });
+      });
+      game.on("submit", ({ word, typed }) => log.push([word, typed]));
+      game.state = { round: 1 };
+      game.view("s1").card = "ace";
+      game.view("s2").card = "two";
+      game.emit("welcome");
+    });
+    const heard: unknown[] = [];
+    wb.on("event", (name: string, data: unknown) => heard.push([name, data, wb.state?.round]));
+    await wb.ready;
+    const world = await wb.world(def);
+    wb.event("welcome", () => heard.push("late listener"));
+    wb.on("state", (next: { round: number } | null, last: { round: number } | null) => heard.push([last?.round, next?.round]));
+    assert.deepEqual(log.splice(0), ["join s1", "join s2", "start"]);
+    run(world, 200);
+    assert.deepEqual(JSON.parse(JSON.stringify(heard.splice(0))), [[null, 1], ["welcome", null, 1], "late listener"]);
+    assert.equal(wb.view.card, "ace");
+    wb.send("open", { door: 3 });
+    wb.submit("apple");
+    run(world, 1000);
+    assert.deepEqual(JSON.parse(JSON.stringify(log)), [["open", "You", { door: 3 }], ["APPLE", "apple"]]);
+    assert.deepEqual(JSON.parse(JSON.stringify(heard)), [["opened", { door: 3 }, 1], [1, 2]]);
+    world.dispose();
+    advance(1000);
+    assert.equal(live(), 0);
+  });
+
+  it("keeps simulated players still with --still, and gives everyone a look with --avatars", async () => {
+    const changed: string[] = [];
+    const { wb, run } = sandbox(previewRuntime({ host: "/host.js", lag: 0, players: 3, still: true, avatars: true }), (world: worldLib.HostWorld, page: { players: { sid: string }[] }, game: HostedGame) => {
+      spawnAll(world, page);
+      game.on("change", ({ player, previous }) => changed.push(`${player.sid} ${previous.look}>${player.look}`));
+    });
+    await wb.ready;
+    assert.equal(wb.me.look, "");
+    const world = await wb.world(def);
+    run(world, 8000);
+    assert.deepEqual(world.entities.map((e: worldLib.WorldEntity) => [e.x, e.z]), [[0, 0], [3, 0], [6, 0]]);
+    const looks = Array.from(wb.players as { look: string }[], (p) => p.look);
+    assert.equal(new Set(looks).size, 3);
+    assert.ok(looks.every((look) => /^[a-z0-9]+(\.[a-z0-9]+){3}$/.test(look)));
+    assert.equal(wb.me, wb.players[0]);
+    assert.deepEqual(changed, looks.map((look, i) => `s${i + 1} >${look}`));
+    world.dispose();
   });
 
   it("refuses a folder without index.html and a host file outside the folder it runs in", async () => {
