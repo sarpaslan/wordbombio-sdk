@@ -554,8 +554,10 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     const now = this.ctx.clock.now();
     this.prune(now);
     if (this.queue.length >= limits.events) {
-      this.report("RATE_LIMITED", `more than ${limits.events} events were waiting for the rate limits, so the newest were dropped`);
-      return false;
+      const crowd = this.crowd(name);
+      this.report("RATE_LIMITED", `more than ${limits.events} events were waiting for the rate limits, so the newest ${crowd} events were dropped`);
+      if (crowd === name) return false;
+      this.queue.splice(this.queue.map((e) => e.name).lastIndexOf(crowd), 1);
     }
     this.queue.push({ name, json, to: targets, at: now });
     return true;
@@ -744,8 +746,8 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.flush();
     const reply = await this.ctx.link.request("end", body);
     if (reply.ok === true) return;
-    if (!this.open) throw this.gone();
-    throw refusal("end", reasonOf(reply));
+    const reason = reasonOf(reply);
+    throw reason === "room" && !this.open ? this.gone() : refusal("end", reason);
   }
 
   private begin(): void {
@@ -955,12 +957,38 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     return "idle";
   }
 
+  private waitingByName(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const { name } of this.queue) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return counts;
+  }
+
+  private crowd(name: string): string {
+    const counts = this.waitingByName();
+    let crowd = name;
+    let most = (counts.get(name) ?? 0) + 1;
+    for (const [other, n] of counts) {
+      if (n <= most) continue;
+      crowd = other;
+      most = n;
+    }
+    return crowd;
+  }
+
   private prune(now: number): void {
     const wait = this.ctx.eventWait();
     let n = 0;
     while (n < this.queue.length && now - (this.queue[n]?.at ?? now) > wait) n++;
     if (!n) return;
-    const names = new Set(this.queue.splice(0, n).map((e) => e.name));
+    const counts = this.waitingByName();
+    const most = Math.max(...counts.values());
+    const names = new Set<string>();
+    const kept: Queued[] = [];
+    for (const e of this.queue.splice(0, n)) {
+      if (counts.get(e.name) !== most && now - e.at <= 2 * wait) kept.push(e);
+      else names.add(e.name);
+    }
+    this.queue.unshift(...kept);
     for (const name of names) this.report("RATE_LIMITED", `${name} events waited over ${wait} ms for the rate limits and were dropped`);
   }
 

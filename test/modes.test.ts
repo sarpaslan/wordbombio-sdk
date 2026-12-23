@@ -881,6 +881,21 @@ describe("HostedGame", () => {
     assert.ok(windows(net.sent.filter((f) => f.e === "event"), 1000, () => 1) <= 10);
   });
 
+  it("gets a rare event out while another name floods the queue", async (t) => {
+    const { net, errors, open } = await setup(t);
+    const game = open();
+    const taken: boolean[] = [];
+    for (let i = 0; i < 100; i++) {
+      for (let n = 0; n < 6; n++) game.emit("nope", { why: "word" }, { to: "s1" });
+      if (i % 20 === 19) taken.push(game.emit("reveal", { round: i }));
+      t.mock.timers.tick(TICK);
+    }
+    for (let i = 0; i < 20; i++) t.mock.timers.tick(TICK);
+    assert.deepEqual(taken, [true, true, true, true, true]);
+    assert.deepEqual(net.frames("event").filter((f) => f.n === "reveal").map((f) => f.d), [19, 39, 59, 79, 99].map((round) => ({ round })));
+    assert.ok(errors.every((e) => String(e).includes("nope")), errors.join(" | "));
+  });
+
   it("holds every room and the whole application under the server's limits", async (t) => {
     const limits = { frames: 12, events: 10, bytes: 9000, appFrames: 30, appBytes: 20000 };
     const { net, opened, errors } = await setup(t, { limits });
