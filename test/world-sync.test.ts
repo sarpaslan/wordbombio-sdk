@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createLane, hostWorld, joinWorld, type HostPort, type WorldDef } from "../src/world/index.js";
-import { DOWN_DELTA, DOWN_FIX } from "../src/world/codec.js";
+import { DOWN_DELTA, DOWN_FIX, DOWN_SYNC, UP_ASK, Writer } from "../src/world/codec.js";
+import { makeSpec } from "../src/world/def.js";
 import { MOVER, near, pusher, rig, walk, walker, type Rig, type WalkData } from "./world-helpers.js";
 
 describe("world sync", () => {
@@ -66,6 +67,29 @@ describe("world sync", () => {
       assert.ok(near(a.mine?.x ?? 0, 9, 0.01), `at ${a.mine?.x}`);
     });
   }
+
+  it("corrects a player again when the correction and the whole world after it are both lost", () => {
+    const r = rig(walker, [{ sid: "a", lag: 100 }], 35);
+    const e = r.host.spawn("runner", { owner: "a" });
+    r.run(4000);
+    const a = r.client("a");
+    a.input.set("move", { x: 0, y: 0.5 });
+    r.run(500);
+    let eat = 0;
+    r.host.set(e, { x: 9 });
+    r.lane.attach("a", (data) => {
+      if (data[0] === DOWN_FIX || data[0] === DOWN_SYNC) if (eat++ < 2) return;
+      a.receive(data);
+    });
+    r.run(200);
+    const w = new Writer(16);
+    w.u8(UP_ASK);
+    w.u32(makeSpec(walker).shape);
+    w.u32(0);
+    r.host.receive("a", w.finish());
+    r.run(4000);
+    assert.ok(near(a.mine?.x ?? 0, 9, 0.01), `at ${a.mine?.x}`);
+  });
 
   it("gives the exact state of an own entity spawned as the player's sync goes out", () => {
     const r = rig(walker, [{ sid: "a", lag: 100 }], 33);

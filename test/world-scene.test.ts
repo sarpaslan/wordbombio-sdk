@@ -185,6 +185,28 @@ describe("world scene", () => {
     assert.ok(stats.uploads - uploads <= 1, `${stats.uploads - uploads} uploads`);
   });
 
+  it("puts a player in a zone and stops them at once with one whole world, not two", () => {
+    const def: WorldDef = {
+      kinds: {
+        runner: {
+          fields: { n: "int", done: "flag" },
+          step(me) {
+            if (!me.done) me.n = Number(me.n) + 1;
+          },
+        },
+      },
+    };
+    const r = rig(def, [{ sid: "a", lag: 80 }, { sid: "b", lag: 80 }], 56);
+    const me = r.host.spawn("runner", { owner: "a" });
+    r.run(2000);
+    const { stats } = r.client("a");
+    const { syncs } = stats;
+    r.host.zone("a", [1]);
+    r.host.set(me, { done: 1 });
+    r.run(5000);
+    assert.equal(stats.syncs, syncs + 1);
+  });
+
   it("moves a computed platform every frame for someone without an entity", () => {
     const def: WorldDef = { kinds: { platform: { at: (me, tick) => void (me.x = tick / 10) } } };
     const r = rig(def, [{ sid: "a", lag: 60, jitter: 10 }], 54);

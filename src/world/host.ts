@@ -101,6 +101,12 @@ interface Held {
   stamp: number;
 }
 
+interface Unsure {
+  gen: number;
+  at: number;
+  again: boolean;
+}
+
 interface HEnt {
   id: number;
   kind: KindSpec;
@@ -164,10 +170,8 @@ interface Player {
   extraAt: number[];
   sentAt: number[];
   stuckAt: number;
-  unsure: Map<HEnt, number>;
+  unsure: Map<HEnt, Unsure>;
   sure: HEnt[];
-  fixAt: number;
-  again: boolean;
 }
 
 interface Rec {
@@ -403,8 +407,6 @@ class Host<D> implements HostWorld<D> {
       stuckAt: Infinity,
       unsure: new Map(),
       sure: [],
-      fixAt: -Infinity,
-      again: false,
     };
     for (const e of this.ents.values()) if (e.me.owner === sid && !e.removed) p.ents.add(e);
     this.players.set(sid, p);
@@ -892,24 +894,32 @@ class Host<D> implements HostWorld<D> {
   }
 
   private told(p: Player, gen: number): void {
+    const now = this.port.now();
     for (const [e, due] of p.unsure) {
-      if (((gen - due) & 255) >= 128) continue;
-      p.unsure.delete(e);
-      p.sure.push(e);
+      if (((gen - due.gen) & 255) < 128) {
+        p.unsure.delete(e);
+        p.sure.push(e);
+      } else if (now - due.at >= FIX_MS) this.refix(p, e);
     }
-    if (p.unsure.size > 0 && this.port.now() - p.fixAt >= FIX_MS) this.refix(p);
   }
 
-  private refix(p: Player): void {
-    for (const e of p.unsure.keys()) {
-      if (e.removed || e.me.owner !== p.sid) p.unsure.delete(e);
-      else e.fixDue = e.again = true;
-    }
-    p.again = true;
+  private refix(p: Player, e: HEnt): void {
+    if (e.removed || e.me.owner !== p.sid) p.unsure.delete(e);
+    else e.fixDue = e.again = true;
   }
 
   private remindAt(p: Player): number {
-    return p.unsure.size > 0 && !p.again ? p.fixAt + 2 * FIX_MS : Infinity;
+    let at = Infinity;
+    for (const due of p.unsure.values()) if (!due.again) at = Math.min(at, due.at + 2 * FIX_MS);
+    return at;
+  }
+
+  private remind(p: Player, now: number): void {
+    for (const [e, due] of p.unsure) {
+      if (due.again || now < due.at + 2 * FIX_MS) continue;
+      due.again = true;
+      this.refix(p, e);
+    }
   }
 
   private claim(p: Player, r: Reader, gen: number): void {
@@ -983,7 +993,7 @@ class Host<D> implements HostWorld<D> {
         const f = k.fields[j];
         if (f && mask & (1 << j)) fields[j] = readField(r, f.type, spec);
       }
-      if (gen !== p.gen || e.removed || e.me.owner !== p.sid || k.authority !== "player") continue;
+      if (p.unsure.has(e) || e.removed || e.me.owner !== p.sid || k.authority !== "player") continue;
       if (t <= e.reportTick || t < now - this.lateTicks() || t > now + 2) continue;
       const next = makeEnt(k, e.id, e.me.owner, e.me.parent);
       readValues(e.me, k, this.before);
@@ -1442,7 +1452,7 @@ class Host<D> implements HostWorld<D> {
         this.worldTick(this.tickRun);
       }
     }
-    for (const p of this.players.values()) if (now >= this.remindAt(p)) this.refix(p);
+    for (const p of this.players.values()) this.remind(p, now);
     if (this.flushDue() && now >= this.lastFlush + this.interval) this.flush();
     for (const aud of this.audiences.values()) if (now >= aud.echoAt) this.echo(aud, now);
     if (this.keepDirty && now >= this.lastKeep + KEEP_MS) this.keepNow();
@@ -1810,12 +1820,9 @@ class Host<D> implements HostWorld<D> {
     const frame = w.finish();
     if (!this.take(1, [p.sid], p) || !this.out(frame, [p.sid])) return;
     p.gen = gen;
-    if (!e.again) {
-      p.unsure.set(e, gen);
-      p.again = false;
-    }
+    const due = e.again ? p.unsure.get(e) : undefined;
+    p.unsure.set(e, { gen: due ? due.gen : gen, at: this.port.now(), again: due !== undefined });
     e.again = false;
-    p.fixAt = this.port.now();
     e.fixDue = false;
     this.stats.fixes++;
   }
@@ -1836,7 +1843,9 @@ class Host<D> implements HostWorld<D> {
     w.u32(T);
     w.u32(this.spec.shape);
     w.u32(this.spec.source);
-    w.u8(p.gen);
+    const moved = [...p.ents].filter((e) => e.born && e.fixDue && !regive.includes(e.id));
+    const gen = moved.length > 0 ? (p.gen + 1) & 255 : p.gen;
+    w.u8(gen);
     const oldest = T - WIRE_AGE;
     w.u16(p.last === -Infinity ? T : Math.max(p.last, oldest));
     const v = this.dataVersions[this.dataVersions.length - 1];
@@ -1872,12 +1881,19 @@ class Host<D> implements HostWorld<D> {
     p.needSync = false;
     p.owed = false;
     p.synced = true;
-    p.unsure.clear();
+    p.gen = gen;
     p.syncAt = this.port.now();
+    for (const due of p.unsure.values()) {
+      due.at = p.syncAt;
+      due.again = true;
+    }
+    for (const e of moved) {
+      p.unsure.set(e, { gen, at: p.syncAt, again: true });
+      e.fixDue = e.again = false;
+    }
     p.heard = p.syncAt;
     p.stalled = false;
     p.seen = Math.max(p.seen, T);
-    for (const e of p.ents) if (e.born && !regive.includes(e.id)) e.fixDue = false;
     this.stats.syncs++;
   }
 

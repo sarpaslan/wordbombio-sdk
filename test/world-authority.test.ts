@@ -142,6 +142,33 @@ describe("world cheats", () => {
 });
 
 describe("world player authority", () => {
+  it("keeps where a player's own page puts one entity while the app corrects another of theirs", () => {
+    const pair: WorldDef = {
+      input: { move: "axis" },
+      kinds: {
+        runner: { step: () => undefined },
+        drone: {
+          authority: "player",
+          step(me, input, w) {
+            me.x += Number(input.move) * 5 * w.dt;
+          },
+        },
+      },
+    };
+    const r = rig(pair, [{ sid: "a", lag: 200 }], 3);
+    const runner = r.host.spawn("runner", { owner: "a" });
+    const drone = r.host.spawn("drone", { owner: "a" });
+    r.run(2000);
+    const a = r.client("a");
+    a.input.set("move", 1);
+    r.run(1000);
+    a.input.set("move", 0);
+    r.run(20);
+    r.host.set(runner, { x: 9 });
+    r.run(4000);
+    assert.ok(near(drone.x, a.get(drone.id)?.x ?? 0, 0.02), `page ${a.get(drone.id)?.x} app ${drone.x}`);
+  });
+
   it("keeps reports inside the limits and runs no step", () => {
     const r = rig(free, [{ sid: "a", lag: 200, jitter: 80 }, { sid: "b", lag: 100 }], 41);
     r.host.data = { bounds: { r: 20 } };
