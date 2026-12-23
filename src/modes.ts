@@ -29,6 +29,7 @@ const PUBLISH_RETRY_MS = 1000;
 const PUBLISH_RETRY_MAX = 60000;
 const KEEP_GAP_MS = 2200;
 const KEPT_WAIT_MS = 500;
+const DETAILS_MS = 1000;
 const HOLD_MAX = 10_000;
 const OLD_SERVER = "the game server is too old for byte frames, so byte frames, kept bytes and worlds wait until it's updated";
 
@@ -358,6 +359,8 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private keepAt = Number.NEGATIVE_INFINITY;
   private lateOpen: boolean;
   private noted: readonly MatchDetail[] = [];
+  private notedAt = Number.NEGATIVE_INFINITY;
+  private noting: (() => void) | null = null;
 
   static open<S extends object, V extends object, O extends OptionDefs, D>(key: string, frame: Record<string, unknown>, ctx: HostedContext): { game: HostedGame<S, V, O, D>; handle: HostedHandle } {
     const game = new HostedGame<S, V, O, D>(key, frame, ctx);
@@ -696,7 +699,21 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   }
 
   private tellDetails(): void {
+    if (this.noting) return;
+    const wait = Math.min(DETAILS_MS, this.notedAt + DETAILS_MS - this.ctx.clock.now());
+    if (wait > 0) this.noting = this.ctx.clock.after(wait, () => this.sendDetails());
+    else this.sendDetails();
+  }
+
+  private forgetDetails(): void {
+    this.noting?.();
+    this.noting = null;
+  }
+
+  private sendDetails(): void {
+    this.forgetDetails();
     if (!this.open || !this.live || !this.ctx.link.limits?.details) return;
+    this.notedAt = this.ctx.clock.now();
     this.ctx.link.request("details", { k: this.key, d: this.noted.map(({ label, value }) => ({ l: label, v: value })) }).then(
       (reply) => {
         const reason = reasonOf(reply);
@@ -709,6 +726,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   }
 
   private async finish(body: Record<string, unknown>): Promise<void> {
+    if (this.noting) this.sendDetails();
     this.flush();
     const reply = await this.ctx.link.request("end", body);
     if (reply.ok !== true) throw refusal("end", reasonOf(reply));
@@ -1022,6 +1040,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private setStarted(started: boolean): void {
     if (started === this.running) return;
     this.running = started;
+    this.forgetDetails();
     if (started) {
       this.used.clear();
       this.noted = [];
@@ -1135,6 +1154,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.views.clear();
     this.queue.length = 0;
     this.keeping = null;
+    this.forgetDetails();
     this.endScope(false);
     this.events.fire("close", { game: this, reason });
     this.toWorld((world) => world.dispose());

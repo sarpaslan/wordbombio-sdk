@@ -2139,6 +2139,24 @@ describe("match details", () => {
     assert.deepEqual(errors, []);
   });
 
+  it("sends at most one list a second with the newest winning, and what still waits before the match ends", async (t) => {
+    const { net, open } = await setup(t);
+    const game = open({ started: true, match: 1 });
+    const sent = () => net.frames("details").map((f) => (f as { d: { v: string }[] }).d[0]?.v);
+    for (let i = 0; i < 30; i++) game.details = level(`1-${i}`);
+    assert.deepEqual(sent(), ["1-0"]);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(sent(), ["1-0", "1-29"]);
+    game.details = level("2-1");
+    void game.abort().catch(() => {});
+    assert.deepEqual(sent(), ["1-0", "1-29", "2-1"]);
+    game.details = level("2-2");
+    net.push("stop", { k: "K1", match: 1 });
+    net.push("start", { k: "K1", match: 2 });
+    t.mock.timers.tick(5000);
+    assert.equal(sent().length, 3, "a list from the last match went out in the next one");
+  });
+
   it("stays quiet on a game server that doesn't know them", async (t) => {
     const { net, open, errors } = await setup(t, { limits: { details: 0 } });
     open({ started: true, match: 1 }).details = level("1-1");
