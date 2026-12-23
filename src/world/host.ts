@@ -165,6 +165,7 @@ interface Player {
   sentAt: number[];
   stuckAt: number;
   unsure: Map<HEnt, number>;
+  sure: HEnt[];
   fixAt: number;
   again: boolean;
 }
@@ -401,6 +402,7 @@ class Host<D> implements HostWorld<D> {
       sentAt: [],
       stuckAt: Infinity,
       unsure: new Map(),
+      sure: [],
       fixAt: -Infinity,
       again: false,
     };
@@ -876,10 +878,25 @@ class Host<D> implements HostWorld<D> {
       p.stalled = false;
       for (const e of p.ents) if (e.kind.controlled && e.kind.authority === "app") e.fixDue = true;
     }
+    this.answer(p);
+  }
+
+  private answer(p: Player): void {
+    for (const e of p.sure) {
+      if (e.removed || e.me.owner !== p.sid || e.kind.authority !== "app") continue;
+      e.stamp = Math.max(e.stamp, p.last);
+      e.force = e.dirty = true;
+      this.dirty.add(e);
+    }
+    p.sure.length = 0;
   }
 
   private told(p: Player, gen: number): void {
-    for (const [e, due] of p.unsure) if (((gen - due) & 255) < 128) p.unsure.delete(e);
+    for (const [e, due] of p.unsure) {
+      if (((gen - due) & 255) >= 128) continue;
+      p.unsure.delete(e);
+      p.sure.push(e);
+    }
     if (p.unsure.size > 0 && this.port.now() - p.fixAt >= FIX_MS) this.refix(p);
   }
 
