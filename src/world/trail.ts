@@ -231,7 +231,21 @@ export class Draw {
     return this.n > 0 ? Math.hypot((this.d[o] ?? 0) - x, (this.d[o + 1] ?? 0) - y, (this.d[o + 2] ?? 0) - z) : 0;
   }
 
-  add(tMs: number, x: number, y: number, z: number, restX: number, restY: number, restZ: number, hasRest: boolean, hop: Hop | null, since: number): void {
+  ran(pace: number, x: number, y: number, z: number, onward: boolean): boolean {
+    const a = this.n - 2;
+    if (a < 0) return false;
+    const o = a * 3;
+    const d = this.d;
+    const px = d[o + 3] ?? 0;
+    const py = d[o + 4] ?? 0;
+    const pz = d[o + 5] ?? 0;
+    const dx = px - (d[o] ?? 0);
+    const dy = py - (d[o + 1] ?? 0);
+    const dz = pz - (d[o + 2] ?? 0);
+    return Math.hypot(dx, dy, dz) > pace * ((this.t[a + 1] ?? 0) - (this.t[a] ?? 0)) && (!onward || dx * (x - px) + dy * (y - py) + dz * (z - pz) > 0);
+  }
+
+  add(tMs: number, x: number, y: number, z: number, restX: number, restY: number, restZ: number, hasRest: boolean, hop: Hop | null, since: number, walked: boolean): void {
     const n = this.n;
     const last = n > 0 ? (this.t[n - 1] ?? 0) : -Infinity;
     if (tMs <= last && n > 0) {
@@ -254,7 +268,7 @@ export class Draw {
         const px = this.d[o] ?? 0;
         const py = this.d[o + 1] ?? 0;
         const pz = this.d[o + 2] ?? 0;
-        if (hop || Math.hypot(px - x, py - y, pz - z) <= REACH * 4) {
+        if (hop || walked || Math.hypot(px - x, py - y, pz - z) <= REACH * 4) {
           hx = px;
           hy = py;
           hz = pz;
@@ -268,7 +282,7 @@ export class Draw {
       this.push(tMs - SPAN_MS, hx, hy, hz, false);
     }
     const o = (this.n - 1) * 3;
-    const far = hop !== null && hopped(hop, Math.min(hop.ms * since, !rested ? hop.ms * (tMs - (this.t[this.n - 1] ?? 0)) : since < Infinity ? hop.rest : hop.most), x - (this.d[o] ?? 0), y - (this.d[o + 1] ?? 0), z - (this.d[o + 2] ?? 0));
+    const far = hop !== null && !walked && hopped(hop, Math.min(hop.ms * since, !rested ? hop.ms * (tMs - (this.t[this.n - 1] ?? 0)) : since < Infinity ? hop.rest : hop.most), x - (this.d[o] ?? 0), y - (this.d[o + 1] ?? 0), z - (this.d[o + 2] ?? 0));
     this.push(tMs, x, y, z, far);
   }
 

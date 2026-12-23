@@ -85,6 +85,10 @@ const LATE_MOST = 300;
 const DRY_MS = 150;
 const CHASE = 2;
 const CHASE_MS = 1000;
+const STALL_SPAN_MS = 1700;
+const MISS_SPAN_MS = 4000;
+const STALL_ROOM = 1.25;
+const STALL_PACE = 0.1;
 const PACE_DECAY_MS = 4000;
 const HUSH_MS = 150;
 const HUSH_UP_MS = 250;
@@ -122,6 +126,8 @@ interface CEnt {
   glide: Float64Array;
   top: number;
   dry: boolean;
+  walked: boolean;
+  until: number;
   chase: boolean;
   shown: Float64Array;
   hasShown: boolean;
@@ -632,10 +638,16 @@ class Client<D> implements ClientWorld<D> {
     const y = v[1] ?? 0;
     const z = v[2] ?? 0;
     const span = ms - c.draw.newest();
+    let walked = false;
     if (c.kind.controlled && c.hasShown && span > 0 && span < Infinity) {
       const far = c.draw.far(x, y, z);
       const at = c.clock.now(now);
-      if (at - this.marginMs - c.draw.newest() > DRY_MS && (far > REACH || at - ms > DRY_MS)) c.dry = true;
+      walked = far > REACH && far <= c.top * STALL_ROOM * span && this.stalled(c, span);
+      if (walked || (at - this.marginMs - c.draw.newest() > DRY_MS && (far > REACH || at - ms > DRY_MS))) {
+        c.dry = true;
+        c.walked = walked;
+        c.until = ms;
+      }
       if (span <= GAP_MS && !(c.kind.hop && hopped(c.kind.hop, c.kind.hop.ms * span, far, 0, 0))) c.top = Math.max(c.top * Math.exp(-span / PACE_DECAY_MS), far / span);
     }
     if (ms < c.draw.newest()) {
@@ -647,7 +659,15 @@ class Client<D> implements ClientWorld<D> {
     this.noteLate(late, now);
     if (c.firstStamp === -Infinity) c.firstStamp = ms;
     const d = this.between(c.on, c.parent);
-    c.draw.add(ms, x, y, z, (c.shown[0] ?? 0) + d.x, (c.shown[1] ?? 0) + d.y, (c.shown[2] ?? 0) + d.z, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : (T - this.frameTick) * this.spec.stepMs);
+    c.draw.add(ms, x, y, z, (c.shown[0] ?? 0) + d.x, (c.shown[1] ?? 0) + d.y, (c.shown[2] ?? 0) + d.z, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : (T - this.frameTick) * this.spec.stepMs, walked);
+  }
+
+  private stalled(c: CEnt, span: number): boolean {
+    const v = this.vals;
+    const missed = this.missedAt !== Infinity;
+    if (span > (missed ? MISS_SPAN_MS : STALL_SPAN_MS)) return false;
+    const switched = c.kind.fields.some((f, i) => f.type !== "num" && f.type !== "angle" && c.out.fields[f.name] !== v[3 + i]);
+    return (missed && !switched) || c.draw.ran(c.top * STALL_PACE, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, switched);
   }
 
   private seed(c: CEnt, v: Float64Array): void {
@@ -757,6 +777,8 @@ class Client<D> implements ClientWorld<D> {
       glide: new Float64Array(3),
       top: 0,
       dry: false,
+      walked: false,
+      until: -Infinity,
       chase: false,
       shown: new Float64Array(3),
       hasShown: false,
@@ -912,7 +934,7 @@ class Client<D> implements ClientWorld<D> {
         c.clock.reset();
         c.clock.saw(stamp * this.spec.stepMs, now);
         c.draw.clear();
-        c.draw.add(stamp * this.spec.stepMs, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, 0, 0, 0, false, null, 0);
+        c.draw.add(stamp * this.spec.stepMs, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, 0, 0, 0, false, null, 0, false);
         c.firstStamp = stamp * this.spec.stepMs;
       }
       if (r.u8()) {
@@ -1938,11 +1960,11 @@ class Client<D> implements ClientWorld<D> {
         const ey = sy - py;
         const ez = sz - pz;
         const left = Math.hypot(ex, ey, ez);
-        if (left <= REMOTE_SNAP || (c.chase && k.hop !== null)) {
+        if (left <= REMOTE_SNAP || (c.chase && (k.hop !== null || c.walked))) {
           let f = this.smooth;
           const most = dt * (c.top * CHASE + left / CHASE_MS);
           if (c.chase && left * f > most) f = most / left;
-          else c.chase = false;
+          else if (drawAt >= c.until) c.chase = false;
           sx = px + (sx - px) * f;
           sy = py + (sy - py) * f;
           sz = pz + (sz - pz) * f;

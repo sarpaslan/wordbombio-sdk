@@ -417,28 +417,31 @@ describe("world networking: bad networks", () => {
     assert.deepEqual(problems(net), []);
   });
 
-  it("walks a player whose connection stalled back to their place instead of jumping them there", () => {
-    const net = new Net(runners(newLog()), { seed: 82, ...spawner() });
-    const a = net.add("a", { lag: 80 });
-    const b = net.add("b", { lag: 80 });
-    net.advance(1500);
-    const id = b.world.mine?.id ?? 0;
-    b.world.input.set("move", { x: 1, y: 0 });
-    net.advance(1500);
-    b.upAt = b.downAt = net.t + 700;
-    let x = a.world.get(id)?.x ?? 0;
-    let fastest = 0;
-    for (let i = 0; i < 180; i++) {
-      net.advance(16);
-      const next = a.world.get(id)?.x ?? 0;
-      fastest = Math.max(fastest, (next - x) / 0.016);
-      x = next;
-    }
-    assert.ok(fastest > 7 && fastest < 6.4 * 3, `a saw b at ${fastest} units a second`);
-    still(net);
-    net.advance(2000);
-    assert.deepEqual(problems(net), []);
-  });
+  for (const speed of [undefined, 6.4]) {
+    const def = runners(newLog());
+    it(`walks a player whose connection stalled back to their place instead of jumping them there, ${speed ? "with" : "without"} a speed`, () => {
+      const net = new Net({ ...def, kinds: { ...def.kinds, runner: { ...def.kinds.runner, speed } } }, { seed: 82, ...spawner() });
+      const a = net.add("a", { lag: 80 });
+      const b = net.add("b", { lag: 80 });
+      net.advance(1500);
+      const id = b.world.mine?.id ?? 0;
+      b.world.input.set("move", { x: 1, y: 0 });
+      net.advance(1500);
+      b.upAt = b.downAt = net.t + 700;
+      let x = a.world.get(id)?.x ?? 0;
+      let fastest = 0;
+      for (let i = 0; i < 180; i++) {
+        net.advance(16);
+        const next = a.world.get(id)?.x ?? 0;
+        fastest = Math.max(fastest, (next - x) / 0.016);
+        x = next;
+      }
+      assert.ok(fastest > 7 && fastest < 6.4 * 3, `a saw b at ${fastest} units a second`);
+      still(net);
+      net.advance(2000);
+      assert.deepEqual(problems(net), []);
+    });
+  }
 
   it("survives loss bursts, duplicates and reordering both ways and converges once they stop", () => {
     const log = newLog();
