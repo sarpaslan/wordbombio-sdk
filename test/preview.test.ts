@@ -33,6 +33,7 @@ describe("preview", () => {
     const page = await get("/");
     assert.equal(page.status, 200);
     assert.match(page.headers.get("content-type") ?? "", /text\/html/);
+    assert.match(page.headers.get("content-security-policy") ?? "", /^default-src 'none'; script-src 'self' /);
     assert.match(await page.text(), /^<!doctype html><html><head><script src="\/_preview\/wb\.js"><\/script><meta/);
     assert.equal(await (await get("/main.js")).text(), "export {};");
     assert.equal((await get("/levels/one.json")).headers.get("content-type"), "application/json; charset=utf-8");
@@ -207,6 +208,7 @@ describe("preview", () => {
     await assert.rejects(() => startPreview({ dir: join(dir, "levels"), port: 0 }), { code: "INVALID" });
     await assert.rejects(() => startPreview({ dir, port: 0, host: join(dir, "main.js") }), /outside/);
     await assert.rejects(() => startPreview({ dir, port: 0, lag: -1 }), { code: "INVALID" });
+    await assert.rejects(() => startPreview({ dir, port: Number(new URL(preview.url).port) }), /--port \d+ is taken/);
   });
 
   it("serves a --file that names a package's folder from node_modules, from the current folder up", async () => {

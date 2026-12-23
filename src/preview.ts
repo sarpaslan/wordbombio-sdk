@@ -32,6 +32,7 @@ const TYPES: Readonly<Record<string, string>> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".gif": "image/gif",
+  ".bmp": "image/bmp",
   ".webp": "image/webp",
   ".avif": "image/avif",
   ".ico": "image/x-icon",
@@ -42,6 +43,9 @@ const TYPES: Readonly<Record<string, string>> = {
   ".ogg": "audio/ogg",
   ".wav": "audio/wav",
   ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".flac": "audio/flac",
+  ".opus": "audio/ogg",
   ".mp4": "video/mp4",
   ".webm": "video/webm",
   ".woff": "font/woff",
@@ -49,6 +53,21 @@ const TYPES: Readonly<Record<string, string>> = {
   ".ttf": "font/ttf",
   ".otf": "font/otf",
 };
+
+const OWN_FILES = [
+  "default-src 'none'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:",
+  "script-src-attr 'none'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' data: blob: https://wordbomb.io http://localhost:* http://127.0.0.1:*",
+  "worker-src 'self' blob:",
+  "frame-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join("; ");
 
 const RUNTIME_PATH = "/_preview/wb.js";
 const ROOT_PATH = "/_preview/root/";
@@ -225,8 +244,7 @@ const makeChat = () => {
   box.maxLength = 255;
   box.style.cssText = "position:fixed;right:8px;bottom:48px;width:min(320px,calc(100vw - 16px));box-sizing:border-box;padding:8px 10px;border:2px solid #47f;border-radius:8px;outline:0;background:#111;color:#fff;font:14px system-ui,sans-serif;z-index:2147483647";
   let held = "";
-  box.addEventListener("keydown", (e) => {
-    e.stopPropagation();
+  const key = (e) => {
     if (e.isComposing) return;
     if (e.repeat && (e.key === "Enter" || held)) { e.preventDefault(); return; }
     held = "";
@@ -236,13 +254,12 @@ const makeChat = () => {
     if (e.key === "Enter") box.value = "";
     box.blur();
     if (text) say(text);
-  });
-  box.addEventListener("keyup", (e) => e.stopPropagation());
+  };
   box.addEventListener("blur", () => {
     box.remove();
     chatFocus(false);
   });
-  return { box, open() { held = "opening"; document.body.append(box); box.focus(); chatFocus(true); } };
+  return { box, key, open() { held = "opening"; document.body.append(box); box.focus(); chatFocus(true); } };
 };
 const chat = {
   available: typeof document !== "undefined",
@@ -274,6 +291,61 @@ const chat = {
     chatKey = code || "";
     chatPress = onPress || null;
   },
+};
+let audio = null;
+const soundFiles = new Map();
+const loops = new Map();
+const voices = [];
+const isFile = (name) => {
+  if (typeof name !== "string" || !name || name.length > 2048) throw new TypeError('a sound is a Word Bomb sound name, or the path of a file of your client like "sounds/door.mp3"');
+  return !/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(name);
+};
+const soundUrl = (name) => {
+  let url;
+  try { url = new URL(name, document.baseURI); } catch { throw new TypeError(name.slice(0, 200) + " isn't a sound name or a file path"); }
+  if (url.protocol !== "blob:" && url.protocol !== "data:" && url.origin !== location.origin) throw new TypeError(name.slice(0, 200) + " isn't a file of your client");
+  return url.href;
+};
+const soundLevels = (what, options, fields) => {
+  const out = {};
+  if (options === undefined || options === null) return out;
+  if (typeof options !== "object") throw new TypeError(what + " options are { " + Object.keys(fields).join(", ") + " }");
+  for (const [key, [min, max]] of Object.entries(fields)) {
+    const v = options[key];
+    if (v === undefined) continue;
+    if (typeof v !== "number" || !Number.isFinite(v)) throw new TypeError(what + " " + key + " is a number from " + min + " to " + max);
+    out[key] = Math.min(max, Math.max(min, v));
+  }
+  return out;
+};
+const soundBuffer = (url) => {
+  let load = soundFiles.get(url);
+  if (load) return load;
+  if (!audio) {
+    const ctx = new AudioContext();
+    const gain = ctx.createGain();
+    gain.connect(ctx.destination);
+    audio = { ctx, gain };
+    for (const type of ["pointerdown", "pointerup", "touchend", "keydown"]) addEventListener(type, () => { if (ctx.state !== "running") ctx.resume().catch(() => {}); }, { capture: true, passive: true });
+  }
+  load = fetch(url).then((r) => {
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.arrayBuffer();
+  }).then((bytes) => audio.ctx.decodeAudioData(bytes));
+  soundFiles.set(url, load);
+  load.catch(() => soundFiles.delete(url));
+  return load;
+};
+const soundFailed = (name) => (e) => console.error("wb: the sound " + name.slice(0, 200) + " didn't load", e);
+const voiceOf = (buffer, volume, rate) => {
+  audio.gain.gain.value = wb.volume;
+  const node = audio.ctx.createBufferSource();
+  const level = audio.ctx.createGain();
+  node.buffer = buffer;
+  node.playbackRate.value = rate;
+  level.gain.value = volume;
+  node.connect(level).connect(audio.gain);
+  return { node, level };
 };
 const wb = {
   version: 1,
@@ -421,9 +493,62 @@ const wb = {
     return client;
   },
   async avatar() { return null; },
-  playSound() {},
-  playLoop() {},
-  stopLoop() {},
+  playSound(name, options) {
+    const file = isFile(name);
+    const o = soundLevels("wb.playSound", options, { volume: [0, 2], rate: [0.5, 2] });
+    if (!file) return;
+    const url = soundUrl(name);
+    soundBuffer(url).then((buffer) => {
+      const same = voices.filter((v) => v.url === url);
+      if (same.length >= 8) same[0].node.stop();
+      const { node } = voiceOf(buffer, o.volume ?? 1, o.rate ?? 1);
+      const voice = { url, node };
+      voices.push(voice);
+      node.onended = () => voices.splice(voices.indexOf(voice), 1);
+      node.start();
+    }).catch(soundFailed(name));
+  },
+  playLoop(name, options) {
+    const file = isFile(name);
+    const o = soundLevels("wb.playLoop", options, file ? { volume: [0, 2], fade: [0, 10000], start: [0, 86400], end: [0, 86400] } : { volume: [0, 2], fade: [0, 10000] });
+    if (!file) return;
+    const url = soundUrl(name);
+    const playing = loops.get(url);
+    if (playing) {
+      if (o.volume === undefined) return;
+      playing.volume = o.volume;
+      if (playing.level) playing.level.gain.setTargetAtTime(o.volume, audio.ctx.currentTime, (o.fade ?? 0) / 4000);
+      return;
+    }
+    if (loops.size >= 8) return;
+    const loop = { node: null, level: null, volume: o.volume ?? 1 };
+    loops.set(url, loop);
+    soundBuffer(url).then((buffer) => {
+      if (loops.get(url) !== loop) return;
+      Object.assign(loop, voiceOf(buffer, loop.volume, 1));
+      loop.node.loop = true;
+      const end = Math.min(o.end ?? buffer.duration, buffer.duration);
+      if (end > (o.start ?? 0)) {
+        loop.node.loopStart = o.start ?? 0;
+        loop.node.loopEnd = end;
+      }
+      loop.node.start();
+    }).catch((e) => {
+      if (loops.get(url) === loop) loops.delete(url);
+      soundFailed(name)(e);
+    });
+  },
+  stopLoop(name) {
+    if (!isFile(name)) return;
+    const url = soundUrl(name);
+    const loop = loops.get(url);
+    loops.delete(url);
+    if (loop && loop.node) loop.node.stop();
+  },
+  async loadSound(name) {
+    if (!isFile(name)) throw new TypeError('wb.loadSound takes the path of a sound file of your client, like "sounds/door.mp3"');
+    await soundBuffer(soundUrl(name));
+  },
   setButtons(buttons) { bar(buttons); },
   alert(o) { window.alert(textOf("alert", o)); return Promise.resolve(); },
   confirm(o) { return Promise.resolve(window.confirm(textOf("confirm", o))); },
@@ -558,6 +683,10 @@ const bar = (list) => {
   else document.addEventListener("DOMContentLoaded", drawBar, { once: true });
 };
 if (typeof document !== "undefined") {
+  const noStorage = () => { throw new DOMException("a room gives your page no cookies or storage, so the preview has none either", "SecurityError"); };
+  for (const name of ["localStorage", "sessionStorage"]) Object.defineProperty(window, name, { configurable: true, get: noStorage });
+  Object.defineProperty(document, "cookie", { configurable: true, get: noStorage, set: noStorage });
+  IDBFactory.prototype.open = noStorage;
   const focus = (on) => {
     if (wb.focused === on) return;
     wb.focused = on;
@@ -576,14 +705,47 @@ if (typeof document !== "undefined") {
     menuId = "";
     drawMenu();
   }, true);
+  let held = "";
   addEventListener("keydown", (e) => {
+    if (chatBox && e.target === chatBox.box) {
+      e.stopImmediatePropagation();
+      chatBox.key(e);
+      if (!chat.focused) held = e.code;
+      return;
+    }
+    if (held !== "" && e.repeat && e.code === held) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    held = "";
     const field = typing(e.target);
     if (chatKeysOff || chat.focused || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (field && (chatPress || e.target.value !== ""))) return;
     if (e.key !== "/" && (field || !chatKey || e.code !== chatKey)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    held = e.code;
     if (chatPress) chatPress();
     else chat.focus();
+  }, true);
+  addEventListener("keyup", (e) => {
+    if (!(chatBox && e.target === chatBox.box) && (held === "" || e.code !== held)) return;
+    if (e.code === held) held = "";
+    e.stopImmediatePropagation();
+  }, true);
+  document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    const field = e.target;
+    const typed = field.tagName === "TEXTAREA" || (field.tagName === "INPUT" && (field.type === "text" || field.type === "search"));
+    if (!typed || field.closest("[data-wb-raw]") || field.readOnly || field.disabled) return;
+    const c = e.key.length === 1 && Object.hasOwn(wb.keys, e.key) ? wb.keys[e.key] : !e.shiftKey && e.code.length > 1 && Object.hasOwn(wb.keys, e.code) ? wb.keys[e.code] : undefined;
+    if (c === undefined) return;
+    const start = field.selectionStart ?? field.value.length;
+    const end = field.selectionEnd ?? start;
+    if (field.maxLength >= 0 && field.value.length - (end - start) + 1 > field.maxLength) return;
+    e.preventDefault();
+    field.setRangeText(c, start, end, "end");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
   }, true);
   const viewport = window.visualViewport;
   const inset = () => {
@@ -667,7 +829,7 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
   );
   const loadWorld = options.world ?? worldFile;
   const send = (res: ServerResponse, status: number, type: string, body: string | Uint8Array): void => {
-    res.writeHead(status, { "content-type": type, "cache-control": "no-store" });
+    res.writeHead(status, { "content-type": type, "cache-control": "no-store", "content-security-policy": OWN_FILES });
     res.end(body);
   };
   let actual = port;
@@ -713,9 +875,9 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     handle(req, res).catch((e: unknown) => send(res, 500, "text/plain", e instanceof Error ? e.message : String(e)));
   });
   await new Promise<void>((done, fail) => {
-    server.once("error", fail);
+    server.once("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? invalid("--port", `${port} is taken by another program, maybe another preview: close it or pick another with --port`) : e));
     server.listen(port, "127.0.0.1", () => {
-      server.off("error", fail);
+      server.removeAllListeners("error");
       done();
     });
   });
