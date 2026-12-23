@@ -39,6 +39,7 @@ import {
   neutral,
   numValue,
   packInput,
+  int32,
   Q16,
   loops,
   parentOf,
@@ -201,6 +202,7 @@ class Host<D> implements HostWorld<D> {
   readonly stats: HostStats = { frames: 0, bytes: 0, fixes: 0, syncs: 0, commands: 0, dropped: 0, stalls: 0 };
   private readonly bus = new Bus<HostEvents>();
   private readonly ents = new Map<number, HEnt>();
+  private readonly byKind = new Map<string, Set<HEnt>>();
   private readonly players = new Map<string, Player>();
   private readonly audiences = new Map<string, Audience>();
   private readonly dirty = new Set<HEnt>();
@@ -251,7 +253,10 @@ class Host<D> implements HostWorld<D> {
     this.kit = new KitState(this.spec);
     this.input = makeInput(this.spec);
     let size = 3;
-    for (const k of this.spec.kinds) size = Math.max(size, k.size);
+    for (const k of this.spec.kinds) {
+      size = Math.max(size, k.size);
+      this.byKind.set(k.name, new Set());
+    }
     this.before = new Float64Array(size);
     this.after = new Float64Array(size);
     this.readBuf = new Float64Array(size + 1);
@@ -266,6 +271,7 @@ class Host<D> implements HostWorld<D> {
       try {
         this.load(kept);
       } catch (e) {
+        this.ents.clear();
         this.bus.emit("error", e instanceof Error ? e : new Error(String(e)));
       }
     }
@@ -437,6 +443,7 @@ class Host<D> implements HostWorld<D> {
     this.timerAt = Infinity;
     this.players.clear();
     this.ents.clear();
+    for (const all of this.byKind.values()) all.clear();
     this.dirty.clear();
   }
 
@@ -450,6 +457,10 @@ class Host<D> implements HostWorld<D> {
     return this.ent(id)?.me ?? null;
   }
 
+  private pool(kind: string | null | undefined): Iterable<HEnt> {
+    return kind === undefined || kind === null ? this.ents.values() : (this.byKind.get(kind) ?? []);
+  }
+
   position(target: Ent | number, out?: Point): Point | null {
     const e = this.ent(target);
     if (!e) return null;
@@ -458,7 +469,7 @@ class Host<D> implements HostWorld<D> {
 
   all(kind?: string): Ent[] {
     const out: Ent[] = [];
-    for (const e of this.ents.values()) if (!e.removed && (kind === undefined || e.kind.name === kind)) out.push(e.me);
+    for (const e of this.pool(kind)) if (!e.removed) out.push(e.me);
     return out;
   }
 
@@ -538,6 +549,7 @@ class Host<D> implements HostWorld<D> {
       ve: null,
     };
     this.ents.set(id, e);
+    this.byKind.get(k.name)?.add(e);
     this.dirty.add(e);
     this.keepDirty = true;
     if (owner) this.own(e, owner);
@@ -1059,8 +1071,8 @@ class Host<D> implements HostWorld<D> {
       const v = call.list[i];
       if (!v) continue;
       const h = v.h;
-      if (h.removed) continue;
       const k = h.kind;
+      if (h.removed || (v.view.parent === v.parent && untouched(v.view, k, v.orig))) continue;
       this.settled(v.view, k, call.p ? "step" : "tick", call.me.kind);
       readValues(v.view, k, this.after);
       const n = v.n;
@@ -1105,8 +1117,8 @@ class Host<D> implements HostWorld<D> {
       get: (id) => this.view(id),
       all: (kind) => {
         const out: Ent[] = [];
-        for (const e of this.ents.values()) {
-          if (e.removed || (kind !== undefined && e.kind.name !== kind)) continue;
+        for (const e of this.pool(kind)) {
+          if (e.removed) continue;
           const v = this.view(e.id);
           if (v) out.push(v);
         }
@@ -1114,8 +1126,8 @@ class Host<D> implements HostWorld<D> {
       },
       each: (kind, fn) => {
         if (!this.call) return;
-        for (const e of this.ents.values()) {
-          if (e.removed || (kind !== null && kind !== undefined && e.kind.name !== kind)) continue;
+        for (const e of this.pool(kind)) {
+          if (e.removed) continue;
           const v = this.view(e.id);
           if (v && fn(v) === true) return;
         }
@@ -1193,10 +1205,16 @@ class Host<D> implements HostWorld<D> {
       if (!k.computed) entry.at = Math.min(call.tick, mark);
       view.parent = vals[3 + k.fields.length] || null;
     }
-    for (let i = 0; i < k.size; i++) view[k.keys[i] ?? ""] = i < n ? (vals[i] ?? 0) : 0;
-    if (k.computed) this.compute(view, k, call.tick);
-    settle(view, k);
-    readValues(view, k, entry.orig);
+    const { keys, ints } = k;
+    const { orig } = entry;
+    for (let i = 0; i < keys.length; i++) {
+      const v = i < n ? (vals[i] ?? 0) : 0;
+      view[keys[i] ?? ""] = orig[i] = ints[i] ? int32(v) : Math.fround(v);
+    }
+    if (k.computed) {
+      this.compute(view, k, call.tick);
+      readValues(view, k, orig);
+    }
     entry.parent = view.parent;
     entry.n = n;
     entry.serial = call.serial;
@@ -1317,12 +1335,14 @@ class Host<D> implements HostWorld<D> {
     const now = this.port.now();
     let due = Infinity;
     const T = this.tick;
+    const next = this.t0 + (T + 1 - this.base) * this.spec.stepMs;
+    if (this.ticking && this.timer && this.timerAt <= Math.min(next, Math.max(now, this.lastFlush + this.interval), Math.max(now, this.lastKeep + KEEP_MS))) return;
     const ticking = this.tickWork();
     if (!ticking || !this.ticking) this.tickRun = T;
     this.ticking = ticking;
-    if (ticking) due = Math.min(due, this.t0 + (T + 1 - this.base) * this.spec.stepMs);
+    if (ticking) due = Math.min(due, next);
     const stall = this.stallAt();
-    if (stall < Infinity) due = Math.min(due, Math.max(stall, this.t0 + (T + 1 - this.base) * this.spec.stepMs));
+    if (stall < Infinity) due = Math.min(due, Math.max(stall, next));
     if (this.flushDue()) due = Math.min(due, Math.max(now, this.lastFlush + this.interval));
     for (const p of this.players.values()) if (p.owed) due = Math.min(due, Math.max(p.syncAt + SYNC_GAP_MS, this.lastFlush + this.interval));
     if (this.keepDirty) due = Math.min(due, Math.max(now, this.lastKeep + KEEP_MS));
@@ -1659,7 +1679,10 @@ class Host<D> implements HostWorld<D> {
       this.commit(e, this.fullRec(e, T), T);
     }
     this.dirty.clear();
-    for (const e of removed) if (this.ents.get(e.id) === e) this.ents.delete(e.id);
+    for (const e of removed) {
+      if (this.ents.get(e.id) === e) this.ents.delete(e.id);
+      this.byKind.get(e.kind.name)?.delete(e);
+    }
     this.dataDirty = false;
     for (const p of this.players.values()) {
       for (const e of p.ents) {
@@ -1857,6 +1880,7 @@ class Host<D> implements HostWorld<D> {
     this.restored = new Set();
     this.keptPresent = present;
     for (const e of this.ents.values()) {
+      this.byKind.get(e.kind.name)?.add(e);
       this.dirty.add(e);
       this.restored.add(e);
     }
@@ -1865,6 +1889,12 @@ class Host<D> implements HostWorld<D> {
 }
 
 const said = new WeakMap<object, Set<string>>();
+
+function untouched(view: Ent, k: KindSpec, orig: Float64Array): boolean {
+  const { keys } = k;
+  for (let i = 0; i < keys.length; i++) if (view[keys[i] ?? ""] !== orig[i]) return false;
+  return true;
+}
 
 function zoneKey(zones: readonly number[]): string {
   return [...new Set(zones.filter((z) => Number.isInteger(z) && z > 0 && z < 256))].sort((a, b) => a - b).join(",");
