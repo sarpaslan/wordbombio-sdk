@@ -310,6 +310,30 @@ describe("world parents that would loop", () => {
     });
   }
 
+  it("a parent that doesn't exist is refused, and says so once", () => {
+    const errors: string[] = [];
+    const r = rig(
+      { axes: "xz", input: { hit: "button" }, kinds: { runner: { step: (me, input, w) => { if (input.hit) w.spawn("hat", { parent: 900, x: 6 }); } }, hat: { fields: { hue: "u8" } } } },
+      [{ sid: "a", lag: 100 }],
+      1,
+      (host) => host.on("error", (e) => errors.push(e.message)),
+    );
+    r.host.spawn("runner", { owner: "a" });
+    const seat = r.host.spawn("hat", { x: 4 });
+    const hat = r.host.spawn("hat", { parent: seat.id, x: 1 });
+    const gone = r.host.spawn("hat", { x: 9 });
+    r.host.remove(gone);
+    const lost = [1, 2].map((x) => r.host.spawn("hat", { parent: gone.id, x }));
+    r.host.set(hat, { parent: gone.id, x: 0, hue: 7 });
+    r.run(1000);
+    assert.deepEqual(lost.map((e) => [e.parent, r.host.position(e)?.x]), [[null, 1], [null, 2]]);
+    assert.deepEqual([hat.parent, r.client("a").get(hat.id)?.x, r.client("a").get(hat.id)?.fields.hue], [seat.id, 5, 7]);
+    r.client("a").input.tap("hit");
+    r.run(1000);
+    assert.equal([...r.client("a").entities].filter((e) => e.x === 6 && e.parent === null).length, 1);
+    assert.deepEqual(errors.map((text) => text.split(" (any more)")[0]), [`world.spawn: there's no entity ${gone.id}`, `world.set: entity ${gone.id} can't be the parent of ${hat.id}: there's no such entity`, "world.spawn: there's no entity 900"]);
+  });
+
   it("an entity a step hangs on its own rider stays where it is", () => {
     const r = rig(carrier, [{ sid: "a", lag: 100, jitter: 0 }], 3);
     const box = r.host.spawn("box", { x: 20, y: 5 });

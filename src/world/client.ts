@@ -11,6 +11,7 @@ import {
   DOWN_PART,
   DOWN_SYNC,
   Parts,
+  R_ABOUT,
   R_CUES,
   R_FAR,
   R_FIELDS,
@@ -32,6 +33,8 @@ import {
   Writer,
 } from "./codec.js";
 import {
+  addCue,
+  cueTarget,
   decodeInput,
   makeEnt,
   makeInput,
@@ -57,6 +60,7 @@ import {
   writeExact as writeKey,
   writeField,
   writeQ,
+  type About,
   type KindSpec,
   type Spec,
 } from "./def.js";
@@ -98,6 +102,7 @@ const UPLOAD_SPAN = 64;
 const CUE_KEEP = 256;
 const SURE_MS = 1000;
 const CUE_LATE_MS = 1500;
+const CUE_SETTLE_MS = 250;
 
 interface Held {
   c: number;
@@ -138,6 +143,7 @@ interface CEnt {
   source: number;
   rest: boolean;
   removeAt: number;
+  goneIn: number;
   local: { c: number; byId: number; k: number; linked: number } | null;
   hidden: number;
   veiled: number;
@@ -164,6 +170,15 @@ interface CEnt {
   ve: ViewEntry | null;
 }
 
+interface Heard extends About<CEnt> {
+  stamp: number;
+}
+
+interface Said extends About<CEnt> {
+  c: number;
+  sure: boolean;
+}
+
 interface ViewEntry {
   c: CEnt;
   view: Ent;
@@ -184,6 +199,7 @@ interface Call {
   list: ViewEntry[];
   count: number;
   cues: number;
+  about: About<CEnt>[];
   spawned: number;
   contested: boolean;
   touched: boolean;
@@ -260,6 +276,7 @@ class Client<D> implements ClientWorld<D> {
   private nextLocal = -1;
   private pendingCues: { c: number; bits: number; id: number }[] = [];
   private hostCues: { stamp: number; bits: number }[] = [];
+  private saidCues: Said[] = [];
   private inbox: { at: number; data: Uint8Array }[] = [];
   private outbox: { at: number; data: Uint8Array }[] = [];
   private tokens: number;
@@ -526,6 +543,7 @@ class Client<D> implements ClientWorld<D> {
     if (T > this.seen) this.seen = T;
     const touched = new Map<number, { stamp: number; frame: number }>();
     const dropped: CEnt[] = [];
+    const heard: Heard[] = [];
     let ack = this.ack;
     while (r.left() > 0) {
       const type = r.u8();
@@ -563,14 +581,11 @@ class Client<D> implements ClientWorld<D> {
               if (c.me) c.me.parent = c.parent;
             }
           }
-          ack = this.sample(c, stamp, T, now, touched, ack);
-          if (bits) {
-            if (c.pred) this.hostCues.push({ stamp, bits });
-            else {
-              while (c.cues[0] && this.staleCue(c.cues[0].got, now)) c.cues.shift();
-              c.cues.push({ at: stamp * this.spec.stepMs, bits, got: now });
-            }
-          }
+          const about = (flags & R_ABOUT) !== 0;
+          if (!about || !touched.has(id)) ack = this.sample(c, stamp, T, now, touched, ack);
+          if (about) heard.push({ on: c, bits, stamp });
+          else if (bits && c.pred) this.hostCues.push({ stamp, bits });
+          else if (bits) this.queueCue(c, stamp * this.spec.stepMs, bits, now);
         } else if (type === S_DATA) {
           const tick = unwrap16(r.u16(), T);
           const json = r.str();
@@ -579,7 +594,12 @@ class Client<D> implements ClientWorld<D> {
         } else throw new RangeError("unknown world section");
       }
     }
-    for (const c of dropped) if (this.ents.get(c.id) === c) this.drop(c);
+    this.hear(heard, Math.max(ack, this.ack), now);
+    for (const c of dropped) {
+      if (this.ents.get(c.id) !== c) continue;
+      this.playCues(c, Infinity, now);
+      this.drop(c);
+    }
     if (ack > this.ack) this.acked(ack, T, touched);
     this.frameTick = T;
     this.showFresh(now);
@@ -691,6 +711,51 @@ class Client<D> implements ClientWorld<D> {
     return now - got > this.marginMs + CUE_LATE_MS;
   }
 
+  private queueCue(c: CEnt, at: number, bits: number, now: number): void {
+    while (c.cues[0] && this.staleCue(c.cues[0].got, now)) c.cues.shift();
+    c.cues.push({ at, bits, got: now });
+  }
+
+  private playCues(c: CEnt, until: number, now: number): void {
+    while (c.cues.length && (c.cues[0]?.at ?? Infinity) <= until) {
+      const cue = c.cues.shift();
+      if (!cue) break;
+      if (!this.staleCue(cue.got, now)) this.tell("cue", c.out, cue.bits, false);
+    }
+  }
+
+  private tell(event: "cue" | "undo", entity: WorldEntity, bits: number, mine: boolean): void {
+    for (let i = 0; i < this.spec.cues.length; i++) {
+      if (bits & (1 << i)) this.bus.emit(event, { entity, name: this.spec.cues[i] ?? "", mine });
+    }
+  }
+
+  private shownAs(c: CEnt): WorldEntity {
+    return (this.ents.get(c.veiled) ?? c).out;
+  }
+
+  private hear(heard: readonly Heard[], ack: number, now: number): void {
+    if (heard.length === 0 && this.saidCues.length === 0) return;
+    const mine = new Map<number, number>();
+    const waiting: Said[] = [];
+    for (const said of this.saidCues) {
+      if (said.c > ack) {
+        waiting.push(said);
+        continue;
+      }
+      const id = said.on.local?.linked || said.on.id;
+      const made = heard.find((h) => h.on.id === id)?.bits ?? 0;
+      mine.set(id, (mine.get(id) ?? 0) | said.bits);
+      const missing = said.bits & ~made;
+      if (missing && !said.sure) this.tell("undo", this.shownAs(said.on), missing, true);
+    }
+    this.saidCues = waiting;
+    for (const { on, bits, stamp } of heard) {
+      const others = bits & ~(mine.get(on.id) ?? 0);
+      if (others) this.queueCue(on, on.pred ? -Infinity : stamp * this.spec.stepMs, others, now);
+    }
+  }
+
   private seed(c: CEnt, v: Float64Array): void {
     const me = c.me;
     if (!me) return;
@@ -736,9 +801,7 @@ class Client<D> implements ClientWorld<D> {
       const missing = pc.bits & ~got;
       if (!missing) continue;
       const c = this.ents.get(pc.id);
-      for (let i = 0; i < this.spec.cues.length; i++) {
-        if (missing & (1 << i) && c) this.bus.emit("undo", { entity: c.out, name: this.spec.cues[i] ?? "", mine: true });
-      }
+      if (c) this.tell("undo", c.out, missing, true);
     }
     this.pendingCues = keep;
     if (this.hostCues.length > CUE_KEEP) this.hostCues = this.hostCues.slice(-CUE_KEEP / 2);
@@ -807,6 +870,7 @@ class Client<D> implements ClientWorld<D> {
       source: 0,
       rest: true,
       removeAt: Infinity,
+      goneIn: 0,
       local: null,
       hidden: 0,
       veiled: 0,
@@ -977,6 +1041,7 @@ class Client<D> implements ClientWorld<D> {
     this.own = this.own.filter((c) => keep.has(c.id));
     this.listDirty = true;
     this.synced = true;
+    const missed = n !== this.lastN;
     this.lastN = n;
     this.seen = T;
     if (!same) this.wclock.reset();
@@ -995,6 +1060,7 @@ class Client<D> implements ClientWorld<D> {
     this.unackedAt = this.lastEffective > this.ack ? now : Infinity;
     this.pendingCues = [];
     this.hostCues = [];
+    if (missed) for (const said of this.saidCues) if (said.c <= base) said.sure = true;
     if (this.ct === -Infinity || this.ct < last) this.ct = Math.max(last, T - 1);
     for (const x of exact) this.adopt(x.c, base, x.vals, x.parent, true);
     this.showFresh(now);
@@ -1019,6 +1085,7 @@ class Client<D> implements ClientWorld<D> {
     this.lastEffective = -Infinity;
     this.lastNews = -Infinity;
     this.lastSent = -Infinity;
+    this.saidCues = [];
   }
 
   private readExact(r: Reader, k: KindSpec, out: Float64Array): number | null {
@@ -1146,6 +1213,7 @@ class Client<D> implements ClientWorld<D> {
     if (now - this.missedAt > OFFLINE_MS) this.lose();
     if (this.unackedAt !== Infinity && Math.max(this.lastEffective, this.lastNews) > this.ack && this.ct - Math.max(this.lastEffective, this.lastNews) > Math.min(RING - 8, (2 * LATE_MS) / this.spec.stepMs)) this.wantSync = true;
     if (!this.appDown && (this.offline || this.wantSync) && now - this.askAt >= ASK_MS) this.ask(now);
+    if (this.saidCues.length > 0 && now - this.frameAt > CUE_SETTLE_MS) this.hear([], this.ack, now);
     this.stepOwn(now, dt);
     if (!this.appDown) {
       this.upload(now, false);
@@ -1292,7 +1360,7 @@ class Client<D> implements ClientWorld<D> {
     from.z = hung === null ? me.z : c.stood.z;
     decodeInput(this.spec, bytes, 0, this.inputObj);
     const data = this.dataAt(Math.max(t, c.since));
-    const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, spawned: 0, contested: false, touched: false, moving: false, data });
+    const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, about: [], spawned: 0, contested: false, touched: false, moving: false, data });
     call.me = me;
     call.self = c;
     call.tick = t;
@@ -1302,6 +1370,7 @@ class Client<D> implements ClientWorld<D> {
     call.serial = ++this.serial;
     call.count = 0;
     call.cues = 0;
+    call.about.length = 0;
     call.spawned = 0;
     call.touched = false;
     call.moving = false;
@@ -1329,6 +1398,7 @@ class Client<D> implements ClientWorld<D> {
     if (me.parent !== null) positionOf(me, c.stood, this.viewOf);
     if (me.parent !== hung && !replay) this.turned(c, me, hung, t, known);
     this.call = null;
+    const cued = call.cues !== 0 || call.about.length > 0;
     this.endCall(call);
     if (me.parent !== parentBefore && loops(c.id, me.parent, this.up)) me.parent = parentBefore;
     readValues(me, k, this.after);
@@ -1359,8 +1429,8 @@ class Client<D> implements ClientWorld<D> {
     if (call.moving || hung !== me.parent || (call.contested && !c.refused)) this.claimDue = true;
     c.refused = call.contested;
     if (call.count > 0 && !replay) this.reads = true;
-    c.rest = !changed && neutral(bytes, 0, bytes.length) && !call.touched && !call.cues && !busy && !k.awake;
-    return changed || call.touched || call.cues !== 0 || call.spawned > 0;
+    c.rest = !changed && neutral(bytes, 0, bytes.length) && !call.touched && !cued && !busy && !k.awake;
+    return changed || call.touched || cued || call.spawned > 0;
   }
 
   private turned(c: CEnt, me: Ent, hung: number | null, t: number, known: boolean): void {
@@ -1423,11 +1493,14 @@ class Client<D> implements ClientWorld<D> {
       c.held = { c: call.tick, vals, parent, ackFrame: -1, answer: null };
       c.disp = c.held;
     }
-    if (call.cues && !call.replay) {
+    if (call.replay) return;
+    if (call.cues) {
       this.pendingCues.push({ c: call.tick, bits: call.cues, id: call.self.id });
-      for (let i = 0; i < this.spec.cues.length; i++) {
-        if (call.cues & (1 << i)) this.bus.emit("cue", { entity: call.self.out, name: this.spec.cues[i] ?? "", mine: true });
-      }
+      this.tell("cue", call.self.out, call.cues, true);
+    }
+    for (const { on, bits } of call.about.splice(0)) {
+      this.saidCues.push({ c: call.tick, bits, on, sure: false });
+      this.tell("cue", this.shownAs(on), bits, true);
     }
   }
 
@@ -1473,9 +1546,9 @@ class Client<D> implements ClientWorld<D> {
         const c = this.view(id) ? this.ents.get(id) : undefined;
         return c?.ve && c.ve.serial === this.call?.serial ? c.ve.at : (this.call?.tick ?? this.ct);
       },
-      cue: (name) => {
+      cue: (name, entity) => {
         const i = this.spec.cueIndex.get(name);
-        if (i !== undefined && this.call) this.call.cues |= 1 << i;
+        if (i !== undefined && this.call) this.mark(this.call, 1 << i, entity);
       },
       spawn: (kind, init) => this.spawnLocal(kind, init ?? {}),
       remove: (target) => {
@@ -1486,6 +1559,7 @@ class Client<D> implements ClientWorld<D> {
         if (!c || c === call.self) return;
         call.touched = true;
         if (call.replay) return;
+        c.goneIn = call.serial;
         if (c.local) {
           this.removeLocal(c);
           return;
@@ -1499,6 +1573,21 @@ class Client<D> implements ClientWorld<D> {
     };
   }
 
+  private mark(call: Call, bit: number, entity: Ent | number | null | undefined): void {
+    const id = cueTarget(entity, call.me);
+    if (id === call.me.id) {
+      call.cues |= bit;
+      return;
+    }
+    const c = this.ents.get(id);
+    if (c && c.removeAt === Infinity && (!c.hidden || c.goneIn === call.serial)) addCue(call.about, c, bit);
+  }
+
+  private spawned(id: number): boolean {
+    const c = id > 0 ? this.ents.get(id) : undefined;
+    return c !== undefined && c.removeAt === Infinity;
+  }
+
   private spawnLocal(kind: string, init: SpawnInit): Ent | null {
     const call = this.call;
     const k = this.spec.kindMap.get(kind);
@@ -1510,7 +1599,7 @@ class Client<D> implements ClientWorld<D> {
     if (call.replay) return null;
     const id = this.nextLocal--;
     const owner = typeof init.owner === "string" ? init.owner : null;
-    const parent = typeof init.parent === "number" && init.parent > 0 ? init.parent : null;
+    const parent = typeof init.parent === "number" && this.spawned(init.parent) ? init.parent : null;
     const c = this.makeC(id, k, owner, 0, parent);
     c.pred = false;
     c.out.mine = false;
@@ -1861,6 +1950,7 @@ class Client<D> implements ClientWorld<D> {
     }
     for (const c of this.ents.values()) {
       if (c.removeAt <= now) {
+        this.playCues(c, Infinity, now);
         this.ents.delete(c.id);
         this.gone(c);
         continue;
@@ -1908,6 +1998,7 @@ class Client<D> implements ClientWorld<D> {
       vy = (me.y - (c.prev[1] ?? 0)) / this.spec.dt;
       vz = (me.z - (c.prev[2] ?? 0)) / this.spec.dt;
       for (const f of k.fields) out.fields[f.name] = numValue(me[f.name]);
+      this.playCues(c, Infinity, now);
     } else if (c.local && c.me) {
       out.tick = this.ct;
       lx = c.me.x;
@@ -2053,14 +2144,7 @@ class Client<D> implements ClientWorld<D> {
       lx = sx;
       ly = sy;
       lz = sz;
-      while (c.cues.length && (c.cues[0]?.at ?? Infinity) <= drawAt) {
-        const cue = c.cues.shift();
-        if (!cue) break;
-        if (this.staleCue(cue.got, now)) continue;
-        for (let i = 0; i < this.spec.cues.length; i++) {
-          if (cue.bits & (1 << i)) this.bus.emit("cue", { entity: out, name: this.spec.cues[i] ?? "", mine: false });
-        }
-      }
+      this.playCues(c, drawAt, now);
     }
     if (c.pred) {
       c.shown[0] = lx;

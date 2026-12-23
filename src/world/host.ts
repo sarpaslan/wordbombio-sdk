@@ -9,6 +9,7 @@ import {
   DOWN_DELTA,
   DOWN_FIX,
   DOWN_SYNC,
+  R_ABOUT,
   R_CUES,
   R_FAR,
   R_FIELDS,
@@ -29,6 +30,8 @@ import {
   Writer,
 } from "./codec.js";
 import {
+  addCue,
+  cueTarget,
   decodeInput,
   doubts,
   FINE,
@@ -57,6 +60,7 @@ import {
   writeExact as writeKey,
   writeField,
   writeQ,
+  type About,
   type KindSpec,
   type Spec,
 } from "./def.js";
@@ -119,6 +123,8 @@ interface HEnt {
   sentF: Float64Array;
   sentParent: number;
   cues: number;
+  about: number;
+  goneIn: number;
   force: boolean;
   dirty: boolean;
   trail: Trail;
@@ -205,6 +211,7 @@ interface StepCall {
   list: ViewEntry[];
   count: number;
   cues: number;
+  about: About<HEnt>[];
   spawned: number;
   contested: boolean;
   touched: boolean;
@@ -280,7 +287,7 @@ class Host<D> implements HostWorld<D> {
     this.interval = 1000 / this.spec.rate;
     this.t0 = port.now();
     this.sw = this.makeStepWorld();
-    this.calls = { me: { id: 0, kind: "", owner: null, parent: null, x: 0, y: 0, z: 0 }, self: null, p: null, tick: 0, seen: 0, back: 0, serial: 0, list: [], count: 0, cues: 0, spawned: 0, contested: false, touched: false, data: undefined };
+    this.calls = { me: { id: 0, kind: "", owner: null, parent: null, x: 0, y: 0, z: 0 }, self: null, p: null, tick: 0, seen: 0, back: 0, serial: 0, list: [], count: 0, cues: 0, about: [], spawned: 0, contested: false, touched: false, data: undefined };
     const kept = port.kept();
     if (kept && kept.length > 0) {
       this.lastKeep = this.t0;
@@ -530,7 +537,9 @@ class Host<D> implements HostWorld<D> {
     this.nextId = id >= 32767 ? 1 : id + 1;
     const owner = typeof init.owner === "string" ? init.owner : null;
     const asked = typeof init.parent === "number" && init.parent > 0 ? init.parent : null;
-    const parentId = asked !== null && loops(id, asked, this.up) ? null : asked;
+    const missing = asked !== null && !this.ent(asked);
+    if (missing) this.codeFailed(new RangeError(`world.spawn: there's no entity ${asked} (any more) to be the parent of a new "${kind}", so it has none and its x, y and z are a place in the world`));
+    const parentId = asked === null || missing || loops(id, asked, this.up) ? null : asked;
     const me = makeEnt(k, id, owner, parentId);
     this.known(k, init, SPAWN_KEYS);
     for (const key of k.keys) {
@@ -550,6 +559,8 @@ class Host<D> implements HostWorld<D> {
       sentF: new Float64Array(k.fields.length),
       sentParent: 0,
       cues: 0,
+      about: 0,
+      goneIn: 0,
       force: false,
       dirty: true,
       trail: new Trail(HOST_TRAIL, k.fields.length),
@@ -607,6 +618,7 @@ class Host<D> implements HostWorld<D> {
 
   private kill(e: HEnt): void {
     e.removed = true;
+    e.goneIn = this.call?.serial ?? 0;
     this.dirty.delete(e);
     this.gone.push(e);
     this.keepDirty = true;
@@ -666,17 +678,26 @@ class Host<D> implements HostWorld<D> {
     const e = this.ent(target);
     if (!e) return;
     this.known(e.kind, values, SET_KEYS);
+    const refused = "parent" in values && !this.hang(e, values.parent ?? null);
     for (const [k, v] of Object.entries(values)) {
-      if (k === "parent") {
-        const p = typeof v === "number" && v > 0 ? v : null;
-        if (p !== null && loops(e.id, p, this.up)) this.codeFailed(new RangeError(`world.set: entity ${p} can't be the parent of ${e.id}, which it carries`));
-        else e.me.parent = p;
-      }
-      else if (e.kind.keys.includes(k) && typeof v === "number") e.me[k] = v;
+      const slot = e.kind.slots.get(k);
+      if (slot === undefined || typeof v !== "number" || (refused && slot < 3)) continue;
+      e.me[k] = v;
     }
     this.settled(e.me, e.kind, "world.set");
     this.touch(e, true);
     this.schedule();
+  }
+
+  private hang(e: HEnt, parent: number | null): boolean {
+    const p = typeof parent === "number" && parent > 0 ? parent : null;
+    const why = p === null ? "" : !this.ent(p) ? "there's no such entity (any more)" : loops(e.id, p, this.up) ? `${e.id} carries it` : "";
+    if (!why) {
+      e.me.parent = p;
+      return true;
+    }
+    this.codeFailed(new RangeError(`world.set: entity ${p} can't be the parent of ${e.id}: ${why}, so ${e.id} keeps its old parent and place`));
+    return false;
   }
 
   wake(target: Ent | number): void {
@@ -1074,6 +1095,7 @@ class Host<D> implements HostWorld<D> {
     call.serial = ++this.serial;
     call.count = 0;
     call.cues = 0;
+    call.about.length = 0;
     call.spawned = 0;
     call.touched = false;
     call.data = data;
@@ -1113,17 +1135,18 @@ class Host<D> implements HostWorld<D> {
     this.endCall(call);
     if (e.me.parent !== parentBefore && loops(e.id, e.me.parent, this.up)) e.me.parent = parentBefore;
     const { cues, touched, spawned } = call;
+    const cued = cues !== 0 || call.about.length > 0;
     readValues(e.me, k, this.after);
     const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== e.me.parent || hung !== e.me.parent;
     if (e.me.owner) e.stamp = t;
-    if (changed || cues || touched || spawned) {
+    if (changed || cued || touched || spawned) {
       e.dirty = true;
       this.dirty.add(e);
       this.keepDirty = true;
-      if (touched || cues || spawned || p) e.force = true;
+      if (touched || cued || spawned || p) e.force = true;
     }
-    e.rest = !changed && neutral(bytes, 0, bytes.length) && !touched && !cues && !busy && !k.awake;
-    this.cues(e, cues, p ? p.sid : null, t);
+    e.rest = !changed && neutral(bytes, 0, bytes.length) && !touched && !cued && !busy && !k.awake;
+    this.cues(e, call, p ? p.sid : null, t);
     return changed;
   }
 
@@ -1150,12 +1173,35 @@ class Host<D> implements HostWorld<D> {
     }
   }
 
-  private cues(self: HEnt, cues: number, sid: string | null, tick: number): void {
-    if (!cues) return;
-    self.cues |= cues;
-    for (let i = 0; i < this.spec.cues.length; i++) {
-      if (cues & (1 << i)) this.bus.emit("cue", { entity: self.me, name: this.spec.cues[i] ?? "", sid, tick });
+  private cues(self: HEnt, call: StepCall, sid: string | null, tick: number): void {
+    const about = call.about.splice(0);
+    self.cues |= call.cues;
+    for (const { on: e, bits } of about) {
+      e.about |= bits;
+      if (!e.me.owner || !e.kind.controlled) e.stamp = Math.max(e.stamp, this.tick);
+      if (e.removed) continue;
+      e.force = e.dirty = true;
+      this.dirty.add(e);
     }
+    this.tell(self, call.cues, sid, tick);
+    for (const { on, bits } of about) this.tell(on, bits, sid, tick);
+  }
+
+  private tell(e: HEnt, cues: number, sid: string | null, tick: number): void {
+    if (!cues) return;
+    for (let i = 0; i < this.spec.cues.length; i++) {
+      if (cues & (1 << i)) this.bus.emit("cue", { entity: e.me, name: this.spec.cues[i] ?? "", sid, tick });
+    }
+  }
+
+  private mark(call: StepCall, bit: number, entity: Ent | number | null | undefined): void {
+    const id = cueTarget(entity, call.me);
+    if (id === call.me.id) {
+      call.cues |= bit;
+      return;
+    }
+    const e = this.ents.get(id);
+    if (e && (!e.removed || e.goneIn === call.serial)) addCue(call.about, e, bit);
   }
 
   private makeStepWorld(): StepWorld<unknown> {
@@ -1200,10 +1246,10 @@ class Host<D> implements HostWorld<D> {
         const h = this.view(id) ? this.ents.get(id) : undefined;
         return h?.ve && h.ve.serial === this.call?.serial ? h.ve.at : (this.call?.tick ?? this.tick);
       },
-      cue: (name) => {
+      cue: (name, entity) => {
         const i = this.spec.cueIndex.get(name);
         if (i === undefined) this.codeFailed(new RangeError(`w.cue("${name}"): the world's cues don't list it, so nobody gets it`));
-        else if (this.call) this.call.cues |= 1 << i;
+        else if (this.call) this.mark(this.call, 1 << i, entity);
       },
       spawn: (kind, init) => {
         const call = this.call;
@@ -1318,15 +1364,16 @@ class Host<D> implements HostWorld<D> {
     this.endCall(call);
     if (e.me.parent !== parentBefore && loops(e.id, e.me.parent, this.up)) e.me.parent = parentBefore;
     const { cues, touched } = call;
+    const cued = cues !== 0 || call.about.length > 0;
     readValues(e.me, k, this.after);
     const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== e.me.parent;
-    if (changed || cues || touched) {
+    if (changed || cued || touched) {
       e.stamp = Math.max(e.stamp, tick);
       e.dirty = true;
       this.dirty.add(e);
       this.keepDirty = true;
     } else if (!busy && !k.awake) e.awake = false;
-    this.cues(e, cues, null, tick);
+    this.cues(e, call, null, tick);
   }
 
   private worldTick(tick: number): void {
@@ -1567,7 +1614,8 @@ class Host<D> implements HostWorld<D> {
     const mask = full ? (1 << k.fields.length) - 1 : rec.mask;
     if (moved) flags |= far ? R_FAR : R_SMALL;
     if (mask) flags |= R_FIELDS;
-    if (e.cues) flags |= R_CUES;
+    const cues = e.cues || e.about;
+    if (cues) flags |= e.cues ? R_CUES : R_CUES | R_ABOUT;
     if (rec.parent && !full) flags |= R_PARENT;
     w.u8(flags);
     if (moved) this.writePos(w, rec, far);
@@ -1578,8 +1626,16 @@ class Host<D> implements HostWorld<D> {
         if (fs && mask & (1 << i)) writeField(w, fs.type, rec.f[i] ?? 0, this.spec);
       }
     }
-    if (e.cues) w.varint(e.cues);
+    if (cues) w.varint(cues);
     if (rec.parent && !full) w.id(parentOf(e.me));
+  }
+
+  private writeAbout(w: Writer, e: HEnt, T: number): void {
+    this.clampStamp(e, T);
+    w.id(e.id);
+    w.u8(e.stamp);
+    w.u8(R_CUES | R_ABOUT);
+    w.varint(e.about);
   }
 
   private section(w: Writer, type: number, items: readonly Rec[], write: (rec: Rec) => void): void {
@@ -1597,10 +1653,12 @@ class Host<D> implements HostWorld<D> {
     const known = new Set(aud.known);
     const adds: HEnt[] = [];
     const dels: number[] = [];
+    const about: HEnt[] = [];
     for (const e of removed) {
       if (known.has(e.id)) {
         dels.push(e.id);
         known.delete(e.id);
+        if (e.about) about.push(e);
       }
     }
     for (const id of regive) {
@@ -1624,7 +1682,8 @@ class Host<D> implements HostWorld<D> {
       const e = r.e;
       if (!this.visible(e, aud)) continue;
       if (!known.has(e.id)) continue;
-      const only = r.moved && !r.mask && !e.cues && !r.parent;
+      const only = r.moved && !r.mask && !e.cues && !e.about && !r.parent;
+      if (e.cues && e.about) about.push(e);
       if (only && !r.far) small.push(r);
       else if (only && r.far) far.push(r);
       else rec.push(r);
@@ -1634,6 +1693,7 @@ class Host<D> implements HostWorld<D> {
       const r = recs.get(e.id) ?? this.fullRec(e, T);
       adds.push(e);
       full.push(r);
+      if (e.cues && e.about) about.push(e);
       known.add(e.id);
     }
     if (dels.length) {
@@ -1656,12 +1716,13 @@ class Host<D> implements HostWorld<D> {
       w.u8(r.e.stamp);
       this.writePos(w, r, true);
     });
-    const recAll = [...rec, ...full];
-    if (recAll.length) {
+    const count = rec.length + full.length + about.length;
+    if (count) {
       w.u8(S_REC);
-      w.varint(recAll.length);
+      w.varint(count);
       for (const r of rec) this.writeRec(w, r, false, T);
       for (const r of full) this.writeRec(w, r, true, T);
+      for (const e of about) this.writeAbout(w, e, T);
     }
     if (this.dataDirty) this.writeData(w);
     if (w.n <= 4) return null;
@@ -1802,6 +1863,7 @@ class Host<D> implements HostWorld<D> {
     vals[3 + k.fields.length] = e.sentParent;
     e.trail.push(e.stamp, T, vals);
     e.cues = 0;
+    e.about = 0;
     e.force = false;
     e.born = true;
   }
@@ -1962,6 +2024,8 @@ class Host<D> implements HostWorld<D> {
         sentF: new Float64Array(k.fields.length),
         sentParent: 0,
         cues: 0,
+        about: 0,
+        goneIn: 0,
         force: false,
         dirty: true,
         trail: new Trail(HOST_TRAIL, k.fields.length),

@@ -470,6 +470,22 @@ export function loops(id: number, parent: number | null, up: (id: number) => num
   return true;
 }
 
+export interface About<E> {
+  on: E;
+  bits: number;
+}
+
+export function cueTarget(entity: Ent | number | null | undefined, me: Ent): number {
+  if (entity === undefined) return me.id;
+  return typeof entity === "number" ? entity : (entity?.id ?? 0);
+}
+
+export function addCue<E>(list: About<E>[], on: E, bit: number): void {
+  const known = list.find((a) => a.on === on);
+  if (known) known.bits |= bit;
+  else list.push({ on, bits: bit });
+}
+
 interface Rehung {
   list: readonly ({ view: Ent; parent: number | null; orig: Float64Array } | undefined)[];
   count: number;

@@ -21,6 +21,7 @@ export const R_FAR = 2;
 export const R_FIELDS = 4;
 export const R_CUES = 8;
 export const R_PARENT = 16;
+export const R_ABOUT = 32;
 
 export const A_OWNER = 1;
 export const A_ZONE = 2;
