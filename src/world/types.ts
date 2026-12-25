@@ -70,6 +70,7 @@ export interface KindDef<D = unknown> {
   snap?: number;
   speed?: number;
   near?: number;
+  keep?: boolean;
   step?(me: Ent, input: Input, w: StepWorld<D>): void;
   tick?(me: Ent, w: StepWorld<D>): void;
   at?(me: Ent, tick: number, w: StepWorld<D>): void;

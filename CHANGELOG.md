@@ -12,11 +12,13 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 - The preview starts your mode again when a linked `@wordbombio/sdk` is built again, and refuses to start when another program has its port on `localhost`.
 - `createTestGame` players take a `userId`, so a test can have someone leave and come back.
 - `near` on a world's kind sends its entities only to players within that many units, with entities coming and going as players walk, and `world.focus(sid, target)` for spectators and cameras. With 8 players spread over 300 moving entities a player gets about 1 KB a second instead of 38. Worlds without it are unchanged.
+- `keep: false` on a world's kind leaves its entities out of what's kept for a restart of your process, for props and creatures your handler makes again itself.
 
 ### Changed
 
 - `authority: "player"`: `world.set` sends the owner only the keys it names. Before, every `set` pulled the player back by their lag and reset their `own` fields, and a `set` every tick froze them for everyone. A world with such a kind that 5.18 or older kept for a restart starts fresh the first time.
 - `limit` of a kind gets a fourth argument, the seconds since the last position your process took.
+- The error for a world over the 16 KB that can be kept names the kinds that take the most, and says that a restart brings back the last one that fit.
 
 ### Fixed
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { UP_ASK, UP_COMMANDS, Writer } from "../src/world/codec.js";
 import { makeSpec, writeExact } from "../src/world/def.js";
+import type { WorldDef } from "../src/world/index.js";
 import { rig, walker, type WalkData } from "./world-helpers.js";
 import { Net } from "./world-net.js";
 
@@ -135,6 +136,43 @@ describe("world kept bytes", () => {
     for (let i = 0; i < 800; i++) host.spawn("crate", { x: i % 40, z: Math.floor(i / 40) });
     net.advance(10000);
     assert.equal(full(), 2);
+    assert.match(net.hostErrors.at(-1)?.message ?? "", /gets the last one that did\. Most of it is crate \(\d+\)/);
+  });
+
+  it("leaves out kinds that say so, and what rode them stays where it was", () => {
+    const def: WorldDef = {
+      ...walker,
+      kinds: { ...walker.kinds, cart: { keep: false, fields: { load: "int" } }, box: { fields: { n: "u8" } } },
+    };
+    let made = 0;
+    const net = new Net(def, {
+      seed: 5,
+      join(host, sid) {
+        host.spawn("runner", { owner: sid });
+      },
+    });
+    const a = net.add("a");
+    const carts = Array.from({ length: 1500 }, (_, i) => net.host?.spawn("cart", { x: 3 + (i % 40), z: 2, load: i }));
+    const base = net.host?.spawn("box", { x: 1, n: 1 });
+    const rider = net.host?.spawn("box", { x: 0.5, z: 0.25, n: 7, parent: carts[0]?.id });
+    const top = net.host?.spawn("box", { x: 0.5, n: 9, parent: base?.id });
+    assert.ok(base && rider && top);
+    net.advance(8000);
+    assert.deepEqual(net.hostErrors, []);
+    net.crash();
+    net.advance(500);
+    net.revive();
+    const host = net.host;
+    assert.ok(host);
+    assert.equal(host.all("cart").length, 0);
+    const alone = host.get(rider.id);
+    assert.deepEqual([alone?.x, alone?.z, alone?.parent, alone?.n], [3.5, 2.25, null, 7]);
+    assert.deepEqual([host.get(top.id)?.x, host.get(top.id)?.parent], [0.5, base.id]);
+    for (; made < 5; made++) host.spawn("cart", { x: made });
+    net.advance(4000);
+    assert.equal(a.world.entities.filter((e) => e.kind === "cart").length, 5);
+    assert.equal(a.world.entities.filter((e) => e.kind === "box").length, 3);
+    assert.equal(a.world.entities.filter((e) => e.kind === "runner").length, 1);
   });
 });
 

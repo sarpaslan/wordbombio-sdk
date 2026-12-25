@@ -309,6 +309,7 @@ class Host<D> implements HostWorld<D> {
   private serial = 0;
   private dataWarned = false;
   private keepFull = false;
+  private keptOnce = false;
   private restored: Set<HEnt> | null = null;
   private keptPresent: Set<string> | null = null;
 
@@ -2314,30 +2315,49 @@ class Host<D> implements HostWorld<D> {
     w.varint(this.players.size);
     for (const sid of this.players.keys()) w.str(sid);
     const v = this.dataVersions[this.dataVersions.length - 1];
+    const head = w.n;
     w.str(v ? v.json : "");
-    const list = [...this.ents.values()].filter((e) => !e.removed);
+    const list = [...this.ents.values()].filter((e) => !e.removed && e.kind.keep);
+    const sizes = new Map([["world.data", w.n - head]]);
     w.varint(list.length);
     for (const e of list) {
+      const from = w.n;
+      const alone = this.ridesUnkept(e);
+      const at = alone ? positionOf(e.me, { x: 0, y: 0, z: 0 }, (id) => this.get(id)) : null;
       w.id(e.id);
       w.u8(e.kind.index);
       w.str(e.me.owner ?? "");
       w.u8(e.zone);
-      w.id(parentOf(e.me));
-      for (let i = 0; i < e.kind.size; i++) writeKey(w, e.kind, i, numValue(e.me[e.kind.keys[i] ?? ""]));
+      w.id(at ? 0 : parentOf(e.me));
+      for (let i = 0; i < e.kind.size; i++) {
+        const axis = i === 0 ? "x" : i === 1 ? "y" : i === 2 ? "z" : null;
+        writeKey(w, e.kind, i, at && axis ? at[axis] : numValue(e.me[e.kind.keys[i] ?? ""]));
+      }
       const { owe } = e;
-      if (!owe) continue;
-      this.gather(e, owe);
-      w.u32(owe.gen);
-      writeKeys(w, owe.sent.keys(), e.kind.size + 1);
-      writeKeys(w, owe.named, e.kind.size + 1);
+      if (owe) {
+        this.gather(e, owe);
+        w.u32(owe.gen);
+        writeKeys(w, owe.sent.keys(), e.kind.size + 1);
+        writeKeys(w, owe.named, e.kind.size + 1);
+      }
+      sizes.set(e.kind.name, (sizes.get(e.kind.name) ?? 0) + w.n - from);
     }
     if (w.n > KEEP_MAX) {
-      if (!this.keepFull) this.bus.emit("error", new Error(`world is ${w.n} bytes, over the ${KEEP_MAX} that can be kept; it will not resume`));
+      if (!this.keepFull) {
+        const most = [...sizes].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([kind, bytes]) => `${kind} (${bytes})`);
+        this.bus.emit("error", new Error(`world is ${w.n} bytes, over the ${KEEP_MAX} that can be kept, so until it fits a restart of your process gets ${this.keptOnce ? "the last one that did" : "no world back"}. Most of it is ${most.join(", ")}: set keep: false on kinds your handler makes again itself`));
+      }
       this.keepFull = true;
       return;
     }
     this.keepFull = false;
+    this.keptOnce = true;
     this.port.keep(w.finish());
+  }
+
+  private ridesUnkept(e: HEnt): boolean {
+    for (let up = this.up(e.id), n = 0; up !== null && n < 64; up = this.up(up), n++) if (this.ent(up)?.kind.keep === false) return true;
+    return false;
   }
 
   private load(bytes: Uint8Array): void {
@@ -2402,6 +2422,7 @@ class Host<D> implements HostWorld<D> {
         ve: null,
       });
     }
+    this.keptOnce = true;
     this.restored = new Set();
     this.keptPresent = present;
     for (const e of this.ents.values()) {

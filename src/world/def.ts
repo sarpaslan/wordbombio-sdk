@@ -22,6 +22,7 @@ export interface KindSpec {
   controlled: boolean;
   computed: boolean;
   awake: boolean;
+  keep: boolean;
   slack: number;
   snap: number;
   speed: number;
@@ -150,6 +151,7 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
       controlled: typeof kd.step === "function",
       computed: typeof kd.at === "function",
       awake: kd.awake === true,
+      keep: kd.keep !== false,
       slack: typeof kd.slack === "number" && kd.slack > 0 ? kd.slack : 0,
       snap: typeof kd.snap === "number" && kd.snap > 0 ? kd.snap : 4,
       speed: typeof kd.speed === "number" && kd.speed > 0 ? kd.speed : Infinity,
