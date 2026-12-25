@@ -2,6 +2,10 @@ export const UP_COMMANDS = 1;
 export const UP_REPORT = 2;
 export const UP_ASK = 3;
 export const UP_BYTES = 4;
+export const UP_PIECES = 5;
+export const UP_DELTAS = 6;
+
+export const SYNC_SET = 128;
 
 export const DOWN_DELTA = 11;
 export const DOWN_SYNC = 12;
@@ -295,9 +299,30 @@ export class Parts {
   private got = 0;
   private parts: (Uint8Array | null)[] = [];
 
+  private done = -1;
+
+  constructor(private readonly once = false) {}
+
+  clear(): void {
+    this.drop();
+    this.done = -1;
+  }
+
+  drop(): void {
+    this.set = -1;
+    this.count = 0;
+    this.parts = [];
+  }
+
+  missing(): { set: number; count: number; pieces: number[] } | null {
+    if (this.set < 0) return null;
+    return { set: this.set, count: this.count, pieces: this.parts.flatMap((p, i) => (p ? [] : [i])) };
+  }
+
   add(frame: Uint8Array): Uint8Array | null {
     if (frame.length < 4) return null;
     const set = frame[1] ?? 0;
+    if (this.once && set === this.done) return null;
     const index = frame[2] ?? 0;
     const count = frame[3] ?? 0;
     if (set !== this.set || count !== this.count) {
@@ -319,9 +344,8 @@ export class Parts {
       out.set(p, at);
       at += p.length;
     }
-    this.set = -1;
-    this.count = 0;
-    this.parts = [];
+    this.drop();
+    this.done = set;
     return out;
   }
 }

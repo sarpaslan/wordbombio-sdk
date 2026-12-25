@@ -16,12 +16,14 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ### Changed
 
-- `authority: "player"`: `world.set` sends the owner only the keys it names. Before, every `set` pulled the player back by their lag and reset their `own` fields, and a `set` every tick froze them for everyone. A world with such a kind that 5.18 or older kept for a restart starts fresh the first time.
+- A page that misses frames of the world gets only those again. Before, it asked for the whole world, at most every 2 seconds, and one lost piece of a big world meant starting over, so on a bad line players could wait many seconds or for ever.
+- `authority: "player"`: `world.set` sends the owner only the keys it names. Before, every `set` pulled the player back by their lag and reset their `own` fields, and a `set` every tick froze them for everyone. A world with such a kind that 5.18 or older kept for a restart starts fresh the first time, and players with its page still open are told to reload.
 - `limit` of a kind gets a fourth argument, the seconds since the last position your process took.
 - The error for a world over the 16 KB that can be kept names the kinds that take the most, and says that a restart brings back the last one that fit.
 
 ### Fixed
 
+- A page that had half of a big world when your process restarted could put the old half and the new one together, with wrong entities and a clock ahead of yours, so your process refused what that player reported.
 - A player who came back, lost a frame or changed zone while much of a zoned world was moving could wait many seconds for the whole world, or for ever. It goes out within about a second now, also when your other rooms send nearly all your application may.
 - A client whose code is minified or bundled no longer logs that the app runs a different world definition. The warning shows only with `watch: true` and in the preview.
 

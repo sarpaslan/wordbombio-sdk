@@ -24,6 +24,9 @@ import {
   S_SMALL,
   unwrap16,
   UP_ASK,
+  UP_PIECES,
+  UP_DELTAS,
+  SYNC_SET,
   UP_BYTES,
   UP_COMMANDS,
   heardOf,
@@ -97,6 +100,11 @@ const KEEP_MAGIC = 0x58;
 const DATA_WARN = KEEP_MAX / 2;
 const WINDOW_MS = 1000;
 const SYNC_GAP_MS = 2000;
+const PIECES_MS = 5000;
+const AGAIN_BYTES = 16_384;
+const AGAIN_LEAST = 1024;
+const LOG_COUNT = 64;
+const LOG_BYTES = 65_536;
 const WIRE_AGE = 0x7000;
 const PAUSE_MS = 40;
 const EXTRA = 2;
@@ -178,6 +186,8 @@ interface Audience {
   sids: Set<string>;
   n: number;
   known: Set<number>;
+  log: Uint8Array[];
+  logBytes: number;
   echoAt: number;
   echoGap: number;
   view: View | null;
@@ -201,6 +211,12 @@ interface Player {
   aud: Audience;
   askAt: number;
   syncAt: number;
+  syncSet: number;
+  syncTick: number;
+  again: number;
+  againAt: number;
+  pieces: Uint8Array[];
+  pieceAt: number;
   needSync: boolean;
   waits: boolean;
   owed: boolean;
@@ -301,6 +317,7 @@ class Host<D> implements HostWorld<D> {
   private stuckTold = false;
   private keepFree = 0;
   private partSet = 0;
+  private firstN = 0;
   private call: StepCall | null = null;
   private readonly calls: StepCall;
   private disposed = false;
@@ -444,6 +461,12 @@ class Host<D> implements HostWorld<D> {
       aud,
       askAt: -Infinity,
       syncAt: -Infinity,
+      syncSet: Math.floor(this.port.now()) & 127,
+      syncTick: 0,
+      again: 0,
+      againAt: -Infinity,
+      pieces: [],
+      pieceAt: -Infinity,
       needSync: false,
       waits: false,
       owed: false,
@@ -486,7 +509,8 @@ class Host<D> implements HostWorld<D> {
     const key = zoneKey(zones);
     let aud = this.audiences.get(key);
     if (!aud) {
-      aud = { key, zones: new Set(zones), sids: new Set(), n: 0, known: new Set(), echoAt: Infinity, echoGap: ECHO_MS, view: null };
+      this.firstN = (this.firstN + 37) & 255;
+      aud = { key, zones: new Set(zones), sids: new Set(), n: this.firstN, known: new Set(), log: [], logBytes: 0, echoAt: Infinity, echoGap: ECHO_MS, view: null };
       for (const e of this.ents.values()) if (e.born && !e.removed && this.visible(e, aud)) aud.known.add(e.id);
       this.audiences.set(key, aud);
     }
@@ -494,7 +518,7 @@ class Host<D> implements HostWorld<D> {
   }
 
   private audienceOf(sid: string): Audience {
-    const aud: Audience = { key: `@${sid}`, zones: new Set(), sids: new Set(), n: 0, known: new Set(), echoAt: Infinity, echoGap: ECHO_MS, view: { sid, focus: null, from: [], near: null, list: null } };
+    const aud: Audience = { key: `@${sid}`, zones: new Set(), sids: new Set(), n: 0, known: new Set(), log: [], logBytes: 0, echoAt: Infinity, echoGap: ECHO_MS, view: { sid, focus: null, from: [], near: null, list: null } };
     this.audiences.set(aud.key, aud);
     return aud;
   }
@@ -961,13 +985,16 @@ class Host<D> implements HostWorld<D> {
   }
 
   private sendPayload(payload: Uint8Array, to?: readonly string[], p?: Player): boolean {
-    const frames = chunk(payload, this.limits().bytes, this.partSet);
+    const frames = chunk(payload, this.limits().bytes, p ? SYNC_SET | p.syncSet : this.partSet);
     const lane = p ?? this;
     const fit = (frames.length > 1 || p) && this.port.fits ? this.port.fits(frames.reduce((sum, f) => sum + f.length, 0), frames.length, to, p !== undefined) : "now";
     if (p) p.waits = fit === "later";
     if (fit === "never" || (p && fit === "later")) this.stuck(lane, payload.length);
     if (fit !== "now" || frames.length === 0 || !this.take(frames.length, to, p)) return false;
-    if (frames.length > 1) this.partSet = (this.partSet + 1) & 255;
+    if (p) {
+      p.syncSet = (p.syncSet + 1) & 127;
+      p.pieces = frames.length > 1 ? frames : [];
+    } else if (frames.length > 1) this.partSet = (this.partSet + 1) & 127;
     for (const f of frames) {
       if (this.out(f, to)) continue;
       if (f !== frames[0]) this.stuck(lane, payload.length);
@@ -996,6 +1023,8 @@ class Host<D> implements HostWorld<D> {
       if (kind === UP_COMMANDS) this.commands(p, new Reader(data));
       else if (kind === UP_REPORT) this.reports(p, new Reader(data));
       else if (kind === UP_ASK) this.ask(p, new Reader(data));
+      else if (kind === UP_PIECES) this.resendPieces(p, new Reader(data));
+      else if (kind === UP_DELTAS) this.resendDeltas(p, new Reader(data));
       else if (kind === UP_BYTES) this.bus.emit("bytes", { sid, data: data.slice(1) });
     } catch (e) {
       this.stats.dropped++;
@@ -1018,9 +1047,46 @@ class Host<D> implements HostWorld<D> {
       return;
     }
     p.stale = false;
-    if (now - p.askAt < 1000 || now - p.syncAt < SYNC_GAP_MS) return;
+    if (now - p.askAt < 1000 || now - p.syncAt < SYNC_GAP_MS || now - p.pieceAt < 1000) return;
     p.askAt = now;
     p.needSync = true;
+  }
+
+  private resendPieces(p: Player, r: Reader): void {
+    r.u8();
+    const now = this.port.now();
+    if (r.u8() !== p.pieces[0]?.[1] || p.needSync || p.owed || now - p.syncAt >= PIECES_MS) return;
+    for (const i of readKeys(r, p.pieces.length)) {
+      const piece = p.pieces[i];
+      if (!piece) continue;
+      if (!this.take(1, [p.sid], p) || !this.out(piece, [p.sid])) return;
+      p.pieceAt = now;
+    }
+  }
+
+  private resendDeltas(p: Player, r: Reader): void {
+    r.u8();
+    const tick = r.u16();
+    const from = r.u8();
+    const count = r.u8();
+    if (tick !== (p.syncTick & 0xffff) || p.needSync || p.owed) return;
+    const now = this.port.now();
+    if (now - p.againAt >= 1000) {
+      p.againAt = now;
+      p.again = 0;
+    }
+    for (const payload of p.aud.log) {
+      if ((((payload[1] ?? 0) - from) & 255) >= count) continue;
+      p.again += Math.max(payload.length, AGAIN_LEAST);
+      if (p.again > AGAIN_BYTES || !this.sendPayload(payload, [p.sid])) return;
+      p.pieceAt = now;
+    }
+  }
+
+  private logDelta(aud: Audience, payload: Uint8Array): void {
+    aud.log.push(payload);
+    aud.logBytes += payload.length;
+    while (aud.log.length > LOG_COUNT || aud.logBytes > LOG_BYTES) aud.logBytes -= aud.log.shift()?.length ?? 0;
   }
 
   private refuse(p: Player): void {
@@ -1805,7 +1871,9 @@ class Host<D> implements HostWorld<D> {
     w.u8(aud.n + 1);
     w.u16(this.tick);
     const to = this.reach(aud);
-    if (to?.length !== 0 && this.sendPayload(w.finish(), to)) {
+    const payload = w.finish();
+    if (to?.length !== 0 && this.sendPayload(payload, to)) {
+      this.logDelta(aud, payload);
       aud.n = (aud.n + 1) & 255;
       aud.echoGap = Math.min(ECHO_MAX, aud.echoGap * 2);
     }
@@ -2072,6 +2140,7 @@ class Host<D> implements HostWorld<D> {
     this.deltaFrames = Math.max(1, frames);
     this.keepFree = single ? 0 : frames;
     for (const p of this.players.values()) {
+      if (now - p.syncAt >= PIECES_MS) p.pieces = [];
       if (p.owed && now >= p.syncAt + SYNC_GAP_MS) p.needSync = true;
       if (!p.needSync) continue;
       const { aud } = p;
@@ -2110,6 +2179,10 @@ class Host<D> implements HostWorld<D> {
       this.interval = Math.min(1000, this.interval * 1.5);
       return;
     }
+    auds.forEach((aud, i) => {
+      const built = deltas[i];
+      if (built) this.logDelta(aud, built.payload);
+    });
     if (refused.length > 0) {
       this.interval = Math.min(1000, this.interval * 1.5);
       this.calmAt = now + CALM_MS;
@@ -2289,6 +2362,7 @@ class Host<D> implements HostWorld<D> {
     p.synced = true;
     p.gen = gen;
     p.syncAt = this.port.now();
+    p.syncTick = T;
     for (const due of p.unsure.values()) {
       due.at = p.syncAt;
       due.again = true;

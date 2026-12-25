@@ -20,7 +20,7 @@ describe("world sync", () => {
     r.run(800);
     a.input.set("move", { x: 0, y: 0 });
     r.run(3000);
-    assert.ok(b.stats.syncs >= 2, `b synced ${b.stats.syncs} times`);
+    assert.equal(b.stats.syncs, 1);
     const host = r.host.get(ea.id);
     const seen = b.get(ea.id);
     assert.ok(host && seen);

@@ -490,14 +490,15 @@ describe("world networking: bad networks", () => {
     assert.equal(a.world.stats.fixes + b.world.stats.fixes, 0);
   });
 
-  it("plays on through a lost frame while it asks for the world", () => {
+  it("plays on through a lost frame while it asks for it again", () => {
     const net = new Net(runners(newLog()), { seed: 81, ...spawner() });
     const a = net.add("a", { lag: 80 });
     const b = net.add("b", { lag: 80 });
     net.advance(1500);
     for (const p of [a, b]) p.world.input.set("move", { x: 1, y: 0 });
     net.advance(1000);
-    net.cut("a", 110, false);
+    net.setFault("a", { lag: 80, lossDown: 1 });
+    net.at(net.t + 110, () => net.setFault("a", { lag: 80 }));
     let x = a.world.mine?.x ?? 0;
     for (let i = 0; i < 20; i++) {
       net.advance(48);
@@ -507,7 +508,7 @@ describe("world networking: bad networks", () => {
     }
     still(net);
     net.advance(2000);
-    assert.equal(a.world.stats.syncs, 2);
+    assert.equal(a.world.stats.syncs, 1);
     assert.equal(a.world.stats.corrections, 0);
     assert.deepEqual(problems(net), []);
   });
@@ -520,8 +521,10 @@ describe("world networking: bad networks", () => {
     for (const p of [a, b]) p.world.input.set("move", { x: 1, y: 0 });
     net.advance(1000);
     for (let i = 0; i < 2; i++) {
-      net.cut("a", 110, false);
-      net.advance(500);
+      net.setFault("a", { lag: 80, lossDown: 1 });
+      net.advance(110);
+      net.setFault("a", { lag: 80 });
+      net.advance(390);
     }
     let x = a.world.mine?.x ?? 0;
     for (let i = 0; i < 40; i++) {

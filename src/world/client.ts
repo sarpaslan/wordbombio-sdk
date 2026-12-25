@@ -27,6 +27,10 @@ import {
   unwrap16,
   unwrap8,
   UP_ASK,
+  UP_PIECES,
+  UP_DELTAS,
+  writeKeys,
+  SYNC_SET,
   UP_BYTES,
   UP_COMMANDS,
   heardOf,
@@ -89,6 +93,8 @@ const GLIDE_MS = 180;
 const GLIDE_FAR = 6;
 const GLIDE_REST = 0.001;
 const ASK_MS = 1000;
+const PIECE_MS = 200;
+const PIECES_MS = 5000;
 const OFFLINE_MS = 1000;
 const CLAIM_MS = 1000;
 const MARGIN_RATE = 0.05;
@@ -244,6 +250,13 @@ class Client<D> implements ClientWorld<D> {
   private listDirty = true;
   private own: CEnt[] = [];
   private readonly parts = new Parts();
+  private readonly whole = new Parts(true);
+  private late: Uint8Array[] = [];
+  private lateFrom = Infinity;
+  private hole = false;
+  private syncTick = 0;
+  private pieceAt = 0;
+  private pieceGap = PIECE_MS;
   private readonly wclock = new Clock();
   private synced = false;
   private lastN = 0;
@@ -373,6 +386,9 @@ class Client<D> implements ClientWorld<D> {
 
   link(online: boolean): void {
     if (this.disposed) return;
+    this.parts.clear();
+    this.whole.clear();
+    this.forget();
     if (!online) {
       this.appDown = true;
       this.adrift = true;
@@ -387,6 +403,7 @@ class Client<D> implements ClientWorld<D> {
   }
 
   private lose(): void {
+    this.hole = false;
     this.wantSync = true;
     if (this.lostLink || !this.everSynced || this.refused) return;
     this.lostLink = true;
@@ -510,10 +527,13 @@ class Client<D> implements ClientWorld<D> {
     const kind = data[0];
     try {
       if (kind === DOWN_PART) {
-        const whole = this.parts.add(data);
-        if (whole) this.handle(whole);
-      } else if (kind === DOWN_DELTA) this.delta(new Reader(data));
-      else if (kind === DOWN_SYNC) this.syncFrame(new Reader(data));
+        if ((data[1] ?? 0) & SYNC_SET) this.piece(data);
+        else {
+          const whole = this.parts.add(data);
+          if (whole) this.handle(whole);
+        }
+      } else if (kind === DOWN_DELTA) this.delta(data);
+      else if (kind === DOWN_SYNC) this.catchUp(data);
       else if (kind === DOWN_FIX) this.fix(new Reader(data));
       else if (kind === DOWN_BYTES) this.bus.emit("bytes", data.slice(1));
     } catch (e) {
@@ -522,7 +542,92 @@ class Client<D> implements ClientWorld<D> {
     }
   }
 
+  private piece(data: Uint8Array): void {
+    const now = this.port.now();
+    const before = this.whole.missing();
+    const whole = this.whole.add(data);
+    if (whole) {
+      if (whole[0] !== DOWN_SYNC) this.forget();
+      this.handle(whole);
+      return;
+    }
+    const after = this.whole.missing();
+    if (!after) return;
+    if (after.set !== before?.set) {
+      if (this.hole) this.lost();
+      this.late = [];
+      this.lateFrom = now;
+    } else if (after.pieces.length === before.pieces.length) return;
+    this.pieceAt = now;
+    this.pieceGap = PIECE_MS;
+  }
+
+  private forget(): void {
+    this.late = [];
+    this.lateFrom = Infinity;
+    this.hole = false;
+  }
+
+  private catchUp(data: Uint8Array): void {
+    const late = this.late;
+    this.forget();
+    this.whole.drop();
+    const passed = this.synced && this.missedAt === Infinity && !this.adrift && late.length > 0;
+    if (passed) return;
+    this.syncFrame(new Reader(data));
+    const n = data[1] ?? 0;
+    for (const frame of late) {
+      const gap = ((frame[1] ?? 0) - n) & 255;
+      if (gap > 0 && gap < 128) this.delta(frame);
+    }
+  }
+
+  private askPieces(now: number): void {
+    if (now - this.lateFrom > PIECES_MS) {
+      this.whole.drop();
+      this.forget();
+    }
+    if ((this.lateFrom === Infinity && !this.hole) || now - this.pieceAt < this.pieceGap) return;
+    this.pieceAt = now;
+    this.pieceGap *= 2;
+    const w = new Writer(40);
+    if (this.hole) {
+      const from = (this.lastN + 1) & 255;
+      w.u8(UP_DELTAS);
+      w.u16(this.syncTick);
+      w.u8(from);
+      w.u8(Math.min(...this.late.map((f) => ((f[1] ?? 0) - from) & 255)));
+      this.out(w.finish());
+      return;
+    }
+    const open = this.whole.missing();
+    if (!open) return;
+    w.u8(UP_PIECES);
+    w.u8(open.set);
+    writeKeys(w, open.pieces, open.count);
+    this.out(w.finish());
+  }
+
+  private fill(): void {
+    const ahead = (f: Uint8Array): number => ((f[1] ?? 0) - this.lastN) & 255;
+    for (;;) {
+      this.late = this.late.filter((f) => ahead(f) > 0 && ahead(f) < 128);
+      const next = this.late.find((f) => ahead(f) === 1);
+      if (!next) break;
+      this.hole = false;
+      this.missedAt = Infinity;
+      this.delta(next);
+      this.hole = true;
+      this.missedAt = this.port.now();
+      this.pieceGap = PIECE_MS;
+    }
+    if (this.late.length > 0) return;
+    this.hole = false;
+    this.missedAt = Infinity;
+  }
+
   private lost(): void {
+    this.hole = false;
     if (this.synced && this.missedAt === Infinity) this.missedAt = this.port.now();
     this.wantSync = true;
   }
@@ -544,21 +649,34 @@ class Client<D> implements ClientWorld<D> {
     this.lateAt = now;
   }
 
-  private delta(r: Reader): void {
+  private delta(frame: Uint8Array): void {
+    if (this.lateFrom !== Infinity || this.hole) this.late.push(frame.slice());
     if (!this.synced) return;
+    const now = this.port.now();
     if (this.missedAt !== Infinity || this.adrift) {
-      this.frameAt = this.port.now();
+      this.frameAt = now;
+      if (this.hole) this.fill();
       return;
     }
+    const r = new Reader(frame);
     r.u8();
     const n = r.u8();
+    const T = unwrap16(r.u16(), this.ref());
     if (n !== ((this.lastN + 1) & 255)) {
-      this.lost();
+      const ahead = (n - this.lastN) & 255;
+      if ((ahead === 0 || ahead >= 128) && T <= this.seen) return;
       this.askAt = -Infinity;
+      if (this.wantSync || this.lateFrom !== Infinity || ahead === 0 || ahead >= 128) {
+        this.lost();
+        return;
+      }
+      this.hole = true;
+      this.missedAt = now;
+      this.late = [frame.slice()];
+      this.pieceAt = -Infinity;
+      this.pieceGap = PIECE_MS;
       return;
     }
-    const now = this.port.now();
-    const T = unwrap16(r.u16(), this.ref());
     this.lastN = n;
     this.stats.frames++;
     this.frameAt = now;
@@ -975,6 +1093,7 @@ class Client<D> implements ClientWorld<D> {
       return;
     }
     this.refusal = null;
+    this.syncTick = T;
     if (source !== 0 && source !== this.spec.source && !this.warned) {
       this.warned = true;
       console.warn("[wordbomb world] the app runs a different world definition; restart the app to load the new one");
@@ -1267,6 +1386,7 @@ class Client<D> implements ClientWorld<D> {
     const dt = this.lastNow < 0 ? 0 : Math.max(0, now - this.lastNow);
     this.lastNow = now;
     if (this.refused) return;
+    if (!this.appDown) this.askPieces(now);
     if (!this.synced) {
       if (!this.appDown && now - this.askAt >= ASK_MS) this.ask(now);
       this.drawAll(now, dt);
@@ -1279,7 +1399,7 @@ class Client<D> implements ClientWorld<D> {
     }
     if (now - this.missedAt > OFFLINE_MS) this.lose();
     if (this.unackedAt !== Infinity && Math.max(this.lastEffective, this.lastNews) > this.ack && this.ct - Math.max(this.lastEffective, this.lastNews) > Math.min(RING - 8, (2 * LATE_MS) / this.spec.stepMs)) this.wantSync = true;
-    if (!this.appDown && (this.offline || this.wantSync) && now - this.askAt >= ASK_MS) this.ask(now);
+    if (!this.appDown && (this.offline || this.wantSync || this.hole) && now - this.askAt >= ASK_MS) this.ask(now);
     if (this.saidCues.length > 0 && now - this.frameAt > CUE_SETTLE_MS) this.hear([], this.ack, now);
     this.stepOwn(now, dt);
     if (!this.appDown) {
