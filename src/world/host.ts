@@ -1028,7 +1028,7 @@ class Host<D> implements HostWorld<D> {
     w.u8(0);
     w.u32(this.tick);
     w.u32(this.spec.shape);
-    w.u32(this.spec.source);
+    w.u32(this.port.settled ? 0 : this.spec.source);
     if (this.take(1, [p.sid], p)) this.out(w.finish(), [p.sid]);
   }
 
@@ -2245,7 +2245,7 @@ class Host<D> implements HostWorld<D> {
     w.u8(aud.n);
     w.u32(T);
     w.u32(this.spec.shape);
-    w.u32(this.spec.source);
+    w.u32(this.port.settled ? 0 : this.spec.source);
     const moved = [...p.ents].filter((e) => e.born && e.fixDue && !e.owe && !regive.includes(e.id));
     const gen = moved.length > 0 ? (p.gen + 1) & 255 : p.gen;
     w.u8(gen);

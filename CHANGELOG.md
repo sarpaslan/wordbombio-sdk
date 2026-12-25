@@ -21,6 +21,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 ### Fixed
 
 - A player who came back, lost a frame or changed zone while much of a zoned world was moving could wait many seconds for the whole world, or for ever. It goes out within about a second now, also when your other rooms send nearly all your application may.
+- A client whose code is minified or bundled no longer logs that the app runs a different world definition. The warning shows only with `watch: true` and in the preview.
 
 ## 5.18.1 - 2026-12-26
 

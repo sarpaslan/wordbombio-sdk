@@ -975,7 +975,7 @@ class Client<D> implements ClientWorld<D> {
       return;
     }
     this.refusal = null;
-    if (source !== this.spec.source && !this.warned) {
+    if (source !== 0 && source !== this.spec.source && !this.warned) {
       this.warned = true;
       console.warn("[wordbomb world] the app runs a different world definition; restart the app to load the new one");
     }

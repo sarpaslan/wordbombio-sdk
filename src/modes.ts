@@ -240,6 +240,7 @@ export interface HostedContext {
   differ: Differ;
   options: ModeOptions;
   world: WorldDef | null;
+  settled?: boolean;
   failed(e: unknown): void;
   lost(): void;
   eventWait(): number;
@@ -705,6 +706,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     const def = this.ctx.world;
     if (!def || this.lane) return;
     const port: HostPort = {
+      settled: this.ctx.settled,
       now: () => this.ctx.clock.now(),
       send: (data, to) => this.pushBytes(data, to ?? null),
       fits: (bytes, frames, to, reserve) => this.fitsWhole(bytes, frames, to ?? null, reserve === true),
@@ -1450,6 +1452,7 @@ export class HostedGames {
   private publishError = "";
   private publishTimer: Timer | null = null;
   private unwatch: (() => void) | null = null;
+  private watching = false;
   private syncMs = SYNC_MS;
   private opener: Opener | null = null;
   private options = ModeOptions.of(undefined);
@@ -1534,7 +1537,8 @@ export class HostedGames {
     };
     this.ctx.link.use("bot.mode hosts games");
     this.publish();
-    if (def.watch === true) this.unwatch = this.ctx.watch(dir, () => this.publish(), (e) => this.ctx.failed(e));
+    this.watching = def.watch === true;
+    if (this.watching) this.unwatch = this.ctx.watch(dir, () => this.publish(), (e) => this.ctx.failed(e));
   }
 
   private stop(): void {
@@ -1712,6 +1716,7 @@ export class HostedGames {
       differ: this.differ,
       options: this.options,
       world: this.world,
+      settled: !this.watching,
       failed: (e) => this.ctx.failed(e),
       lost: () => this.drop(key, "lost"),
       eventWait: () => WINDOW_MS + 2 * this.syncMs,

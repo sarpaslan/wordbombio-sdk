@@ -107,6 +107,7 @@ export interface WorldEntity {
 export type Fit = "now" | "later" | "busy" | "never";
 
 export interface HostPort {
+  settled?: boolean;
   now(): number;
   fits?(bytes: number, frames: number, to?: readonly string[], reserve?: boolean): Fit;
   send(data: Uint8Array, to?: readonly string[]): boolean;

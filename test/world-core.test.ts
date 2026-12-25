@@ -320,6 +320,24 @@ describe("world data size and mismatch", () => {
     assert.equal(r.client("a").mismatch, null);
     assert.ok(r.client("a").ready);
   });
+
+  it("warns about steps that read differently only while the app watches its client", () => {
+    const { warn } = console;
+    const warned: unknown[][] = [];
+    console.warn = (...args: unknown[]) => void warned.push(args);
+    try {
+      for (const settled of [true, false]) {
+        const r = rig(walker, [], 12, undefined, (port) => ({ ...port, settled }));
+        const [name = "", kind] = Object.entries(walker.kinds)[0] ?? [];
+        const c = r.add({ sid: "c" }, { ...walker, kinds: { ...walker.kinds, [name]: { ...kind, step: (me, input, w) => kind?.step?.(me, input, w) } } });
+        r.run(1000);
+        assert.ok(c.ready);
+        assert.equal(warned.length, settled ? 0 : 1);
+      }
+    } finally {
+      console.warn = warn;
+    }
+  });
 });
 
 describe("world keys", () => {
