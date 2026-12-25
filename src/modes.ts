@@ -10,6 +10,7 @@ import { applyPatch, Differ, isObject, type Patch } from "./patch.js";
 import { reasonOf } from "./realtime.js";
 import { list, oncePerText, REAL_CLOCK, record, str, wholeNumber, type GameClock } from "./util.js";
 import { HEAD, isWire, ownFrame, UP_NAME } from "./wire/core.js";
+import type { Fit } from "./world/types.js";
 import { HostWire, type WireSend } from "./wire/host.js";
 import { hostWorld, type HostPort, type HostWorld, type WorldDef } from "./world/index.js";
 
@@ -660,6 +661,21 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     return this.deliver(room, frame, charge, now) === "sent";
   }
 
+  private fitsWhole(bytes: number, frames: number, to: readonly string[] | null): Fit {
+    const { limits, budget } = this.ctx.link;
+    if (!limits) return "later";
+    const now = this.ctx.clock.now();
+    const room = this.roomBudget(limits);
+    const seats = to?.map((sid) => this.seat(room, sid));
+    const windows: [Window, number][] = seats
+      ? seats.flatMap((seat): [Window, number][] => [[seat.bytes, bytes], [seat.frames, frames]])
+      : [[room.bytes, bytes], [room.byteFrames, frames]];
+    if (!windows.every(([w, cost]) => w.holds(cost))) return "never";
+    const open = windows.map(([w, cost]) => w.fitsWhole(cost, now)).every(Boolean);
+    const sends = seats ? seats.length : this.roster.size;
+    return open && budget.fits(bytes, now, bytes * sends, frames * sends) ? "now" : "later";
+  }
+
   private stash(body: Uint8Array): void {
     if (!this.open) return;
     this.keeping = new Uint8Array(body);
@@ -688,6 +704,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     const port: HostPort = {
       now: () => this.ctx.clock.now(),
       send: (data, to) => this.pushBytes(data, to ?? null),
+      fits: (bytes, frames, to) => this.fitsWhole(bytes, frames, to ?? null),
       keep: (data) => this.stash(data),
       kept: () => this.keptBytes,
       limits: () => {

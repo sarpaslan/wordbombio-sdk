@@ -261,6 +261,22 @@ describe("game.wire", () => {
     assert.equal(syncs(), before);
   });
 
+  it("gives way to a whole world that has to reach the same player", () => {
+    const t = createTestGame((game) => void game.wire, { ...two, world: { axes: "xz", kinds: { ball: { fields: { a: "int", b: "int" } } } } });
+    for (let i = 0; i < 1900; i++) t.game.world.spawn("ball", { x: i % 200, a: i, b: i });
+    opened(t, "s1", ["land"]);
+    t.advance(3000);
+    for (let i = 0; i < 3; i++) {
+      t.game.wire.send("land", bytes(500_000), { to: "s1", bulk: true });
+      t.advance(3000);
+      const { syncs } = t.game.world.stats;
+      t.game.world.zone("s1", [1 + i]);
+      t.advance(2500);
+      assert.equal(t.game.world.stats.syncs, syncs + 1);
+    }
+    assert.ok(t.errors.every((e) => e.message.includes("can be kept")));
+  });
+
   it("keeps a page that floods to itself", () => {
     let heard = 0;
     const t = createTestGame((game) => {

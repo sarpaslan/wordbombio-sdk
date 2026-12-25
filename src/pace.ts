@@ -17,6 +17,7 @@ export class Window {
   private low: Window | null = null;
   private tightAt = Number.NEGATIVE_INFINITY;
   private wantAt = Number.NEGATIVE_INFINITY;
+  private wholeAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     private max: number,
@@ -40,7 +41,20 @@ export class Window {
     return fits;
   }
 
+  holds(cost: number): boolean {
+    return cost <= this.max;
+  }
+
+  fitsWhole(cost: number, now: number): boolean {
+    this.prune(now);
+    const fits = this.sum + cost <= this.max;
+    if (fits) this.wantAt = Number.NEGATIVE_INFINITY;
+    else this.tightAt = this.wholeAt = now;
+    return fits;
+  }
+
   fitsLow(cost: number, now: number, own = LOW_OWN): boolean {
+    if (now - this.wholeAt < this.ms) return false;
     this.prune(now);
     const low = (this.low?.total(now) ?? 0) + cost;
     const fits = this.sum + cost <= this.max || this.empty();

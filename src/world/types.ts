@@ -103,8 +103,11 @@ export interface WorldEntity {
   fields: Record<string, number>;
 }
 
+export type Fit = "now" | "later" | "never";
+
 export interface HostPort {
   now(): number;
+  fits?(bytes: number, frames: number, to?: readonly string[]): Fit;
   send(data: Uint8Array, to?: readonly string[]): boolean;
   keep(data: Uint8Array): void;
   kept(): Uint8Array | null;

@@ -792,9 +792,11 @@ class Host<D> implements HostWorld<D> {
 
   private sendPayload(payload: Uint8Array, to?: readonly string[], p?: Player): boolean {
     const frames = chunk(payload, this.limits().bytes, this.partSet);
-    if (frames.length === 0 || !this.take(frames.length, to, p)) return false;
-    if (frames.length > 1) this.partSet = (this.partSet + 1) & 255;
     const lane = p ?? this;
+    const fit = frames.length > 1 ? (this.port.fits?.(frames.reduce((sum, f) => sum + f.length, 0), frames.length, to) ?? "now") : "now";
+    if (fit === "never") this.stuck(lane, payload.length);
+    if (fit !== "now" || frames.length === 0 || !this.take(frames.length, to, p)) return false;
+    if (frames.length > 1) this.partSet = (this.partSet + 1) & 255;
     for (const f of frames) {
       if (this.out(f, to)) continue;
       if (f !== frames[0]) this.stuck(lane, payload.length);
