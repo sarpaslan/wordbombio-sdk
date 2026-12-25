@@ -3,6 +3,7 @@ import { describe, it, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AppLink } from "../src/link.js";
 import { HostedGames, type HostedGame } from "../src/modes.js";
+import { createTestGame } from "../src/testing.js";
 import type { WorldDef } from "../src/world/index.js";
 import { FakeNet, fakeSession } from "./fakes.js";
 
@@ -82,5 +83,23 @@ describe("a world resumed by bot.mode", () => {
     await sleep(300);
     assert.ok(game.world.tick > tick, "the world runs on");
     assert.ok(game.now() > now, "game.now() never goes back");
+  });
+
+  it("comes back at most 2.4 seconds old, whenever the process goes away", () => {
+    const ages: number[] = [];
+    for (let i = 0; i < 24; i++) {
+      const t = createTestGame((game) => {
+        if (!game.resumed) game.world.spawn("crate", { x: 0, hp: 9 });
+      }, { world: def, players: [{ name: "Ann" }] });
+      t.start();
+      const crate = t.game.world.all("crate")[0]?.id ?? 0;
+      let at = 0;
+      for (; at < 9000 + i * 370; at += 50) {
+        t.game.world.set(crate, { x: at / 1000 });
+        t.advance(50);
+      }
+      ages.push(at / 1000 - (t.restart().game.world.all("crate")[0]?.x ?? 0));
+    }
+    assert.ok(Math.max(...ages) <= 2.4, `up to ${Math.max(...ages).toFixed(2)} s old`);
   });
 });

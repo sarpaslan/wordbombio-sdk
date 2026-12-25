@@ -81,7 +81,7 @@ import type {
   WorldDef,
 } from "./types.js";
 
-const KEEP_MS = 2000;
+const KEEP_MS = 2250;
 const KEEP_MAX = 16384;
 const HOST_TRAIL = 64;
 const MAX_TICKS = 5;
