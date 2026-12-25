@@ -36,9 +36,12 @@ async function main(): Promise<void> {
     case "mcp":
       runMcp(readEnv());
       return;
-    case "init":
-      console.log(await init(rest[0] ?? "."));
+    case "init": {
+      const dir = rest[0] ?? ".";
+      if (dir.startsWith("-")) throw new WordBombError("INVALID", `init has no option ${dir}`);
+      console.log(await init(dir));
       return;
+    }
     case "preview": {
       const args = flags(rest);
       const preview = await startPreview({
