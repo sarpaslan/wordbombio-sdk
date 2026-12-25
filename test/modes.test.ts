@@ -794,6 +794,56 @@ describe("HostedGame", () => {
     assert.equal(net.frames("end").length, 7, "a lost answer never ends the next match");
   });
 
+  it("sends no end until the room is back and says which match runs", async (t) => {
+    const { net, open } = await setup(t);
+    const pass = async (ms: number) => {
+      for (let at = 0; at < ms; at += TICK) {
+        t.mock.timers.tick(TICK);
+        await settle();
+      }
+    };
+    const game = open({ started: true, match: 1 });
+    net.drop(1006);
+    const goes = game.end({ ranking: ["s1"] });
+    await pass(2900);
+    net.open();
+    await pass(300);
+    assert.deepEqual(net.frames("end"), [], "this one could end the next match");
+    net.push("open", { k: "K1", locale: "en-US", started: true, match: 1, players: [ANN, BOB] });
+    await pass(3000);
+    await goes;
+    net.push("stop", { k: "K1", match: 1 });
+    net.push("start", { k: "K1", match: 2 });
+    net.drop(1006);
+    const old = assert.rejects(game.end({ ranking: ["s1"] }), isCode("INVALID", /no match is running/));
+    await pass(1000);
+    net.open();
+    net.push("open", { k: "K1", locale: "en-US", started: true, match: 3, players: [ANN, BOB] });
+    await old;
+    await pass(3000);
+    assert.equal(net.frames("end").length, 1);
+  });
+
+  it("drops a held result for a newer end or abort that is still being tried", async (t) => {
+    const { net, open } = await setup(t);
+    const game = open({ started: true });
+    const plain = net.reply;
+    net.reply = (type, d) => (type === "end" ? { ok: false, reason: "limited" } : plain(type, d));
+    const held = game.end({ ranking: ["s1"], holdMs: 2000 });
+    const newer = game.abort();
+    for (let i = 0; i < 25; i++) {
+      t.mock.timers.tick(TICK);
+      await settle();
+    }
+    net.reply = plain;
+    for (let i = 0; i < 10; i++) {
+      t.mock.timers.tick(TICK);
+      await settle();
+    }
+    assert.deepEqual(net.frames("end").map((f) => f.r), [[], []]);
+    await Promise.all([held, newer]);
+  });
+
   it("sends a co-op outcome and the ranked players' scores", async (t) => {
     const { net, open } = await setup(t);
     const game = open({ started: true, players: [ANN, BOB, CEM] });

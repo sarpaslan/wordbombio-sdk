@@ -679,8 +679,9 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (hold !== undefined && (typeof hold !== "number" || !Number.isFinite(hold) || hold < 0 || hold > HOLD_MAX)) throw invalid("holdMs", `is how long the match goes on before its results show, 0 to ${HOLD_MAX} milliseconds`);
     this.assertMatch("end");
     const body = { k: this.key, r, ...(outcome ? { out: outcome } : {}), ...(sc ? { sc } : {}) };
+    const { ending } = this;
     if (hold && !(await this.hold(hold, body))) return;
-    await this.finish(body);
+    await (this.ending && this.ending !== ending ? this.ending.sent : this.finish(body));
   }
 
   private hold(ms: number, body: Record<string, unknown>): Promise<boolean> {
@@ -791,10 +792,12 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       this.flush();
       let refused = "";
       try {
-        const reply = await this.ctx.link.request("end", body);
-        if (reply.ok === true) return;
-        refused = reasonOf(reply);
-        throw refused === "room" && !this.open ? this.gone() : refusal("end", refused);
+        if (this.live || !running) {
+          const reply = await this.ctx.link.request("end", body);
+          if (reply.ok === true) return;
+          refused = reasonOf(reply);
+          throw refused === "room" && !this.open ? this.gone() : refusal("end", refused);
+        }
       } catch (e) {
         const code = e instanceof WordBombError ? e.code : "";
         lost ||= code === "TIMEOUT" || code === "GAME_SERVER_DOWN";
