@@ -180,6 +180,19 @@ wb.setButtons([
 ]);
 ```
 
+**Going fullscreen:** the picture goes under Word Bomb's bars, and your buttons stay clear of them and of a phone's notch.
+
+```js
+wb.setFullscreen();
+```
+
+```css
+#hud {
+  position: fixed;
+  inset: var(--wb-safe-top) var(--wb-safe-right) var(--wb-safe-bottom) var(--wb-safe-left);
+}
+```
+
 **Playing sounds:**
 
 ```js

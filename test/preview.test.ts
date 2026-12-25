@@ -125,6 +125,7 @@ describe("preview", () => {
       ["TypeError", () => wb.setButtons([{ id: "a", label: "A" }])],
       ["RangeError", () => wb.pick({ items: [] })],
       ["RangeError", () => wb.ask({ text: "Trade?", timeout: 100 })],
+      ["TypeError", () => wb.setFullscreen("on")],
     ];
     for (const [name, call] of refused) assert.throws(call, { name }, String(call));
     wb.send("a", "x".repeat(2046));
@@ -132,6 +133,52 @@ describe("preview", () => {
     wb.setButtons([{ id: "a", label: "A", icon: "A", menu: [{ id: "b", label: "B", on: true }] }]);
     assert.equal(wb.solves("\ud559\uad50", "\ud558"), true);
     assert.equal(wb.direction("ar-SA"), "rtl");
+  });
+
+  it("puts Word Bomb's bars and the phone's safe area in wb.safe while the page is fullscreen", async () => {
+    const styles: Record<string, string> = {};
+    const env: Record<string, string> = {};
+    let resize = () => {};
+    const context = createContext({
+      console,
+      performance,
+      queueMicrotask,
+      TextEncoder,
+      URLSearchParams,
+      IDBFactory: class {},
+      location: { search: "?safe=17,69,0,29" },
+      addEventListener: (name: string, fn: () => void) => {
+        if (name === "resize") resize = fn;
+      },
+      getComputedStyle: () => ({ getPropertyValue: (name: string) => env[name] ?? "0px" }),
+      document: { hasFocus: () => true, addEventListener: () => {}, documentElement: { style: { setProperty: (name: string, value: string) => (styles[name] = value) } } },
+    });
+    context.window = context;
+    runInContext(previewRuntime({ host: null, lag: 0 }), context);
+    const wb = context.wb;
+    const variables = () => ["safe-top", "safe-right", "safe-bottom", "safe-left", "bar-top", "bar-bottom"].map((name) => styles[`--wb-${name}`]).join(" ");
+    const heard: unknown[] = [];
+    wb.on("safe", (safe: unknown) => heard.push(JSON.parse(JSON.stringify(safe))));
+    wb.setFullscreen();
+    assert.equal(wb.fullscreen, false);
+    assert.equal(variables(), "0px 0px 0px 0px 0px 0px");
+    await wb.ready;
+    await Promise.resolve();
+    assert.equal(wb.fullscreen, true);
+    assert.equal(variables(), "73px 69px 61px 29px 56px 61px");
+    env["--wb-preview-bottom"] = "21px";
+    resize();
+    resize();
+    assert.equal(variables(), "73px 69px 82px 29px 56px 61px");
+    wb.setFullscreen(false);
+    await Promise.resolve();
+    assert.equal(wb.fullscreen, false);
+    assert.deepEqual(heard, [
+      { top: 73, right: 69, bottom: 61, left: 29, bars: { top: 56, bottom: 61 } },
+      { top: 73, right: 69, bottom: 82, left: 29, bars: { top: 56, bottom: 61 } },
+      { top: 0, right: 0, bottom: 0, left: 0, bars: { top: 0, bottom: 0 } },
+    ]);
+    assert.equal(variables(), "0px 0px 0px 0px 0px 0px");
   });
 
   const def: worldLib.WorldDef = {

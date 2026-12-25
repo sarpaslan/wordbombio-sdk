@@ -130,6 +130,14 @@ interface WbInsets {
   readonly bottom: number;
 }
 
+interface WbSafe {
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly bars: { readonly top: number; readonly bottom: number };
+}
+
 type WbOptionValues = Readonly<Record<string, string | number | boolean>>;
 
 interface WbEvents<State, View, Options = WbOptionValues> {
@@ -146,6 +154,7 @@ interface WbEvents<State, View, Options = WbOptionValues> {
   chatfocus: [focused: boolean];
   chatopen: [opened: boolean];
   insets: [insets: WbInsets];
+  safe: [safe: WbSafe];
   keys: [keys: Readonly<Record<string, string>>];
   event: [name: string, data: unknown];
   verdict: [verdict: WbVerdict];
@@ -168,6 +177,8 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   readonly focused: boolean;
   readonly chat: WbChat;
   readonly insets: WbInsets;
+  readonly fullscreen: boolean;
+  readonly safe: WbSafe;
   readonly keys: Readonly<Record<string, string>>;
   readonly options: Readonly<Options>;
   readonly app: WbApp | null;
@@ -191,6 +202,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   stopLoop(name: string): void;
   loadSound(path: string): Promise<void>;
   setButtons(buttons: readonly WbButton[]): void;
+  setFullscreen(on?: boolean): void;
   alert(options: string | WbAlert): Promise<void>;
   confirm(options: string | WbConfirm): Promise<boolean>;
   ask(options: string | WbAsk): Promise<boolean | null>;

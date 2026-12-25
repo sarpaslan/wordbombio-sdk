@@ -47,6 +47,9 @@ export async function typedClient(): Promise<number> {
   wb.chat.setKey(undefined, () => wb.chat.close());
   wb.on("chatopen", (opened) => (opened ? wb.chat.close() : wb.chat.open()));
   wb.on("insets", ({ top, bottom }) => top + bottom + wb.insets.bottom);
+  wb.setFullscreen();
+  wb.setFullscreen(!wb.fullscreen);
+  wb.on("safe", ({ top, right, bottom, left, bars }) => top + right + bottom + left - bars.top - bars.bottom + wb.safe.bars.bottom);
   const said: "sent" | "slow" | "refused" = await wb.chat.send("on my way");
   if (said === "sent" && wb.chat.opened) wb.chat.close();
   if (wb.chat.available && !wb.chat.focused && !wb.chat.focus()) wb.chat.blur();

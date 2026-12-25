@@ -2,6 +2,14 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- `wb.setFullscreen()` makes a mode's page cover the whole game area, under Word Bomb's top and bottom bar too. The bars lose their background, and their buttons stay on top and keep working. `wb.fullscreen` says whether it's on.
+- `wb.safe` and the `safe` event: how much of each edge of your page a notch, Discord's buttons or Word Bomb's bars cover, also as the CSS variables `--wb-safe-top`, `--wb-safe-right`, `--wb-safe-bottom`, `--wb-safe-left`, `--wb-bar-top` and `--wb-bar-bottom`.
+- The preview has them too, and `?safe=top,right,bottom,left` in its address adds a phone's safe area.
+
 ## 5.16.1 - 2026-12-25
 
 ### Added

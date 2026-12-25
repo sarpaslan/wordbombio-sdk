@@ -215,6 +215,27 @@ const current = {
   chatfocus: () => [chat.focused],
   chatopen: () => [chat.opened],
   insets: () => [wb.insets],
+  safe: () => [wb.safe],
+};
+const SIDES = ["top", "right", "bottom", "left"];
+const safeOf = (sides, top, bottom) => Object.freeze({ top: sides[0] + top, right: sides[1], bottom: sides[2] + bottom, left: sides[3], bars: Object.freeze({ top, bottom }) });
+let phone = () => [0, 0, 0, 0];
+let wantFull = false;
+const setSafeStyles = () => {
+  const style = document.documentElement.style;
+  for (const side of SIDES) style.setProperty("--wb-safe-" + side, wb.safe[side] + "px");
+  for (const side of ["top", "bottom"]) style.setProperty("--wb-bar-" + side, wb.safe.bars[side] + "px");
+};
+const updateSafe = () => {
+  const safe = wantFull ? safeOf(phone(), 56, 61) : safeOf([0, 0, 0, 0], 0, 0);
+  if (SIDES.every((side) => safe[side] === wb.safe[side])) return;
+  wb.fullscreen = wantFull;
+  wb.safe = safe;
+  if (typeof document !== "undefined") {
+    setSafeStyles();
+    showBar();
+  }
+  emit("safe", safe);
 };
 const typing = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
 const REPLIES = ["on my way", "wait for me", "nice one", "😂", "this way, up the stairs on the left"];
@@ -263,7 +284,7 @@ const makeChat = () => {
   const box = document.createElement("input");
   box.placeholder = "Room chat (preview)";
   box.maxLength = 255;
-  box.style.cssText = "position:fixed;right:8px;bottom:48px;width:min(320px,calc(100vw - 16px));box-sizing:border-box;padding:8px 10px;border:2px solid #47f;border-radius:8px;outline:0;background:#111;color:#fff;font:14px system-ui,sans-serif;z-index:2147483647";
+  box.style.cssText = "position:fixed;right:calc(var(--wb-safe-right) + 8px);bottom:max(48px,calc(var(--wb-safe-bottom) + 8px));width:min(320px,calc(100vw - 16px));box-sizing:border-box;padding:8px 10px;border:2px solid #47f;border-radius:8px;outline:0;background:#111;color:#fff;font:14px system-ui,sans-serif;z-index:2147483647";
   let held = "";
   const key = (e) => {
     if (e.isComposing) return;
@@ -497,6 +518,8 @@ const wb = {
   focused: typeof document === "undefined" || document.hasFocus(),
   chat,
   insets: Object.freeze({ top: 0, bottom: 0 }),
+  fullscreen: false,
+  safe: safeOf([0, 0, 0, 0], 0, 0),
   me: roster[0],
   players: Object.freeze(roster),
   state: null,
@@ -702,6 +725,11 @@ const wb = {
     await soundBuffer(soundUrl(name));
   },
   setButtons(buttons) { bar(buttons); },
+  setFullscreen(on = true) {
+    if (typeof on !== "boolean") throw new TypeError("wb.setFullscreen takes true or false");
+    wantFull = on;
+    wb.ready.then(updateSafe);
+  },
   alert(o) { window.alert(textOf("alert", o)); return Promise.resolve(); },
   confirm(o) { return Promise.resolve(window.confirm(textOf("confirm", o))); },
   ask(o) { const text = textOf("ask", o); checkAsk(o); console.info("[preview] wb.ask", text); return Promise.resolve(null); },
@@ -750,6 +778,7 @@ const buttonOf = (raw, ids, keys, inMenu) => {
   b.menu = menu.map((entry) => buttonOf(entry, ids, keys, true));
   return b;
 };
+let topEl = null;
 let barEl = null;
 let barItems = [];
 let keyed = new Map();
@@ -788,7 +817,7 @@ const buttonEl = (b) => {
   const el = document.createElement("button");
   el.type = "button";
   el.title = b.label;
-  el.style.cssText = "display:flex;align-items:center;gap:4px;padding:4px 8px;border:0;border-radius:6px;cursor:pointer;color:#fff";
+  el.style.cssText = "pointer-events:auto;display:flex;align-items:center;gap:4px;padding:4px 8px;border:0;border-radius:6px;cursor:pointer;color:#fff";
   if (b.icon && b.icon.src) {
     const img = document.createElement("img");
     img.src = b.icon.src;
@@ -813,16 +842,35 @@ const drawMenu = () => {
     return;
   }
   const r = b.el.getBoundingClientRect();
-  menuEl = panel("flex-direction:column;background:rgba(0,0,0,.8);border-radius:6px;bottom:" + (innerHeight - r.top + 4) + "px;left:" + r.left + "px");
+  menuEl = panel("flex-direction:column;background:rgba(0,0,0,.8);border-radius:6px;bottom:" + (innerHeight - r.top + 4) + "px;" + (wb.fullscreen ? "right:" + (innerWidth - r.right) : "left:" + r.left) + "px");
   menuEl.setAttribute("data-wb-preview-menu", "");
   menuEl.append(...b.menu.map(buttonEl));
 };
+const standIn = (width, after = "0") => {
+  const el = document.createElement("div");
+  el.title = "Word Bomb's own buttons";
+  el.style.cssText = "pointer-events:auto;box-sizing:border-box;height:40px;border:2px dashed #fff;border-radius:8px;background:rgba(0,0,0,.4);opacity:.6;width:" + width + "px;margin-right:" + after;
+  return el;
+};
+const OVER = "box-sizing:border-box;align-items:center;left:var(--wb-safe-left);right:var(--wb-safe-right);";
 const drawBar = () => {
   if (!document.body) return;
-  barEl ||= panel("left:0;right:0;bottom:0;justify-content:center;background:rgba(0,0,0,.6)");
-  barEl.style.display = barItems.length ? "flex" : "none";
-  barEl.replaceChildren(...barItems.map(buttonEl));
+  const full = wb.fullscreen;
+  if (full && !topEl) {
+    topEl = panel(OVER + "pointer-events:none;top:calc(var(--wb-safe-top) - var(--wb-bar-top));height:var(--wb-bar-top)");
+    topEl.append(standIn(228, "auto"), standIn(118));
+  }
+  if (topEl) topEl.style.display = full ? "flex" : "none";
+  barEl ||= panel(OVER + "bottom:calc(var(--wb-safe-bottom) - var(--wb-bar-bottom))");
+  Object.assign(barEl.style, full ? { height: "var(--wb-bar-bottom)", justifyContent: "flex-end", background: "none", pointerEvents: "none" } : { height: "", justifyContent: "center", background: "rgba(0,0,0,.6)", pointerEvents: "" });
+  barEl.style.display = full || barItems.length ? "flex" : "none";
+  const buttons = barItems.map(buttonEl);
+  barEl.replaceChildren(...(full ? [standIn(85, "auto"), ...buttons, standIn(40)] : buttons));
   drawMenu();
+};
+const showBar = () => {
+  if (document.body) drawBar();
+  else document.addEventListener("DOMContentLoaded", drawBar, { once: true });
 };
 const bar = (list) => {
   if (!Array.isArray(list) || list.length > 12) throw new RangeError("wb.setButtons takes an array of at most 12 buttons");
@@ -830,9 +878,7 @@ const bar = (list) => {
   const keys = new Map();
   barItems = list.map((raw) => buttonOf(raw, ids, keys, false));
   keyed = keys;
-  if (typeof document === "undefined") return;
-  if (document.body) drawBar();
-  else document.addEventListener("DOMContentLoaded", drawBar, { once: true });
+  if (typeof document !== "undefined") showBar();
 };
 if (typeof document !== "undefined") {
   const noStorage = () => { throw new DOMException("a room gives your page no cookies or storage, so the preview has none either", "SecurityError"); };
@@ -909,6 +955,18 @@ if (typeof document !== "undefined") {
     emit("insets", wb.insets);
   };
   if (viewport) for (const name of ["resize", "scroll"]) viewport.addEventListener(name, inset);
+  const root = document.documentElement;
+  setSafeStyles();
+  for (const side of SIDES) root.style.setProperty("--wb-preview-" + side, "env(safe-area-inset-" + side + ", 0px)");
+  const asked = new URLSearchParams(location.search).get("safe") ?? "0,0,0,0";
+  const given = /^\\d{1,3}(,\\d{1,3}){3}$/.test(asked);
+  if (!given) console.warn("[preview] ?safe is top,right,bottom,left in CSS pixels, like ?safe=17,69,0,29");
+  const added = given ? asked.split(",").map(Number) : [0, 0, 0, 0];
+  phone = () => {
+    const style = getComputedStyle(root);
+    return SIDES.map((side, i) => added[i] + (Math.round(parseFloat(style.getPropertyValue("--wb-preview-" + side))) || 0));
+  };
+  addEventListener("resize", updateSafe);
 }
 wb.ready = Promise.resolve().then(() => {
   isReady = true;
