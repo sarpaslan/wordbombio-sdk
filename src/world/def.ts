@@ -45,6 +45,7 @@ export interface Spec {
   up: number;
   unit: number;
   wide: boolean;
+  drawn: boolean;
   buttons: InputSpec[];
   inputs: InputSpec[];
   inputSize: number;
@@ -172,6 +173,7 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
     up,
     unit,
     wide,
+    drawn: def.reads === "drawn",
     buttons,
     inputs,
     inputSize,
@@ -194,6 +196,7 @@ export function doubts<D>(def: WorldDef<D>): string[] {
     if (v !== undefined && !(typeof v === "number" && v > 0)) out.push(`${name} is ${String(v)}, not a number above 0, so ${instead}`);
   };
   if (def.axes !== undefined && !["xy", "xz", "xyz"].includes(def.axes)) out.push(`axes is ${JSON.stringify(def.axes)}, not "xy", "xz" or "xyz", so the world runs in "xz"`);
+  if (def.reads !== undefined && def.reads !== "fresh" && def.reads !== "drawn") out.push(`reads is ${JSON.stringify(def.reads)}, not "fresh" or "drawn", so it's "fresh"`);
   range("tick", def.tick, 20, 60, 30);
   range("rate", def.rate, 1, 30, 10);
   range("up", def.up, 1, 30, 10);
@@ -458,6 +461,12 @@ export function settle(e: Ent, kind: KindSpec): string {
 
 export function sameValues(a: Float64Array, b: Float64Array, size: number): boolean {
   for (let i = 0; i < size; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+export function untouched(view: Ent, k: KindSpec, orig: Float64Array): boolean {
+  const { keys } = k;
+  for (let i = 0; i < keys.length; i++) if (view[keys[i] ?? ""] !== orig[i]) return false;
   return true;
 }
 

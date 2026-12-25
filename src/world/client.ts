@@ -39,6 +39,7 @@ import {
   decodeInput,
   makeEnt,
   makeInput,
+  int32,
   LATE_MS,
   makeSpec,
   neutral,
@@ -58,6 +59,7 @@ import {
   sameValues,
   settle,
   turnTo,
+  untouched,
   writeExact as writeKey,
   writeField,
   writeQ,
@@ -1290,7 +1292,7 @@ class Client<D> implements ClientWorld<D> {
       }
     }
     const size = this.spec.inputSize;
-    const picture = this.clockTick(now) - (this.marginMs + this.trailing(dt)) / stepMs;
+    const picture = this.clockTick(now) - (this.marginMs + (this.spec.drawn ? this.trailing(dt) : 0)) / stepMs;
     if (picture > this.picture) this.picture = picture;
     const back = Number.isFinite(this.picture) ? Math.max(0, Math.min(255, Math.round(this.seen - this.picture))) : 0;
     for (let s = 0; s < steps; s++) {
@@ -1490,6 +1492,7 @@ class Client<D> implements ClientWorld<D> {
       if (!v) continue;
       const c = v.c;
       const k = c.kind;
+      if (v.view.parent === v.parent && untouched(v.view, k, v.orig)) continue;
       settle(v.view, k);
       readValues(v.view, k, this.after);
       const n = 3 + k.fields.length;
@@ -1706,10 +1709,17 @@ class Client<D> implements ClientWorld<D> {
       }
       if (c.held.length > 0) call.moving = true;
     }
-    for (let i = 0; i < k.size; i++) view[k.keys[i] ?? ""] = i < n ? (vals[i] ?? 0) : 0;
-    if (k.computed) this.compute(view, k, call.tick);
-    settle(view, k);
-    readValues(view, k, entry.orig);
+    const { keys, ints } = k;
+    const { orig } = entry;
+    for (let i = 0; i < keys.length; i++) {
+      const v = i < n ? (vals[i] ?? 0) : 0;
+      view[keys[i] ?? ""] = orig[i] = ints[i] ? int32(v) : Math.fround(v);
+    }
+    if (k.computed) {
+      this.compute(view, k, call.tick);
+      settle(view, k);
+      readValues(view, k, orig);
+    }
     entry.parent = view.parent;
     entry.serial = call.serial;
     call.list[call.count++] = entry;
@@ -2053,7 +2063,7 @@ class Client<D> implements ClientWorld<D> {
       for (const f of k.fields) out.fields[f.name] = numValue(c.me[f.name]);
     } else {
       c.ride += ((c.under === frameId ? 1 : 0) - c.ride) * (1 - this.glideKeep);
-      const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs + c.ride * c.clock.behind();
+      const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs + c.ride * ((this.spec.drawn ? 0 : REMOTE_SMOOTH_MS) + c.clock.behind());
       let at = drawAt > -Infinity ? drawAt / this.spec.stepMs : out.tick;
       if (k.computed) at = this.drawnTick() + 1;
       let src = 0;

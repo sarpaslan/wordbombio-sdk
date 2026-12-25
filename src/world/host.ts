@@ -58,6 +58,7 @@ import {
   sameValues,
   settle,
   STALL_MS,
+  untouched,
   writeExact as writeKey,
   writeField,
   writeQ,
@@ -2144,12 +2145,6 @@ function hold(h: HEnt, sid: string, place: boolean, bits: number): void {
     o.bits &= ~bits;
     return o.place || o.bits !== 0;
   }));
-}
-
-function untouched(view: Ent, k: KindSpec, orig: Float64Array): boolean {
-  const { keys } = k;
-  for (let i = 0; i < keys.length; i++) if (view[keys[i] ?? ""] !== orig[i]) return false;
-  return true;
 }
 
 function zoneKey(zones: readonly number[]): string {

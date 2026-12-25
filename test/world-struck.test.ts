@@ -80,13 +80,14 @@ describe("a field a step changes on something that moves", () => {
 });
 
 describe("what a step reads", () => {
-  for (const [rate, frame] of [[10, 16], [15, 33], [30, 16]] as const) {
-    it(`is where the player sees something that moves, at ${rate} updates a second and ${frame} ms a frame`, () => {
+  for (const [rate, frame, reads] of [[10, 16, "drawn"], [15, 33, "drawn"], [30, 16, "drawn"], [10, 16, "fresh"], [30, 16, undefined]] as const) {
+    it(`is ${reads === "drawn" ? "where" : "a little ahead of where"} the player sees something that moves, at ${rate} updates a second and ${frame} ms a frame`, () => {
       let read: number | null = null;
       const def: WorldDef = {
         axes: "xz",
         tick: 30,
         rate,
+        reads,
         input: { fire: "button" },
         kinds: {
           eye: {
@@ -118,8 +119,9 @@ describe("what a step reads", () => {
       gaps.sort((p, q) => p - q);
       const middle = gaps[gaps.length >> 1] ?? 1;
       assert.ok(gaps.length > 30);
-      assert.ok(Math.abs(middle) < 0.07, `usually ${middle.toFixed(2)} apart`);
-      assert.ok(Math.max(...gaps.map(Math.abs)) < 0.2, `up to ${Math.max(...gaps.map(Math.abs)).toFixed(2)} apart`);
+      const ahead = reads === "drawn" ? 0 : 0.2;
+      assert.ok(Math.abs(middle + ahead) < 0.07, `usually ${middle.toFixed(2)} apart`);
+      assert.ok(Math.max(...gaps.map((gap) => Math.abs(gap + ahead))) < 0.2, `up to ${Math.max(...gaps.map(Math.abs)).toFixed(2)} apart`);
     });
   }
 });

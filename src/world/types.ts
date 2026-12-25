@@ -82,6 +82,7 @@ export interface WorldDef<D = unknown> {
   up?: number;
   unit?: number;
   size?: number;
+  reads?: "fresh" | "drawn";
   input?: Record<string, InputType>;
   cues?: readonly string[];
   kinds: Record<string, KindDef<D>>;

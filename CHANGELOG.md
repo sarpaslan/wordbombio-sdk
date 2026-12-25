@@ -2,6 +2,20 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- A world's `reads` picks where a `step` reads other moving entities: `"fresh"` (the default), about 0.05 seconds ahead of the picture, or `"drawn"`, exactly where the player sees them.
+
+### Changed
+
+- A `step` reads others about 0.05 seconds ahead of the picture again, as before 5.16.0. Reading them as late as they are drawn made bodies that push, stack or queue climb onto each other. A game where players aim sets `reads: "drawn"` to keep the hits of 5.16.0.
+
+### Fixed
+
+- A page makes about a third less garbage a frame when a `step` looks at many entities.
+
 ## 5.16.0 - 2026-12-25
 
 ### Added
