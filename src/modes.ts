@@ -31,6 +31,7 @@ const GRACE_MS = 60000;
 const PUBLISH_RETRY_MS = 1000;
 const PUBLISH_RETRY_MAX = 60000;
 const MODE_OFF_MS = 60000;
+const HEAD_BYTES = 64;
 const KEEP_GAP_MS = 2200;
 const KEPT_WAIT_MS = 500;
 const KEPT_LATE_MS = 100;
@@ -662,9 +663,9 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     return this.deliver(room, frame, charge, now) === "sent";
   }
 
-  private fitsWhole(bytes: number, frames: number, to: readonly string[] | null): Fit {
+  private fitsWhole(bytes: number, frames: number, to: readonly string[] | null, reserve: boolean): Fit {
     const { limits, budget } = this.ctx.link;
-    if (!limits) return "later";
+    if (!limits) return "busy";
     const now = this.ctx.clock.now();
     const room = this.roomBudget(limits);
     const seats = to?.map((sid) => this.seat(room, sid));
@@ -673,8 +674,9 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       : [[room.bytes, bytes], [room.byteFrames, frames]];
     if (!windows.every(([w, cost]) => w.holds(cost))) return "never";
     const open = windows.map(([w, cost]) => w.fitsWhole(cost, now)).every(Boolean);
-    const sends = seats ? seats.length : this.roster.size;
-    return open && budget.fits(bytes, now, bytes * sends, frames * sends) ? "now" : "later";
+    if (reserve) for (const [w, cost] of windows) w.reserve(open ? 0 : cost, now);
+    const free = budget.fitsWhole(bytes + frames * HEAD_BYTES, frames, now, seats ? seats.length : this.roster.size, reserve);
+    return !open ? "later" : free ? "now" : "busy";
   }
 
   private stash(body: Uint8Array): void {
@@ -705,7 +707,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     const port: HostPort = {
       now: () => this.ctx.clock.now(),
       send: (data, to) => this.pushBytes(data, to ?? null),
-      fits: (bytes, frames, to) => this.fitsWhole(bytes, frames, to ?? null),
+      fits: (bytes, frames, to, reserve) => this.fitsWhole(bytes, frames, to ?? null, reserve === true),
       keep: (data) => this.stash(data),
       kept: () => this.keptBytes,
       limits: () => {

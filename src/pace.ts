@@ -17,7 +17,8 @@ export class Window {
   private low: Window | null = null;
   private tightAt = Number.NEGATIVE_INFINITY;
   private wantAt = Number.NEGATIVE_INFINITY;
-  private wholeAt = Number.NEGATIVE_INFINITY;
+  private due = 0;
+  private dueAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     private max: number,
@@ -35,8 +36,7 @@ export class Window {
 
   fits(cost: number, now: number): boolean {
     this.prune(now);
-    const kept = now - this.wantAt < this.ms ? Math.max(0, this.max * LOW_LEAST - (this.low?.total(now) ?? 0)) : 0;
-    const fits = this.sum + cost + kept <= this.max || this.empty();
+    const fits = this.sum + cost + this.kept(this.waiting(now), now) + this.waiting(now) <= this.max || this.empty();
     if (!fits) this.tightAt = now;
     return fits;
   }
@@ -47,22 +47,37 @@ export class Window {
 
   fitsWhole(cost: number, now: number): boolean {
     this.prune(now);
-    const fits = this.sum + cost <= this.max;
-    if (fits) this.wantAt = Number.NEGATIVE_INFINITY;
-    else this.tightAt = this.wholeAt = now;
+    const fits = this.sum + cost + this.kept(cost, now) <= this.max || this.empty();
+    if (!fits) this.tightAt = now;
     return fits;
   }
 
+  reserve(cost: number, now: number): void {
+    this.due = cost;
+    this.dueAt = now;
+  }
+
   fitsLow(cost: number, now: number, own = LOW_OWN): boolean {
-    if (now - this.wholeAt < this.ms) return false;
     this.prune(now);
     const low = (this.low?.total(now) ?? 0) + cost;
     const fits = this.sum + cost <= this.max || this.empty();
-    if (low <= this.max * LOW_LEAST) {
+    if (low <= this.share(this.waiting(now))) {
       if (!fits) this.wantAt = now;
       return fits;
     }
     return fits && low <= this.max * own && now - this.tightAt >= this.ms && this.sum + cost <= this.max * LOW_MOST;
+  }
+
+  waiting(now: number): number {
+    return now - this.dueAt < this.ms ? this.due : 0;
+  }
+
+  private share(whole: number): number {
+    return Math.min(this.max * LOW_LEAST, this.max - whole);
+  }
+
+  private kept(whole: number, now: number): number {
+    return now - this.wantAt < this.ms ? Math.max(0, this.share(whole) - (this.low?.total(now) ?? 0)) : 0;
   }
 
   countLow(cost: number, now: number): void {
@@ -141,6 +156,14 @@ export class AppBudget {
     if (!this.frames || !this.bytes || !this.egress || !this.sends) return true;
     if (!this.frames.fits(this.held ? 2 : 1, now) || !this.bytes.fits(cost + this.held, now)) return false;
     return sends === 0 || (this.egress.fits(out, now) && this.sends.fits(sends, now));
+  }
+
+  fitsWhole(cost: number, frames: number, now: number, sends: number, reserve: boolean): boolean {
+    if (!this.frames || !this.bytes || !this.egress || !this.sends) return true;
+    const windows: [Window, number][] = [[this.frames, this.held ? frames + 1 : frames], [this.bytes, cost + this.held], [this.egress, cost * sends], [this.sends, frames * sends]];
+    const fits = windows.map(([w, size]) => w.fitsWhole(size, now)).every(Boolean);
+    if (reserve) for (const [w, size] of windows) if (size >= w.waiting(now)) w.reserve(fits ? 0 : size, now);
+    return fits;
   }
 
   fitsLow(cost: number, now: number, out: number, sends: number): boolean {

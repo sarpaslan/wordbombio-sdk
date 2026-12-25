@@ -12,6 +12,10 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 - The preview starts your mode again when a linked `@wordbombio/sdk` is built again, and refuses to start when another program has its port on `localhost`.
 - `createTestGame` players take a `userId`, so a test can have someone leave and come back.
 
+### Fixed
+
+- A player who came back, lost a frame or changed zone while much of a zoned world was moving could wait many seconds for the whole world, or for ever. It goes out within about a second now, also when your other rooms send nearly all your application may.
+
 ## 5.18.1 - 2026-12-26
 
 ### Changed

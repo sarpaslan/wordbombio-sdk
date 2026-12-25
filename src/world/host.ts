@@ -174,6 +174,7 @@ interface Player {
   askAt: number;
   syncAt: number;
   needSync: boolean;
+  waits: boolean;
   owed: boolean;
   synced: boolean;
   stale: boolean;
@@ -411,6 +412,7 @@ class Host<D> implements HostWorld<D> {
       askAt: -Infinity,
       syncAt: -Infinity,
       needSync: false,
+      waits: false,
       owed: false,
       synced: false,
       stale: false,
@@ -793,8 +795,9 @@ class Host<D> implements HostWorld<D> {
   private sendPayload(payload: Uint8Array, to?: readonly string[], p?: Player): boolean {
     const frames = chunk(payload, this.limits().bytes, this.partSet);
     const lane = p ?? this;
-    const fit = frames.length > 1 ? (this.port.fits?.(frames.reduce((sum, f) => sum + f.length, 0), frames.length, to) ?? "now") : "now";
-    if (fit === "never") this.stuck(lane, payload.length);
+    const fit = (frames.length > 1 || p) && this.port.fits ? this.port.fits(frames.reduce((sum, f) => sum + f.length, 0), frames.length, to, p !== undefined) : "now";
+    if (p) p.waits = fit === "later";
+    if (fit === "never" || (p && fit === "later")) this.stuck(lane, payload.length);
     if (fit !== "now" || frames.length === 0 || !this.take(frames.length, to, p)) return false;
     if (frames.length > 1) this.partSet = (this.partSet + 1) & 255;
     for (const f of frames) {
@@ -1582,7 +1585,7 @@ class Host<D> implements HostWorld<D> {
   }
 
   private reach(aud: Audience): string[] | undefined {
-    return aud.sids.size === this.players.size ? undefined : [...aud.sids];
+    return aud.sids.size === this.players.size ? undefined : [...aud.sids].filter((sid) => !this.players.get(sid)?.waits);
   }
 
   private echo(aud: Audience, now: number): void {
@@ -1590,7 +1593,8 @@ class Host<D> implements HostWorld<D> {
     w.u8(DOWN_DELTA);
     w.u8(aud.n + 1);
     w.u16(this.tick);
-    if (this.sendPayload(w.finish(), this.reach(aud))) {
+    const to = this.reach(aud);
+    if (to?.length !== 0 && this.sendPayload(w.finish(), to)) {
       aud.n = (aud.n + 1) & 255;
       aud.echoGap = Math.min(ECHO_MAX, aud.echoGap * 2);
     }
@@ -1856,8 +1860,11 @@ class Host<D> implements HostWorld<D> {
       before.push(aud.known);
       const built = deltas[i];
       if (!built) return;
-      if (this.sendPayload(built.payload, this.reach(aud))) sent++;
-      else refused.push(aud);
+      const to = this.reach(aud);
+      if (to?.length !== 0) {
+        if (this.sendPayload(built.payload, to)) sent++;
+        else refused.push(aud);
+      }
       aud.n = (aud.n + 1) & 255;
       aud.known = built.known;
       aud.echoGap = ECHO_MS;
