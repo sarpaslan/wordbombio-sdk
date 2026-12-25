@@ -424,6 +424,7 @@ const makeGame = (world, half) => {
     language: wb.language,
     languages: Object.freeze([...new Set([...players.values()].map((p) => p.language))].sort()),
     players,
+    get seated() { return [...players.values()].filter((p) => !p.spectating); },
     options: Object.freeze({}),
     used: new Set(),
     started: true,

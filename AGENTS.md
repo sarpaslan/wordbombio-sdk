@@ -436,7 +436,7 @@ Before a planned game server restart the bot hears `server.restart` with the tim
 The game lives in its own module, `mode.ts`, so tests can import it without connecting (see Testing a mode):
 
 ```ts
-import { WordBombError, type HostedGame } from "@wordbombio/sdk";
+import type { HostedGame } from "@wordbombio/sdk";
 
 export interface State { scores: Record<string, number>; bonus: string; endsAt: number }
 export interface View { typed: string }
@@ -454,13 +454,9 @@ export const options = {
 type Game = HostedGame<State, View, typeof options>;
 
 const LETTERS = "ABCDEFGHIJKLMNOPRSTUW";
-const PASSING = new Set(["GAME_SERVER_DOWN", "RATE_LIMITED", "TIMEOUT"]);
 const randomLetter = () => LETTERS[Math.floor(Math.random() * LETTERS.length)] ?? "A";
 const ranking = (game: Game) =>
-  [...game.players.values()]
-    .filter((player) => !player.spectating)
-    .map((player) => player.sid)
-    .sort((a, b) => (game.state.scores[b] ?? 0) - (game.state.scores[a] ?? 0));
+  game.seated.map((player) => player.sid).sort((a, b) => (game.state.scores[b] ?? 0) - (game.state.scores[a] ?? 0));
 
 export function handler(game: Game): void {
   if (!game.resumed || !game.started) game.state = { scores: {}, bonus: "", endsAt: 0 };
@@ -477,13 +473,9 @@ export function handler(game: Game): void {
       game.state.bonus = game.options.bonus === "on" ? randomLetter() : "";
       game.state.scores = Object.fromEntries([...game.players.keys()].map((sid) => [sid, 0]));
     }
-    const signal = game.signal;
     const finish = () => {
       const ranked = ranking(game);
-      const ending = ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
-      ending.catch((e) => {
-        if (!signal.aborted && e instanceof WordBombError && PASSING.has(e.code)) game.after(3_000, finish);
-      });
+      return ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
     };
     if (game.options.bonus === "on") {
       game.every(10_000, () => {
@@ -522,8 +514,8 @@ This is the safe shape for any mode:
 - Set the initial state unless the game is resumed in the middle of a match (`!game.resumed || !game.started`). A restarted process then carries on from the state the server kept, and one that comes back between matches starts clean instead of reusing an old deadline.
 - Set up each player on `join` without overwriting what's there (`??=`). `join` also fires for everyone already in the room when the game opens.
 - Start match timers on `start`, and read `game.options` there: hosts change options only between matches. Reset what belongs to one match only when no deadline is set yet. Timers stop by themselves with the match; `start` also fires for a game that opens mid-match, and then the deadline kept in state (`endsAt`) is still set, so the match carries on instead of starting over.
-- Rank only players who aren't spectating, and refuse a word already in `game.used`.
-- End with a retry: `game.end` can fail for a moment (`GAME_SERVER_DOWN`, `RATE_LIMITED`, `TIMEOUT`), so try again a few seconds later while the match is still on. Keep the `game.signal` you had when the match started for that check, because a stop replaces it with a fresh one. Retry only those three codes, since any other error comes back every time, and call `abort()` when nobody is left to rank: an empty ranking is `INVALID` unless `outcome` is `"loss"`. A retry after an end that did land (the answer was lost) gets `INVALID`, because no match is running, which ends the loop.
+- Rank only the players in `game.seated`, and refuse a word already in `game.used`.
+- Return the promise of `game.end` from the timer or listener that ends the match, so an error in your result reaches `bot.on("error")`. An end that doesn't get through is tried again by itself (see `end` below). Call `abort()` when nobody is left to rank: an empty ranking is `INVALID` unless `outcome` is `"loss"`.
 
 `bot.mode(def, handler)`:
 - `def` is `{ client, watch, syncMs, options, world, avatars, lateJoin, files }`. `client` is your web client's folder, as a path or a file URL; resolve it from your module as above, so it doesn't depend on the folder you start from (see Your client). `watch: true` uploads it again on every change. `syncMs` (50 to 1000, default 100) is how often state, views and events go out. `options` are the settings hosts pick before a match (see Options). `world` is a world definition, which gives every game a real-time world (see Real-time multiplayer). `avatars: true` asks Word Bomb for each player's avatar look (see Real-time multiplayer). `lateJoin: false` keeps late join off from the start (see Late join below). `files` ships more files with your client, a package's browser files for example: it maps a path in your client to a file or folder on disk, as a path or a file URL, like `{ "avatar-toolkit": clientFolder }`, and a folder goes up with everything in it. A path your client already has, or one under `_sdk`, is refused (`INVALID`). They count toward the bundle's limits and aren't watched.
@@ -536,6 +528,7 @@ A `HostedGame` has:
 - `key` (the room's key, the same id a `WatchedRoom` of that room has), `language` (the room's language), `started` (a match is running), `match` (the room's match counter, one higher every time a match starts), `resumed` (see Reconnects) and `isOpen`.
 - `players`: a `ReadonlyMap` of session id to `{ sid, userId, name, language, spectating, guest, look }`, spectators included. `language` is the language that player plays in. `guest` is true for a player who isn't signed in (their `userId` lasts only as long as their guest session, so keep them off anything you store by user). `look` is their avatar code with `avatars: true` (see Avatars), the same one their client gets, and `""` otherwise. Bot accounts can't join App mode rooms, so every player is a person.
 - `languages`: the languages of the players who aren't spectating, sorted and each once, or `[language]` when nobody is seated. Roll prompts for these in a multi-language room.
+- `seated`: the players who aren't spectating, in the order they came in, as a new array on every read.
 - `options`: the room's option values, a frozen object (see Options).
 - `used`: a `Set` of strings the package empties right before `start` fires. Add each word you accept and check `used.has(word)` to refuse repeats, with the submit's `word`, which is already normalized. It lives in memory only, so a resumed game starts with it empty: keep the words in state when a resumed match must remember them.
 - `state`: one plain object everyone in the room sees. Change it in place or assign a new object. Every `syncMs` the package compares it with what it last sent and sends only what changed, so a hundred changes between two ticks go out as one update. It goes out as JSON: `undefined` and functions are dropped, `toJSON` is used, and `NaN` and `Infinity` become `null`. It starts as `{}` (or the last state on a resume), so with a `State` type assign the whole initial state first.
@@ -544,7 +537,7 @@ A `HostedGame` has:
 - `sendBytes(data, { to })` sends a byte frame (a `Uint8Array` or `ArrayBuffer` of 1 to 4,096 bytes) to every player, or only to `to` (as for `emit`). It goes out at once, never parsed or logged by Word Bomb, and the newest frame wins: nothing is resent and a player who missed one doesn't get it later. Clients read them with `wb.on("bytes")`. It's paced like events (60 frames a second per room for frames to everyone, each listed player's 60 frames and 64 KB a second, the room's and the application's bytes, at 80%), except that a frame that doesn't fit right now is dropped and `sendBytes` returns false, instead of waiting. It also returns false when the game is closed, the connection is down, no `to` player is in the room, or the game server is too old for byte frames (`error` says so once). A bad `data` or `to` throws `INVALID`. Byte frames carry numbers: text you pass through them skips Word Bomb's chat filter, which counts as showing players unfiltered text. In a mode with a world, the world owns them: send your own with `world.send` and read them with `world.on("bytes")`, and `sendBytes` throws `INVALID`.
 - `keep(data)` hands Word Bomb up to 16 KB of bytes to keep for the room (a `Uint8Array` or `ArrayBuffer`, else `INVALID`), replacing the last ones. It goes out at once, then at most once per 2.2 seconds, the newest bytes winning, and again after a reconnect or when the server was too busy to take it. They count against the stored game state quota and never reach players. `kept` is what Word Bomb kept when this process lost its games and got them back with `resumed` (see Reconnects), null otherwise. Word Bomb sends it right after the game opens, so in a mode without a world it's set a moment after the handler ran: read `kept` when you need it, not in the handler. A mode with a world waits up to half a second for it, so its world has it before the handler runs. A world keeps its own bytes, so there `keep` throws `INVALID`.
 - `world` is the game's world in a mode with `def.world` (see Real-time multiplayer), and throws `INVALID` in one without.
-- `end({ ranking, outcome, scores })` ends the match with results (see Ending a match). It sends pending state first and resolves once the server took it, after `stop` fired: the room stops the match before it answers, so code after `await game.end()` runs between matches, with `started` false, and timers it sets belong to the next match. Until the room answers the match still runs, so code right after a `game.end()` it doesn't wait for sees `started` true. It throws `NOT_IN_ROOM` on a closed game or a room the server no longer hosts for you, `INVALID` for a result that breaks a rule (before sending) or when no match is running, `RATE_LIMITED` past 2 calls in 5 seconds, `GAME_SERVER_DOWN` when the game connection is down for a moment, and `TIMEOUT` when no answer came within 8 seconds (try again after either).
+- `end({ ranking, outcome, scores })` ends the match with results (see Ending a match). It sends pending state first and resolves once the server took it, after `stop` fired: the room stops the match before it answers, so code after `await game.end()` runs between matches, with `started` false, and timers it sets belong to the next match. Until the room answers the match still runs, so code right after a `game.end()` it doesn't wait for sees `started` true. It throws `NOT_IN_ROOM` on a closed game or a room the server no longer hosts for you, and `INVALID` for a result that breaks a rule (before sending) or when no match is running. When the game connection is down, no answer comes within 8 seconds or you end more than twice in 5 seconds, it tries again every 3 seconds while the same match runs, and so does `abort()`. If you call either again meanwhile, the newest result goes out and the earlier calls settle with it. When the match stops before a try that may have arrived was answered, it resolves.
 - `abort()` ends the match with no winner and no results, with the same errors.
 - `now()` is the shared clock: milliseconds on the same clock players read with `wb.now()`, whatever your machine's clock says. Put deadlines and spawn times in state as `game.now() + ms` and clients count down to them.
 - `after(ms, fn)` runs `fn` once after `ms`, and `every(ms, fn)` every `ms` (at least 1). Each returns a function that cancels it. `signal` is an `AbortSignal` for your own waits and fetches. All of them end when the match stops or the game closes: timers are cleared and `signal` aborts, and after a stop `signal` is a fresh one. Timers set and `signal` read between matches (in the handler, in a `stop` listener, or while the room waits) belong to the next match: they keep going when it starts and end at its stop, so a loop the handler starts once ends with the first match. Start match loops on `start`. Errors in `fn` go to `error`.
@@ -1172,7 +1165,7 @@ In these rooms:
 - **Something in the client doesn't load.** It can only load its own files, by relative URL: no CDNs, fonts or APIs from outside, no nested frames, no navigation (see The sandbox). A mode that navigates or nests a frame stops for that player.
 - **`error` about state, views or events.** The message names the field, the size or the limit. Keep state under 128 KB and each view and event under 32 KB, and put what changes often or belongs to one player in their view.
 - **`RATE_LIMITED` with `status` 4429.** The game connection was closed for a minute for sending too much, too many refused frames, or reconnecting too often. Look for `flush()` or `emit()` in a loop, or a state that changes completely every tick.
-- **`end` throws.** `INVALID` means no match is running (it already ended), or the result breaks a rule, which the message names. `GAME_SERVER_DOWN`, `RATE_LIMITED` and `TIMEOUT` clear up by themselves, so try again a few seconds later.
+- **`end` throws.** `INVALID` means no match is running (it already ended), or the result breaks a rule, which the message names. Moments when the game server can't be reached clear up by themselves: `end` waits and tries again.
 - **`INVALID` about `options` when the process starts.** `bot.mode` or `bot.prompts` names the option and the rule it breaks (see Options), and a set of options over 16,384 bytes says how big it is: shorten labels or translate fewer of them.
 - **No game opens, and `error` says an option label was refused.** Word Bomb's chat filter would change that label. Reword it, or drop that translation, and restart the process.
 - **`ALREADY_RUNNING`.** Another process is running with the same key, maybe one you forgot on another machine or the MCP server. This one tries again every minute and takes over once that one has stopped. Stop one of them.
@@ -1580,7 +1573,7 @@ Everything throws `WordBombError` with a `code` (and `status` and `retryAfterMs`
 | `TURN_LIVE` | A private message couldn't be delivered because its player held the live turn until the window closed. |
 | `WORDS_DOWN` | The server couldn't look words up (answers, counts, the Words API). Try again shortly. |
 | `QUOTA_SPENT` | The application used today's Words API quota for that call (`bot.words`). It resets at 00:00 UTC by Word Bomb's clock, and `retryAfterMs` is the time until then. |
-| `GAME_SERVER_DOWN` | `game.end` or `game.abort` couldn't reach the game server because the application's game connection is down for a moment. Try again shortly. |
+| `GAME_SERVER_DOWN` | `game.end` or `game.abort` couldn't reach the game server and no match was running to try again in. |
 | `RATE_LIMITED` | Too many calls, or the live connection refused a request without saying why. A live connection closed for a minute (4429) throws it too, with `retryAfterMs`. |
 | `JOIN_TOO_FAST` | Too many room joins. |
 | `BOTS_NOT_ALLOWED` | The room doesn't allow bots, or bots are switched off. |

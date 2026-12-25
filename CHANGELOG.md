@@ -2,6 +2,16 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- `game.seated`: the players who aren't spectating.
+
+### Changed
+
+- `game.end` and `game.abort` try again by themselves, every 3 seconds while the match runs, when the game server can't be reached, doesn't answer or asks to slow down. They used to reject with `GAME_SERVER_DOWN`, `TIMEOUT` or `RATE_LIMITED` for you to retry. A retry of your own still works and is no longer needed.
+
 ## 5.17.0 - 2026-12-25
 
 ### Added

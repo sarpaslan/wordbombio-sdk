@@ -32,6 +32,8 @@ const KEEP_GAP_MS = 2200;
 const KEPT_WAIT_MS = 500;
 const DETAILS_MS = 1000;
 const LATE_RETRY_MS = 2000;
+const END_RETRY_MS = 3000;
+const PASSING: ReadonlySet<string> = new Set(["GAME_SERVER_DOWN", "RATE_LIMITED", "TIMEOUT"]);
 const HOLD_MAX = 10_000;
 const OLD_SERVER = "the game server is too old for byte frames, so byte frames, kept bytes and worlds wait until it's updated";
 
@@ -341,6 +343,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private langs: readonly string[];
   private values: OptionValues<O>;
   private running: boolean;
+  private ending: { signal: AbortSignal; sent: Promise<void> } | null = null;
   private matchNo: number;
   private current: object;
   private readonly stateDoc = doc();
@@ -430,6 +433,10 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
 
   get players(): ReadonlyMap<string, HostedPlayer> {
     return this.roster;
+  }
+
+  get seated(): HostedPlayer[] {
+    return [...this.roster.values()].filter((player) => !player.spectating);
   }
 
   get options(): OptionValues<O> {
@@ -551,7 +558,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       if (limits && bytes > limits.eventMax) throw invalid("event data", `is ${bytes} bytes as JSON, the limit is ${limits.eventMax}`);
     }
     if (!this.open || !this.live || !limits) return false;
-    const targets = to ? this.seated(to) : null;
+    const targets = to ? this.present(to) : null;
     if (targets && !targets.length) return false;
     const now = this.ctx.clock.now();
     this.prune(now);
@@ -585,7 +592,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       return false;
     }
     if (body.length < 1 || body.length > limits.byteMax) return false;
-    const targets = to ? this.seated(to) : null;
+    const targets = to ? this.present(to) : null;
     if (targets && (!targets.length || targets.length > limits.targets)) return false;
     const now = this.ctx.clock.now();
     const room = this.roomBudget(limits);
@@ -696,7 +703,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
         done(true);
       };
       const cancel = this.ctx.clock.after(ms, over);
-      if (this.seatedCount() > 1) this.holding = over;
+      if (this.seated.length > 1) this.holding = over;
       const stop = (): void => {
         cancel();
         if (this.holding === over) this.holding = null;
@@ -712,14 +719,8 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (this.live && !this.running) throw refusal(what, "stopped");
   }
 
-  private seatedCount(): number {
-    let n = 0;
-    for (const player of this.roster.values()) if (!player.spectating) n++;
-    return n;
-  }
-
   private hurry(): void {
-    if (this.holding && this.seatedCount() < 2) this.holding();
+    if (this.holding && this.seated.length < 2) this.holding();
   }
 
   async abort(): Promise<void> {
@@ -776,13 +777,48 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     return new WordBombError("NOT_IN_ROOM", `game ${this.key} is closed`);
   }
 
-  private async finish(body: Record<string, unknown>): Promise<void> {
+  private finish(body: Record<string, unknown>): Promise<void> {
+    const { signal } = this.scope;
+    const sent: Promise<void> = this.deliverEnd(body, signal, () => (this.ending?.signal === signal && this.ending.sent !== sent ? this.ending.sent : null));
+    this.ending = { signal, sent };
+    return sent;
+  }
+
+  private async deliverEnd(body: Record<string, unknown>, signal: AbortSignal, newer: () => Promise<void> | null): Promise<void> {
+    const { running } = this;
     if (this.noting) this.sendDetails();
-    this.flush();
-    const reply = await this.ctx.link.request("end", body);
-    if (reply.ok === true) return;
-    const reason = reasonOf(reply);
-    throw reason === "room" && !this.open ? this.gone() : refusal("end", reason);
+    for (let lost = false; ; ) {
+      this.flush();
+      let refused = "";
+      try {
+        const reply = await this.ctx.link.request("end", body);
+        if (reply.ok === true) return;
+        refused = reasonOf(reply);
+        throw refused === "room" && !this.open ? this.gone() : refusal("end", refused);
+      } catch (e) {
+        const code = e instanceof WordBombError ? e.code : "";
+        lost ||= code === "TIMEOUT" || code === "GAME_SERVER_DOWN";
+        if (lost && refused === "stopped") return;
+        if (!running || !PASSING.has(code)) throw e;
+      }
+      if (!signal.aborted) await this.within(END_RETRY_MS);
+      const next = newer();
+      if (next) return next;
+      if (!this.open) throw this.gone();
+      if (!signal.aborted) continue;
+      if (lost) return;
+      throw refusal("end", "stopped");
+    }
+  }
+
+  private within(ms: number): Promise<void> {
+    return new Promise((done) => {
+      const stop = this.owned(() => {
+        cancel();
+        done();
+      });
+      const cancel = this.ctx.clock.after(ms, stop);
+    });
   }
 
   private begin(): void {
@@ -794,7 +830,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (this.running) this.events.fire("start", { game: this });
   }
 
-  private seated(to: readonly string[]): string[] {
+  private present(to: readonly string[]): string[] {
     const out: string[] = [];
     for (const sid of to) if (this.roster.has(sid) && !out.includes(sid)) out.push(sid);
     return out;
@@ -977,7 +1013,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
 
   private syncEvents(now: number, room: RoomBudget): Step {
     for (let next = this.queue[0]; next; next = this.queue[0]) {
-      const to = next.to ? this.seated(next.to) : null;
+      const to = next.to ? this.present(next.to) : null;
       if (to && !to.length) {
         this.queue.shift();
         continue;

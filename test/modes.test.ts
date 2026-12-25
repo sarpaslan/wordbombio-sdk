@@ -752,11 +752,46 @@ describe("HostedGame", () => {
     assert.deepEqual(net.frames("end"), [{ k: "K1", r: ["s2", "s1"] }]);
     await game.abort();
     assert.deepEqual(net.frames("end")[1], { k: "K1", r: [] });
-    net.reply = () => ({ ok: false, reason: "limited" });
-    await assert.rejects(game.end({ ranking: ["s1"] }), { code: "RATE_LIMITED" });
-    await assert.rejects(game.abort(), { code: "RATE_LIMITED" });
     net.reply = () => ({ ok: false, reason: "stopped" });
     await assert.rejects(game.end({ ranking: ["s1"] }), isCode("INVALID", /no match is running/));
+  });
+
+  it("tries an end that didn't get through again until the match stops, with the newest result", async (t) => {
+    const { net, open } = await setup(t);
+    const pass = async (ms: number) => {
+      await settle();
+      for (let at = 0; at < ms; at += 1000) {
+        t.mock.timers.tick(1000);
+        await settle();
+      }
+    };
+    const plain = net.reply;
+    const busy: typeof net.reply = (type, d) => (type === "end" ? { ok: false, reason: "limited" } : plain(type, d));
+    const game = open({ started: true });
+    net.reply = busy;
+    const first = game.end({ ranking: ["s1"] });
+    await pass(4000);
+    const second = game.end({ ranking: ["s2"] });
+    net.reply = plain;
+    await pass(3000);
+    await Promise.all([first, second]);
+    assert.deepEqual(net.frames("end").map((f) => f.r), [["s1"], ["s1"], ["s2"], ["s2"]]);
+
+    net.reply = busy;
+    const late = assert.rejects(game.end({ ranking: ["s1"] }), isCode("INVALID", /no match is running/));
+    await pass(1000);
+    net.push("stop", { k: "K1" });
+    await late;
+
+    net.push("start", { k: "K1" });
+    net.reply = (type, d) => (type === "end" ? null : plain(type, d));
+    const lost = game.end({ ranking: ["s1"] });
+    net.push("stop", { k: "K1" });
+    net.push("start", { k: "K1" });
+    void game.end({ ranking: ["s1"] });
+    await pass(9000);
+    await lost;
+    assert.equal(net.frames("end").length, 7, "a lost answer never ends the next match");
   });
 
   it("sends a co-op outcome and the ranked players' scores", async (t) => {
@@ -1280,13 +1315,9 @@ describe("the AGENTS.md game example", () => {
   type Game = HostedGame<State, View, typeof options>;
 
   const LETTERS = "ABCDEFGHIJKLMNOPRSTUW";
-  const PASSING = new Set(["GAME_SERVER_DOWN", "RATE_LIMITED", "TIMEOUT"]);
   const randomLetter = () => LETTERS[Math.floor(Math.random() * LETTERS.length)] ?? "A";
   const ranking = (game: Game) =>
-    [...game.players.values()]
-      .filter((player) => !player.spectating)
-      .map((player) => player.sid)
-      .sort((a, b) => (game.state.scores[b] ?? 0) - (game.state.scores[a] ?? 0));
+    game.seated.map((player) => player.sid).sort((a, b) => (game.state.scores[b] ?? 0) - (game.state.scores[a] ?? 0));
 
   function handler(game: Game): void {
     if (!game.resumed || !game.started) game.state = { scores: {}, bonus: "", endsAt: 0 };
@@ -1303,13 +1334,9 @@ describe("the AGENTS.md game example", () => {
         game.state.bonus = game.options.bonus === "on" ? randomLetter() : "";
         game.state.scores = Object.fromEntries([...game.players.keys()].map((sid) => [sid, 0]));
       }
-      const signal = game.signal;
       const finish = () => {
         const ranked = ranking(game);
-        const ending = ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
-        ending.catch((e) => {
-          if (!signal.aborted && e instanceof WordBombError && PASSING.has(e.code)) game.after(3_000, finish);
-        });
+        return ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
       };
       if (game.options.bonus === "on") {
         game.every(10_000, () => {
@@ -1482,15 +1509,11 @@ describe("the README game example", () => {
     scores: Record<string, number>;
     endsAt: number;
   }
-  const PASSING = new Set(["GAME_SERVER_DOWN", "RATE_LIMITED", "TIMEOUT"]);
   const options = { seconds: { type: "number", label: "Match length (seconds)", min: 30, max: 180, step: 30, default: 60 } } as const;
   const handler = (game: HostedGame<State, {}, typeof options>) => {
     if (!game.resumed || !game.started) game.state = { scores: {}, endsAt: 0 };
     const ranking = () =>
-      [...game.players.values()]
-        .filter((player) => !player.spectating)
-        .map((player) => player.sid)
-        .sort((a, b) => (game.state.scores[b] ?? 0) - (game.state.scores[a] ?? 0));
+      game.seated.map((player) => player.sid).sort((a, b) => (game.state.scores[b] ?? 0) - (game.state.scores[a] ?? 0));
     game.on("join", ({ player }) => {
       game.state.scores[player.sid] ??= 0;
     });
@@ -1499,13 +1522,9 @@ describe("the README game example", () => {
         game.state.endsAt = game.now() + game.options.seconds * 1000;
         game.state.scores = Object.fromEntries([...game.players.keys()].map((sid) => [sid, 0]));
       }
-      const signal = game.signal;
       const finish = () => {
         const ranked = ranking();
-        const ending = ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
-        ending.catch((e) => {
-          if (!signal.aborted && e instanceof WordBombError && PASSING.has(e.code)) game.after(3_000, finish);
-        });
+        return ranked.length ? game.end({ ranking: ranked, scores: game.state.scores }) : game.abort();
       };
       game.after(Math.max(0, game.state.endsAt - game.now()), finish);
     });
@@ -1544,7 +1563,7 @@ describe("the README game example", () => {
       net.frames("end").filter((f) => f.k === "K2"),
       [{ k: "K2", r: [] }],
     );
-    assert.deepEqual(errors, []);
+    assert.deepEqual(errors.map((e) => (e as WordBombError).code), ["INVALID"]);
   });
 
   it("tries an end that timed out again", async (t) => {
@@ -2096,6 +2115,7 @@ describe("languages, used words and solves", () => {
     const game = open({ locale: "fr-FR", players: [ANN, BOB] });
     assert.deepEqual(game.languages, ["en-US"], "spectators don't count");
     assert.ok(Object.isFrozen(game.languages));
+    assert.deepEqual(game.seated.map((player) => player.sid), ["s1"]);
     const seen: string[] = [];
     game.on("join", ({ player }) => seen.push(`join ${player.sid}`));
     game.on("languages", ({ game: from, languages, previous }) => {
