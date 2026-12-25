@@ -1,4 +1,4 @@
-export const READ_WINDOW = 6;
+export const READ_WINDOW = 8;
 
 const HOP_MS = 300;
 const HOP_ROOM = 1.25;

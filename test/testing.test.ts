@@ -888,6 +888,27 @@ describe("createTestGame with a world", () => {
     t.close();
   });
 
+  it("leaves tick alone, which only the process runs", () => {
+    const def = {
+      axes: "xz",
+      input: { move: "stick" },
+      kinds: {
+        moth: {
+          awake: true,
+          tick(me, w) {
+            me.x = Math.sin(w.tick / 9) * Math.hypot(3, 4) + Math.random() * 0;
+          },
+        },
+      },
+    } satisfies WorldDef;
+    const t = createTestGame((game) => void game.world.spawn("moth", {}), { world: def, players: [{ name: "Ann" }] });
+    t.advance(1000);
+    const moth = t.game.world.all("moth")[0];
+    assert.ok(moth && moth.x !== 0);
+    assert.deepEqual(t.errors, []);
+    t.close();
+  });
+
   it("watches whatever Math.random a test installed, and puts exactly that back", () => {
     const real = Math.random;
     const values: number[] = [];

@@ -34,6 +34,7 @@ import {
 } from "./codec.js";
 import {
   addCue,
+  adds,
   cueTarget,
   decodeInput,
   makeEnt,
@@ -71,7 +72,7 @@ import type { ClientEvents, ClientPort, ClientStats, ClientWorld, Ent, Input, Po
 
 const MISMATCH = "this world's definition differs from the one the app runs: the game was updated, so reload it";
 
-const CLIENT_TRAIL = 16;
+const CLIENT_TRAIL = 32;
 const MAX_STEP_MS = 250;
 const OWN_SMOOTH_MS = 110;
 const REMOTE_SMOOTH_MS = 50;
@@ -106,10 +107,15 @@ const CUE_SETTLE_MS = 250;
 
 interface Held {
   c: number;
+  place: boolean;
+  bits: number;
   vals: Float64Array;
   parent: number | null;
   ackFrame: number;
   answer: { stamp: number; frame: number } | null;
+  reading: boolean;
+  placing: boolean;
+  showing: boolean;
 }
 
 interface CEnt {
@@ -126,8 +132,8 @@ interface CEnt {
   refQ: Int32Array;
   fields: Float64Array;
   cues: { at: number; bits: number; got: number }[];
-  held: Held | null;
-  disp: Held | null;
+  held: Held[];
+  fieldsAt: number;
   me: Ent | null;
   prev: Float64Array;
   err: Float64Array;
@@ -244,6 +250,8 @@ class Client<D> implements ClientWorld<D> {
   private reads = false;
   private glideKeep = 1;
   private smooth = 0;
+  private picture = -Infinity;
+  private fieldLag = 0;
   private lastEffective = -Infinity;
   private lastNews = -Infinity;
   private unackedAt = Infinity;
@@ -399,8 +407,7 @@ class Client<D> implements ClientWorld<D> {
   private readonly up = (id: number): number | null => {
     const c = this.ents.get(id);
     if (!c) return null;
-    const h = c.held;
-    if (h && h.ackFrame < 0) return h.parent;
+    for (const h of c.held) if (h.place && h.ackFrame < 0) return h.parent;
     return c.pred && c.me ? c.me.parent : c.parent;
   };
 
@@ -687,10 +694,11 @@ class Client<D> implements ClientWorld<D> {
       if (span <= GAP_MS && !(c.kind.hop && hopped(c.kind.hop, c.kind.hop.ms * span, far, 0, 0))) c.top = Math.max(c.top * Math.exp(-span / PACE_DECAY_MS), far / span);
     }
     const idle = now - c.heard > GAP_MS;
-    if (ms < c.draw.newest()) {
+    if (idle || ms < c.draw.newest()) {
+      if (ms < c.draw.newest()) c.draw.clear();
       c.clock.reset();
-      c.draw.clear();
-    } else if (idle) c.clock.reset();
+      c.fieldsAt = -Infinity;
+    }
     c.heard = now;
     const late = c.clock.saw(ms, now);
     this.noteLate(late, now);
@@ -771,16 +779,14 @@ class Client<D> implements ClientWorld<D> {
     this.ack = ack;
     if (ack >= Math.max(this.lastEffective, this.lastNews)) this.unackedAt = Infinity;
     for (const c of this.ents.values()) {
-      const h = c.held;
-      if (h && h.ackFrame < 0 && h.c <= ack) {
+      let refused = false;
+      for (const h of c.held) {
+        if (h.ackFrame >= 0 || h.c > ack) continue;
         h.ackFrame = T;
-        const s = touched.get(c.id);
-        if (s) h.answer = s;
-        else {
-          c.held = null;
-          if (c.disp === h) c.disp = null;
-        }
+        h.answer = touched.get(c.id) ?? null;
+        refused ||= h.answer === null;
       }
+      if (refused) c.held = c.held.filter((h) => h.ackFrame < 0 || h.answer !== null);
       if (c.hidden > 0 && c.hidden <= ack) {
         if (c.removeAt === Infinity) {
           c.hidden = 0;
@@ -825,7 +831,7 @@ class Client<D> implements ClientWorld<D> {
       dropped.push(c);
       return;
     }
-    c.removeAt = now + this.marginMs;
+    c.removeAt = now + this.marginMs + this.fieldLag;
   }
 
   private drop(c: CEnt, slot = false): void {
@@ -853,8 +859,8 @@ class Client<D> implements ClientWorld<D> {
       refQ: new Int32Array(3),
       fields: new Float64Array(k.fields.length),
       cues: [],
-      held: null,
-      disp: null,
+      held: [],
+      fieldsAt: -Infinity,
       me: pred ? makeEnt(k, id, owner, parent) : null,
       prev: new Float64Array(3),
       err: new Float64Array(3),
@@ -999,8 +1005,7 @@ class Client<D> implements ClientWorld<D> {
       c.out.parent = parent;
       c.zone = zone;
       c.removeAt = Infinity;
-      c.held = null;
-      c.disp = null;
+      c.held = [];
       keep.add(id);
       listed.push(c);
       for (const d of this.spec.dims) c.refQ[d === "x" ? 0 : d === "y" ? 1 : 2] = readQ(r, this.spec);
@@ -1020,6 +1025,7 @@ class Client<D> implements ClientWorld<D> {
       if (!c.pred && known && stamp * this.spec.stepMs >= c.draw.newest()) this.follow(c, stamp * this.spec.stepMs, T, now);
       else if (!c.pred) {
         c.clock.reset();
+        c.fieldsAt = -Infinity;
         c.clock.saw(stamp * this.spec.stepMs, now);
         c.draw.clear();
         c.draw.add(stamp * this.spec.stepMs, v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, 0, 0, 0, false, null, 0, false, false);
@@ -1044,7 +1050,10 @@ class Client<D> implements ClientWorld<D> {
     const missed = n !== this.lastN;
     this.lastN = n;
     this.seen = T;
-    if (!same) this.wclock.reset();
+    if (!same) {
+      this.wclock.reset();
+      this.picture = -Infinity;
+    }
     this.wclock.saw(T * this.spec.stepMs, now);
     this.missedAt = Infinity;
     this.frameAt = now;
@@ -1246,6 +1255,12 @@ class Client<D> implements ClientWorld<D> {
     if (this.out(w.finish())) this.stats.asks++;
   }
 
+  private trailing(dt: number): number {
+    if (dt <= 0) return REMOTE_SMOOTH_MS;
+    const keep = Math.exp(-dt / REMOTE_SMOOTH_MS);
+    return (dt * keep) / (1 - keep);
+  }
+
   private stepOwn(now: number, dt: number): void {
     const stepMs = this.spec.stepMs;
     const target = Math.floor(this.clockTick(now));
@@ -1275,8 +1290,9 @@ class Client<D> implements ClientWorld<D> {
       }
     }
     const size = this.spec.inputSize;
-    const picture = this.clockTick(now) - this.marginMs / stepMs;
-    const back = Number.isFinite(picture) ? Math.max(0, Math.min(255, Math.round(this.seen - picture))) : 0;
+    const picture = this.clockTick(now) - (this.marginMs + this.trailing(dt)) / stepMs;
+    if (picture > this.picture) this.picture = picture;
+    const back = Number.isFinite(this.picture) ? Math.max(0, Math.min(255, Math.round(this.seen - this.picture))) : 0;
     for (let s = 0; s < steps; s++) {
       let next = Math.max(this.ct, this.ack) + 1;
       if (Number.isFinite(target)) {
@@ -1477,9 +1493,11 @@ class Client<D> implements ClientWorld<D> {
       settle(v.view, k);
       readValues(v.view, k, this.after);
       const n = 3 + k.fields.length;
-      let diff = v.parent !== v.view.parent;
-      for (let i = 0; i < n && !diff; i++) if (this.after[i] !== v.orig[i]) diff = true;
-      if (!diff) continue;
+      let place = v.parent !== v.view.parent;
+      for (let i = 0; i < 3 && !place; i++) if (this.after[i] !== v.orig[i]) place = true;
+      let bits = 0;
+      for (let i = 3; i < n; i++) if (this.after[i] !== v.orig[i]) bits |= 1 << (i - 3);
+      if (!place && bits === 0) continue;
       call.touched = true;
       if (call.replay) continue;
       if (c.local) {
@@ -1490,8 +1508,14 @@ class Client<D> implements ClientWorld<D> {
       const vals = new Float64Array(n);
       for (let i = 0; i < n; i++) vals[i] = this.after[i] ?? 0;
       const parent = v.view.parent !== v.parent && loops(c.id, v.view.parent, this.up) ? v.parent : v.view.parent;
-      c.held = { c: call.tick, vals, parent, ackFrame: -1, answer: null };
-      c.disp = c.held;
+      const held: Held[] = [{ c: call.tick, place, bits, vals, parent, ackFrame: -1, answer: null, reading: true, placing: place, showing: bits !== 0 }];
+      for (const old of c.held) {
+        if (place) old.place = old.placing = false;
+        old.bits &= ~bits;
+        if (old.bits === 0) old.showing = false;
+        if (old.place || old.bits !== 0) held.push(old);
+      }
+      c.held = held;
     }
     if (call.replay) return;
     if (call.cues) {
@@ -1545,6 +1569,11 @@ class Client<D> implements ClientWorld<D> {
         const id = typeof target === "number" ? target : target.id;
         const c = this.view(id) ? this.ents.get(id) : undefined;
         return c?.ve && c.ve.serial === this.call?.serial ? c.ve.at : (this.call?.tick ?? this.ct);
+      },
+      add: (target, field, amount) => {
+        const made = typeof target === "number" ? undefined : this.ents.get(target.id)?.me;
+        const v = made && made === target ? made : this.view(typeof target === "number" ? target : target.id);
+        if (v && adds(this.ents.get(v.id)?.kind, field, amount) >= 0) v[field] = numValue(v[field]) + amount;
       },
       cue: (name, entity) => {
         const i = this.spec.cueIndex.get(name);
@@ -1641,27 +1670,41 @@ class Client<D> implements ClientWorld<D> {
     view.parent = c.parent;
     const vals = this.vals;
     const n = 3 + k.fields.length;
-    const held = c.held;
     if (c.local && c.me) {
       readValues(c.me, k, vals);
-    } else if (held && (held.ackFrame < 0 || call.seen < held.ackFrame)) {
-      for (let i = 0; i < n; i++) vals[i] = held.vals[i] ?? 0;
-      view.parent = held.parent;
-      call.moving = true;
     } else {
       const mark = c.raw.mark(call.seen, call.back);
-      const i = held && held.answer && mark < held.answer.stamp ? c.raw.find(held.answer.stamp, held.answer.frame) : -1;
-      if (held && i < 0 && !call.replay) c.held = null;
-      if (i >= 0) c.raw.copy(i, vals);
-      else if (!c.raw.read(call.seen, call.back, vals, k.hop)) return null;
-      else if (!k.computed) entry.at = Math.min(call.tick, mark);
+      let known = c.raw.read(call.seen, call.back, vals, k.hop);
+      let placed = false;
+      for (const h of c.held) {
+        if (!h.reading || (call.replay && call.tick <= h.c)) continue;
+        const waits = h.ackFrame < 0 || call.seen < h.ackFrame;
+        const i = !waits && h.answer && mark < h.answer.stamp ? c.raw.find(h.answer.stamp, h.answer.frame) : -1;
+        if (!waits && i < 0) {
+          if (!call.replay && !(h.answer && mark >= h.answer.stamp && call.seen - call.back < h.answer.stamp + this.spec.tick)) h.reading = false;
+          continue;
+        }
+        if (!known) {
+          for (let j = 0; j < n; j++) vals[j] = h.vals[j] ?? 0;
+          vals[n] = h.parent ?? 0;
+        }
+        known = true;
+        if (h.place) {
+          for (let j = 0; j < 3; j++) vals[j] = waits ? (h.vals[j] ?? 0) : c.raw.value(i, j);
+          vals[n] = waits ? (h.parent ?? 0) : c.raw.value(i, n);
+          placed = true;
+        }
+        for (let j = 0; h.bits >> j; j++) if (h.bits & (1 << j)) vals[3 + j] = waits ? (h.vals[3 + j] ?? 0) : c.raw.value(i, 3 + j);
+      }
+      if (!known) return null;
+      if (!placed && !k.computed) entry.at = Math.min(call.tick, mark);
       view.parent = vals[n] || null;
       if (c.raw.n >= 2) {
         const a = c.raw.n - 1;
         const fresh = call.seen - call.back - c.raw.frame(a) < (this.spec.tick / this.spec.rate) * 2;
         for (let j = 0; fresh && j < 3; j++) if (c.raw.value(a, j) !== c.raw.value(a - 1, j)) call.moving = true;
       }
-      if (held) call.moving = true;
+      if (c.held.length > 0) call.moving = true;
     }
     for (let i = 0; i < k.size; i++) view[k.keys[i] ?? ""] = i < n ? (vals[i] ?? 0) : 0;
     if (k.computed) this.compute(view, k, call.tick);
@@ -1939,6 +1982,7 @@ class Client<D> implements ClientWorld<D> {
     else this.marginMs = Math.max(target, this.marginMs - dt * MARGIN_RATE);
     this.glideKeep = Math.exp(-dt / GLIDE_MS);
     this.smooth = 1 - Math.exp(-dt / REMOTE_SMOOTH_MS);
+    this.fieldLag = this.trailing(dt);
     const frameId = now;
     for (const c of this.own) {
       let on = c.me?.parent ?? null;
@@ -2008,30 +2052,31 @@ class Client<D> implements ClientWorld<D> {
       for (const f of k.fields) out.fields[f.name] = numValue(c.me[f.name]);
     } else {
       c.ride += ((c.under === frameId ? 1 : 0) - c.ride) * (1 - this.glideKeep);
-      const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs + c.ride * (REMOTE_SMOOTH_MS + c.clock.behind());
+      const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs + c.ride * c.clock.behind();
       let at = drawAt > -Infinity ? drawAt / this.spec.stepMs : out.tick;
       if (k.computed) at = this.drawnTick() + 1;
       let src = 0;
       let cut = false;
       let on = c.parent;
-      const h = c.disp;
       const v = this.vals;
-      if (h && h.ackFrame < 0) {
-        src = 1;
-        on = h.parent;
-        for (let i = 0; i < 3 + k.fields.length; i++) v[i] = h.vals[i] ?? 0;
-      } else if (h && h.answer && drawAt < h.answer.stamp * this.spec.stepMs) {
-        src = 2;
-        const i = c.raw.find(h.answer.stamp, h.answer.frame);
-        if (i >= 0) {
-          c.raw.copy(i, v);
-          on = v[3 + k.fields.length] || null;
-        } else {
-          for (let j = 0; j < 3 + k.fields.length; j++) v[j] = h.vals[j] ?? 0;
-          on = h.parent;
-        }
+      const nf = k.fields.length;
+      const seenAt = (c.fieldsAt = Math.max(c.fieldsAt, drawAt - this.fieldLag));
+      let placed: Held | null = null;
+      let ended = false;
+      for (const h of c.held) {
+        const end = h.answer ? h.answer.stamp * this.spec.stepMs : Infinity;
+        if (drawAt >= end) h.placing = false;
+        if (seenAt >= end) h.showing = false;
+        if (h.placing) placed = h;
+        if (!h.placing && !h.showing && !h.reading) ended = true;
+      }
+      if (ended) c.held = c.held.filter((h) => h.placing || h.showing || h.reading);
+      if (placed) {
+        src = placed.answer ? 2 : 1;
+        const i = placed.answer ? c.raw.find(placed.answer.stamp, placed.answer.frame) : -1;
+        for (let j = 0; j < 3; j++) v[j] = i >= 0 ? c.raw.value(i, j) : (placed.vals[j] ?? 0);
+        on = i >= 0 ? c.raw.value(i, 3 + nf) || null : placed.parent;
       } else {
-        if (h) c.disp = null;
         const { hop } = c.draw;
         c.draw.read(drawAt);
         cut = c.draw.hop > hop;
@@ -2042,28 +2087,36 @@ class Client<D> implements ClientWorld<D> {
         vx = c.draw.vx;
         vy = c.draw.vy;
         vz = c.draw.vz;
-        let fi = -1;
-        let next = -1;
-        for (let i = c.raw.n - 1; i >= 0; i--) {
-          if (c.raw.stamp(i) * this.spec.stepMs <= drawAt) {
-            fi = i;
-            break;
-          }
-          if (next < 0 || c.raw.stamp(i) < c.raw.stamp(next)) next = i;
+      }
+      let fi = -1;
+      let next = -1;
+      for (let i = c.raw.n - 1; i >= 0; i--) {
+        if (c.raw.stamp(i) * this.spec.stepMs <= drawAt) {
+          fi = i;
+          break;
         }
-        let turn = 0;
-        if (fi >= 0 && next >= 0 && !k.computed && !c.draw.held) {
-          const end = c.raw.stamp(next) * this.spec.stepMs;
-          const span = end - c.raw.stamp(fi) * this.spec.stepMs;
-          turn = Math.max(0, 1 - (end - drawAt) / (span > GAP_MS ? SPAN_MS : span));
-        }
-        if (fi < 0 && c.raw.n > 0) fi = 0;
-        if (fi >= 0) {
-          for (let j = 0; j < k.fields.length; j++) {
-            v[3 + j] = c.raw.value(fi, 3 + j);
-            if (turn > 0 && k.fields[j]?.type === "angle") v[3 + j] = turnTo(v[3 + j] ?? 0, c.raw.value(next, 3 + j), turn);
-          }
-        }
+        if (next < 0 || c.raw.stamp(i) < c.raw.stamp(next)) next = i;
+      }
+      let turn = 0;
+      if (fi >= 0 && next >= 0 && !k.computed && !(src === 0 && c.draw.held)) {
+        const end = c.raw.stamp(next) * this.spec.stepMs;
+        const span = end - c.raw.stamp(fi) * this.spec.stepMs;
+        turn = Math.max(0, 1 - (end - drawAt) / (span > GAP_MS ? SPAN_MS : span));
+      }
+      fi = Math.max(0, fi);
+      let si = fi;
+      while (si > 0 && c.raw.stamp(si) * this.spec.stepMs > seenAt) si--;
+      for (let j = 0; j < nf; j++) {
+        const turns = !k.computed && k.fields[j]?.type === "angle";
+        v[3 + j] = c.raw.value(turns ? fi : si, 3 + j);
+        if (turns && turn > 0) v[3 + j] = turnTo(v[3 + j] ?? 0, c.raw.value(next, 3 + j), turn);
+      }
+      let set = 0;
+      for (const h of c.held) {
+        if (!h.showing) continue;
+        const i = h.answer ? c.raw.find(h.answer.stamp, h.answer.frame) : -1;
+        for (let j = 0; h.bits >> j; j++) if (h.bits & (1 << j)) v[3 + j] = i >= 0 ? c.raw.value(i, 3 + j) : (h.vals[3 + j] ?? 0);
+        set |= h.bits;
       }
       if (k.computed) {
         const view = (c.calc ??= makeEnt(k, c.id, c.owner, c.parent));
@@ -2109,6 +2162,7 @@ class Client<D> implements ClientWorld<D> {
       let sx = tx + (c.glide[0] ?? 0);
       let sy = ty + (c.glide[1] ?? 0);
       let sz = tz + (c.glide[2] ?? 0);
+      let ease = src !== 0 && c.hasShown && dt > 0 && !k.computed ? this.smooth : 1;
       if (src === 0 && c.hasShown && dt > 0 && !k.computed && !cut) {
         const px = c.shown[0] ?? 0;
         const py = c.shown[1] ?? 0;
@@ -2127,11 +2181,12 @@ class Client<D> implements ClientWorld<D> {
           sy = py + (sy - py) * f;
           sz = pz + (sz - pz) * f;
           at = out.tick + (at - out.tick) * f;
-          for (let j = 0; j < k.fields.length; j++) {
-            const a = k.fields[j];
-            if (a?.type === "angle") v[3 + j] = turnTo(out.fields[a.name] ?? 0, v[3 + j] ?? 0, f);
-          }
+          ease = f;
         }
+      }
+      for (let j = 0; ease < 1 && j < nf; j++) {
+        const a = k.fields[j];
+        if (a?.type === "angle" && !(set & (1 << j))) v[3 + j] = turnTo(out.fields[a.name] ?? 0, v[3 + j] ?? 0, ease);
       }
       for (let j = 0; j < k.fields.length; j++) {
         const f = k.fields[j];
@@ -2145,7 +2200,7 @@ class Client<D> implements ClientWorld<D> {
       lx = sx;
       ly = sy;
       lz = sz;
-      this.playCues(c, drawAt, now);
+      this.playCues(c, seenAt, now);
     }
     if (c.pred) {
       c.shown[0] = lx;

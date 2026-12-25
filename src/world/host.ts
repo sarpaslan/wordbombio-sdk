@@ -31,6 +31,7 @@ import {
 } from "./codec.js";
 import {
   addCue,
+  adds,
   cueTarget,
   decodeInput,
   doubts,
@@ -103,6 +104,13 @@ const CALM_MS = 10000;
 interface Held {
   frame: number;
   stamp: number;
+  place: boolean;
+  bits: number;
+}
+
+interface Sum {
+  by: number;
+  last: number;
 }
 
 interface Unsure {
@@ -128,7 +136,7 @@ interface HEnt {
   force: boolean;
   dirty: boolean;
   trail: Trail;
-  held: Map<string, Held>;
+  held: Map<string, Held[]>;
   awake: boolean;
   drive: Uint8Array | null;
   rest: boolean;
@@ -198,6 +206,7 @@ interface ViewEntry {
   n: number;
   at: number;
   serial: number;
+  sums: Map<number, Sum> | null;
 }
 
 interface StepCall {
@@ -1161,15 +1170,29 @@ class Host<D> implements HostWorld<D> {
       this.settled(v.view, k, call.p ? "step" : "tick", call.me.kind);
       readValues(v.view, k, this.after);
       const n = v.n;
-      let diff = v.parent !== v.view.parent;
-      for (let i = 0; i < n && !diff; i++) if (this.after[i] !== v.orig[i]) diff = true;
+      let place = v.parent !== v.view.parent;
+      for (let i = 0; i < 3 && !place; i++) if (this.after[i] !== v.orig[i]) place = true;
+      let bits = 0;
+      let diff = place;
+      for (let i = 3; i < n; i++) {
+        if (this.after[i] === v.orig[i]) continue;
+        diff = true;
+        if (i < 3 + k.fields.length) bits |= 1 << (i - 3);
+      }
       if (!diff) continue;
-      for (let i = 0; i < n; i++) if (this.after[i] !== v.orig[i]) h.me[k.keys[i] ?? ""] = this.after[i] ?? 0;
+      for (let i = 0; i < n; i++) {
+        const now = this.after[i] ?? 0;
+        if (now === v.orig[i]) continue;
+        const key = k.keys[i] ?? "";
+        const sum = v.sums?.get(i);
+        const kept = k.ints[i] ? int32 : Math.fround;
+        h.me[key] = sum && kept(sum.last) === now ? kept(numValue(h.me[key]) + sum.by) : now;
+      }
       if (v.parent !== v.view.parent && !loops(h.id, v.view.parent, this.up)) h.me.parent = v.view.parent;
       call.touched = true;
       const sid = call.p?.sid ?? null;
       this.touch(h, sid === null || h.me.owner !== sid);
-      if (sid) h.held.set(sid, { frame: -1, stamp: 0 });
+      if (sid) hold(h, sid, place, bits);
     }
   }
 
@@ -1246,6 +1269,23 @@ class Host<D> implements HostWorld<D> {
         const h = this.view(id) ? this.ents.get(id) : undefined;
         return h?.ve && h.ve.serial === this.call?.serial ? h.ve.at : (this.call?.tick ?? this.tick);
       },
+      add: (target, field, amount) => {
+        const made = typeof target === "number" ? undefined : this.ents.get(target.id)?.me;
+        const v = made && made === target && this.call ? made : this.view(typeof target === "number" ? target : target.id);
+        if (!v || !this.call) return;
+        const h = this.ents.get(v.id);
+        const i = adds(h?.kind, field, amount);
+        if (i < 0) return this.codeFailed(new RangeError(`w.add(${v.kind}, "${field}", ${amount}): that needs a number and a place or number field of the entity`));
+        const was = numValue(v[field]);
+        const now = was + amount;
+        const entry = h?.ve;
+        if (entry && entry.view === v) {
+          const sum = entry.sums?.get(i);
+          if (sum ? sum.last === was : entry.orig[i] === was) (entry.sums ??= new Map()).set(i, { by: (sum?.by ?? 0) + amount, last: now });
+          else entry.sums?.delete(i);
+        }
+        v[field] = now;
+      },
       cue: (name, entity) => {
         const i = this.spec.cueIndex.get(name);
         if (i === undefined) this.codeFailed(new RangeError(`w.cue("${name}"): the world's cues don't list it, so nobody gets it`));
@@ -1257,7 +1297,7 @@ class Host<D> implements HostWorld<D> {
         const e = this.create(kind, init ?? {}, call.p && call.self ? { id: call.self.id, c: call.tick, k: call.spawned } : null);
         if (!e) return null;
         call.spawned++;
-        if (call.p) e.held.set(call.p.sid, { frame: -1, stamp: 0 });
+        if (call.p) hold(e, call.p.sid, true, (2 ** e.kind.fields.length - 1) | 0);
         return e.me;
       },
       remove: (target) => {
@@ -1286,32 +1326,48 @@ class Host<D> implements HostWorld<D> {
     const cached = h.ve;
     if (cached && cached.serial === call.serial) return cached.view;
     const k = h.kind;
-    const entry = cached ?? { h, view: makeEnt(k, h.id, h.me.owner, h.me.parent), orig: new Float64Array(k.size), parent: null, n: 0, at: 0, serial: 0 };
+    const entry = cached ?? { h, view: makeEnt(k, h.id, h.me.owner, h.me.parent), orig: new Float64Array(k.size), parent: null, n: 0, at: 0, serial: 0, sums: null };
     h.ve = entry;
     entry.at = call.tick;
+    entry.sums = null;
     const view = entry.view;
     if (view.owner !== h.me.owner) Reflect.set(view, "owner", h.me.owner);
     view.parent = h.me.parent;
     const vals = this.readBuf;
-    const held = p ? h.held.get(p.sid) : undefined;
-    const mark = p ? h.trail.mark(call.seen, call.back) : 0;
     let n = 3 + k.fields.length;
     if (!p || h.me.owner === p.sid) {
       readValues(h.me, k, vals);
       n = k.size;
-    } else if (held && (held.frame < 0 || call.seen < held.frame)) {
-      readValues(h.me, k, vals);
-    } else if (held && mark < held.stamp) {
-      const i = h.trail.find(held.stamp, held.frame);
-      if (i >= 0) {
-        h.trail.copy(i, vals);
-        view.parent = vals[3 + k.fields.length] || null;
-      } else readValues(h.me, k, vals);
     } else {
-      if (held) h.held.delete(p.sid);
-      if (!h.trail.read(call.seen, call.back, vals, k.hop)) return null;
-      if (!k.computed) entry.at = Math.min(call.tick, mark);
-      view.parent = vals[3 + k.fields.length] || null;
+      const mark = h.trail.mark(call.seen, call.back);
+      const held = h.held.get(p.sid);
+      let known = h.trail.read(call.seen, call.back, vals, k.hop);
+      let placed = false;
+      let ended = false;
+      if (held) for (const o of held) {
+        const waits = o.frame < 0 || call.seen < o.frame;
+        if (!waits && mark >= o.stamp) {
+          if (call.seen - call.back >= o.stamp + this.spec.tick) ended = true;
+          continue;
+        }
+        const i = waits ? -1 : h.trail.find(o.stamp, o.frame);
+        if (!known) readValues(h.me, k, vals);
+        known = true;
+        if (o.place) {
+          for (let j = 0; j < 3; j++) vals[j] = i >= 0 ? h.trail.value(i, j) : numValue(h.me[k.keys[j] ?? ""]);
+          vals[n] = i >= 0 ? h.trail.value(i, n) : (h.me.parent ?? 0);
+          placed = true;
+        }
+        for (let j = 0; o.bits >> j; j++) if (o.bits & (1 << j)) vals[3 + j] = i >= 0 ? h.trail.value(i, 3 + j) : numValue(h.me[k.keys[3 + j] ?? ""]);
+      }
+      if (held && ended) {
+        const left = held.filter((o) => o.frame < 0 || call.seen < o.frame || mark < o.stamp || call.seen - call.back < o.stamp + this.spec.tick);
+        if (left.length > 0) h.held.set(p.sid, left);
+        else h.held.delete(p.sid);
+      }
+      if (!known) return null;
+      if (!placed && !k.computed) entry.at = Math.min(call.tick, mark);
+      view.parent = vals[n] || null;
     }
     const { keys, ints } = k;
     const { orig } = entry;
@@ -1822,8 +1878,12 @@ class Host<D> implements HostWorld<D> {
       const r = recs.get(e.id);
       if (r) this.commit(e, r, T);
       for (const [sid, held] of e.held) {
-        if (held.frame >= 0) continue;
-        if (r && (r.moved || r.mask || r.parent)) e.held.set(sid, { frame: T, stamp: e.stamp });
+        const last = held[0];
+        if (!last || last.frame >= 0) continue;
+        if (r && (r.moved || r.mask || r.parent)) {
+          last.frame = T;
+          last.stamp = e.stamp;
+        } else if (held.length > 1) held.shift();
         else e.held.delete(sid);
       }
       e.dirty = false;
@@ -2056,6 +2116,21 @@ class Host<D> implements HostWorld<D> {
 }
 
 const said = new WeakMap<object, Set<string>>();
+
+function hold(h: HEnt, sid: string, place: boolean, bits: number): void {
+  const held = h.held.get(sid) ?? [];
+  let last = held[0];
+  if (!last || last.frame >= 0) held.unshift((last = { frame: -1, stamp: 0, place, bits }));
+  last.place ||= place;
+  last.bits |= bits;
+  const top = last;
+  h.held.set(sid, held.filter((o) => {
+    if (o === top) return true;
+    if (place) o.place = false;
+    o.bits &= ~bits;
+    return o.place || o.bits !== 0;
+  }));
+}
 
 function untouched(view: Ent, k: KindSpec, orig: Float64Array): boolean {
   const { keys } = k;

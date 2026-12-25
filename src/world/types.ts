@@ -1,6 +1,6 @@
 export type Axes = "xy" | "xz" | "xyz";
 export type FieldType = "num" | "angle" | "u8" | "flag" | "ref" | "int";
-export type InputType = "stick" | "axis" | "angle" | "button" | "point";
+export type InputType = "stick" | "axis" | "angle" | "aim" | "button" | "point";
 
 export interface Vec {
   x: number;
@@ -55,6 +55,7 @@ export interface StepWorld<D = unknown> {
   each(kind: string | null, fn: (entity: Ent) => unknown): void;
   position(entity: Ent, out?: Point): Point;
   tickOf(entity: Ent | number): number;
+  add(target: Ent | number, field: string, amount: number): void;
   cue(name: string, entity?: Ent | number | null): void;
   spawn(kind: string, init?: SpawnInit): Ent | null;
   remove(target: Ent | number): void;

@@ -71,17 +71,18 @@ describe("world kit", () => {
   it("packs and unpacks every input type", () => {
     const def: WorldDef = {
       axes: "xyz",
-      input: { move: "stick", turn: "axis", face: "angle", jump: "button", use: "button", aim: "point" },
+      input: { move: "stick", turn: "axis", face: "angle", look: "aim", jump: "button", use: "button", aim: "point" },
       kinds: { k: {} },
     };
     const spec = makeSpec(def);
-    assert.equal(spec.inputSize, 1 + 2 + 1 + 1 + 6);
+    assert.equal(spec.inputSize, 1 + 2 + 1 + 1 + 2 + 6);
     const out = new Uint8Array(spec.inputSize);
-    packInput(spec, { move: { x: 0.5, y: -1 }, turn: -0.25, face: Math.PI / 2, jump: true, use: false, aim: { x: 1.5, y: -2, z: 3.25 } }, out, 0);
+    packInput(spec, { move: { x: 0.5, y: -1 }, turn: -0.25, face: Math.PI / 2, look: 40, jump: true, use: false, aim: { x: 1.5, y: -2, z: 3.25 } }, out, 0);
     const back = decodeInput(spec, out, 0, makeInput(spec));
     assert.deepEqual(back.move, { x: 64 / 127, y: -1 });
     assert.equal(back.turn, -32 / 127);
     assert.ok(near(Number(back.face), Math.PI / 2, 1e-12));
+    assert.ok(near(Number(back.look), 40 - 12 * Math.PI, 1e-4), `aimed at ${String(back.look)}`);
     assert.equal(back.jump, true);
     assert.equal(back.use, false);
     assert.deepEqual(back.aim, { x: 1.5, y: -2, z: 3.25 });

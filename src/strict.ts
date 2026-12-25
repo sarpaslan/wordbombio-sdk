@@ -1,9 +1,9 @@
 import type { KindDef, WorldDef } from "./world/index.js";
 
-type Shared = "step" | "tick" | "at" | "limit";
+type Shared = "step" | "at" | "limit";
 type Sink = (name: string, where: string) => void;
 
-const SHARED: readonly Shared[] = ["step", "tick", "at", "limit"];
+const SHARED: readonly Shared[] = ["step", "at", "limit"];
 
 const KIT = "w.kit.sin, w.kit.cos and w.kit.atan2";
 const AWAY = "a value worked out outside shared code (a table in w.data or a module) or the allowed math";

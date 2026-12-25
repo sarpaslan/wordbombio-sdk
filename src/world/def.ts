@@ -60,12 +60,13 @@ export const LATE_MS = 2000;
 export const STALL_MS = 1000;
 export const RING = 128;
 export const ANGLE_STEP = Math.PI / 128;
+export const AIM_STEP = Math.PI / 32768;
 export const Q16 = 32767;
 export const FINE = 16777216;
 const Q32 = 2147483647;
 const TAU = Math.PI * 2;
 const FIELD_TYPES: readonly FieldType[] = ["num", "angle", "u8", "flag", "ref", "int"];
-const INPUT_TYPES: readonly InputType[] = ["stick", "axis", "angle", "button", "point"];
+const INPUT_TYPES: readonly InputType[] = ["stick", "axis", "angle", "aim", "button", "point"];
 const RESERVED = new Set(["id", "kind", "owner", "parent", "x", "y", "z", "mine", "fields", "yaw", "speed"]);
 
 function clampInt(v: number | undefined, lo: number, hi: number, fallback: number): number {
@@ -208,7 +209,7 @@ export function doubts<D>(def: WorldDef<D>): string[] {
 }
 
 function inputBytes(type: InputType, dims: number, wide: boolean): number {
-  if (type === "stick") return 2;
+  if (type === "stick" || type === "aim") return 2;
   if (type === "point") return dims * (wide ? 4 : 2);
   return 1;
 }
@@ -251,6 +252,10 @@ export function packInput(spec: Spec, input: Readonly<Record<string, unknown>>, 
     } else if (spec1.type === "angle") {
       const a = numOf(v);
       out[o++] = Math.round(a / ANGLE_STEP) & 255;
+    } else if (spec1.type === "aim") {
+      const q = Math.round(numOf(v) / AIM_STEP);
+      out[o++] = (q >> 8) & 255;
+      out[o++] = q & 255;
     } else {
       for (const d of spec.dims) {
         const q = qpos(numOf(prop(v, d)), spec);
@@ -297,6 +302,9 @@ export function decodeInput(spec: Spec, bytes: Uint8Array, at: number, into: Inp
       into[s.name] = i8(bytes[o++] ?? 0) / 127;
     } else if (s.type === "angle") {
       into[s.name] = i8(bytes[o++] ?? 0) * ANGLE_STEP;
+    } else if (s.type === "aim") {
+      into[s.name] = ((i8(bytes[o] ?? 0) << 8) | (bytes[o + 1] ?? 0)) * AIM_STEP;
+      o += 2;
     } else {
       const v = vecIn(into, s.name);
       v.x = 0;
@@ -478,6 +486,13 @@ export interface About<E> {
 export function cueTarget(entity: Ent | number | null | undefined, me: Ent): number {
   if (entity === undefined) return me.id;
   return typeof entity === "number" ? entity : (entity?.id ?? 0);
+}
+
+export function adds(kind: KindSpec | undefined, field: string, amount: number): number {
+  const i = kind?.slots.get(field) ?? -1;
+  if (!kind || i < 0 || typeof amount !== "number" || !Number.isFinite(amount)) return -1;
+  const type = (kind.fields[i - 3] ?? kind.own[i - 3 - kind.fields.length])?.type;
+  return type === "flag" || type === "ref" ? -1 : i;
 }
 
 export function addCue<E>(list: About<E>[], on: E, bit: number): void {

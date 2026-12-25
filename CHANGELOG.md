@@ -2,6 +2,22 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- World inputs take `aim`, an angle 256 times finer than `angle`, for games where players shoot or point at things far away.
+- `w.add(entity, field, amount)` in a `step` changes a number by an amount, so the hits of several players on one monster all count. Writing `mob.hp -= 10` keeps only the last of two hits that cross on the way.
+
+### Fixed
+
+- When a player's `step` changes only fields of something that moves, like the `hp` of a running monster, it keeps moving on their screen. It used to stop there until the answer came back, and their next `step`s read it somewhere else than they saw it.
+- Each value a `step` changes on another entity waits for its own answer. A push used to keep the whole entity still on that player's screen for as long as they kept hitting it.
+- A `step` reads other entities where they are drawn. It used to read them about 0.05 seconds ahead of the picture, so a shot aimed right at something running could miss it.
+- At 30 updates a second and over 0.3 seconds of lag, a replayed `step` reads other entities where the first run did.
+- A `step` that runs again after a correction no longer sees changes it made to other entities later on, which made a player's own counter drop for a moment.
+- `createTestGame` no longer reports `Math.sin` and the like in a `tick`, which only your process runs.
+
 ## 5.15.1 - 2026-12-23
 
 ### Fixed
