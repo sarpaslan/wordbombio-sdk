@@ -156,7 +156,8 @@ describe("world kept bytes", () => {
     const base = net.host?.spawn("box", { x: 1, n: 1 });
     const rider = net.host?.spawn("box", { x: 0.5, z: 0.25, n: 7, parent: carts[0]?.id });
     const top = net.host?.spawn("box", { x: 0.5, n: 9, parent: base?.id });
-    assert.ok(base && rider && top);
+    const hat = net.host?.spawn("box", { z: 0.5, n: 3, parent: rider?.id });
+    assert.ok(base && rider && top && hat);
     net.advance(8000);
     assert.deepEqual(net.hostErrors, []);
     net.crash();
@@ -168,10 +169,11 @@ describe("world kept bytes", () => {
     const alone = host.get(rider.id);
     assert.deepEqual([alone?.x, alone?.z, alone?.parent, alone?.n], [3.5, 2.25, null, 7]);
     assert.deepEqual([host.get(top.id)?.x, host.get(top.id)?.parent], [0.5, base.id]);
+    assert.deepEqual([host.get(hat.id)?.z, host.get(hat.id)?.parent], [0.5, rider.id]);
     for (; made < 5; made++) host.spawn("cart", { x: made });
     net.advance(4000);
     assert.equal(a.world.entities.filter((e) => e.kind === "cart").length, 5);
-    assert.equal(a.world.entities.filter((e) => e.kind === "box").length, 3);
+    assert.equal(a.world.entities.filter((e) => e.kind === "box").length, 4);
     assert.equal(a.world.entities.filter((e) => e.kind === "runner").length, 1);
   });
 });

@@ -2356,8 +2356,8 @@ class Host<D> implements HostWorld<D> {
   }
 
   private ridesUnkept(e: HEnt): boolean {
-    for (let up = this.up(e.id), n = 0; up !== null && n < 64; up = this.up(up), n++) if (this.ent(up)?.kind.keep === false) return true;
-    return false;
+    const up = this.up(e.id);
+    return up !== null && this.ent(up)?.kind.keep === false;
   }
 
   private load(bytes: Uint8Array): void {
