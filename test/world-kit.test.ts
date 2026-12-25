@@ -138,6 +138,55 @@ describe("world kit", () => {
     assert.deepEqual([out[1], out[2]], [0, 0]);
   });
 
+  it("holds an input until every key of it is up", () => {
+    const spec = makeSpec({ axes: "xz", input: { move: "stick", turn: "axis", jump: "button" }, kinds: { k: {} } });
+    const input = new InputState(spec, () => 0);
+    const page = new EventTarget();
+    input.bind(page, { keyTarget: page, keys: { turn: ["KeyQ", "KeyE", "KeyZ", "KeyC"], jump: ["Space", "KeyK"] } });
+    const out = new Uint8Array(spec.inputSize);
+    const press = (type: string, ...codes: string[]) => codes.forEach((code) => page.dispatchEvent(Object.assign(new Event(type), { code })));
+    const sent = () => {
+      input.sample(0, out, 0);
+      return [...out];
+    };
+    press("keydown", "KeyD", "ArrowRight", "KeyE", "KeyC", "Space", "KeyK");
+    assert.deepEqual(sent(), [1, 127, 0, 127]);
+    press("keyup", "KeyD", "KeyE", "Space");
+    assert.deepEqual(sent(), [1, 127, 0, 127], "the other key of each is still down");
+    press("keyup", "ArrowRight", "KeyC", "KeyK");
+    assert.deepEqual(sent(), [0, 0, 0, 0]);
+    press("keydown", "KeyD", "KeyE", "KeyK");
+    input.release();
+    sent();
+    assert.deepEqual(sent(), [0, 0, 0, 0]);
+  });
+
+  it("lets go of keys whose key-up the system never sends", () => {
+    const spec = makeSpec({ axes: "xz", input: { move: "stick", dash: "button" }, kinds: { k: {} } });
+    const input = new InputState(spec, () => 0);
+    const page = new EventTarget();
+    input.bind(page, { keyTarget: page, keys: { dash: ["ShiftLeft", "ShiftRight", "KeyE"] } });
+    const out = new Uint8Array(spec.inputSize);
+    const press = (type: string, code: string, more: object = {}) => page.dispatchEvent(Object.assign(new Event(type), { code, ...more }));
+    const sent = () => {
+      input.sample(0, out, 0);
+      input.sample(1, out, 0);
+      return [...out];
+    };
+    press("keydown", "ShiftLeft", { shiftKey: true });
+    press("keydown", "ShiftRight", { shiftKey: true });
+    press("keyup", "ShiftLeft", { shiftKey: true });
+    assert.deepEqual(sent(), [1, 0, 0], "the other Shift is still down");
+    press("keydown", "ShiftLeft", { shiftKey: true });
+    press("keyup", "ShiftRight", { shiftKey: false });
+    assert.deepEqual(sent(), [0, 0, 0], "Windows sends one key-up for two Shifts");
+    press("keydown", "KeyD");
+    press("keyup", "MetaLeft");
+    assert.deepEqual(sent(), [0, 0, 0], "a Mac sends no key-up for keys let go while Cmd is down");
+    press("keydown", "KeyD", { repeat: true });
+    assert.deepEqual(sent(), [0, 127, 0], "a key that is still down counts again");
+  });
+
   it("leaves keys with Ctrl, Alt or Cmd to the browser, except a Ctrl or Alt the game binds", () => {
     const spec = makeSpec(walker);
     const keys = new EventTarget();

@@ -47,6 +47,10 @@ interface KeySlot {
   slot: number;
 }
 
+const slots = (n: number): Set<string>[] => Array.from({ length: n }, () => new Set());
+
+const down = (keys: readonly Set<string>[] | undefined, slot: number): boolean => (keys?.[slot]?.size ?? 0) > 0;
+
 function editable(target: unknown): boolean {
   if (typeof target !== "object" || target === null) return false;
   const tag: unknown = Reflect.get(target, "tagName");
@@ -75,7 +79,7 @@ export class InputState implements WorldInput {
   onHide: (() => void) | null = null;
   private readonly holds = new Map<string, number>();
   private readonly latched = new Set<string>();
-  private readonly keyHeld = new Map<string, boolean[]>();
+  private readonly keyHeld = new Map<string, Set<string>[]>();
   private readonly pad: { x: number; y: number; pull: number; on: boolean; id: number; ox: number; oy: number; mouse: boolean; mx: number; my: number } = {
     x: 0,
     y: 0,
@@ -141,7 +145,7 @@ export class InputState implements WorldInput {
       else this.value[i.name] = 0;
     }
     this.holds.clear();
-    for (const held of this.keyHeld.values()) held.fill(false);
+    this.dropKeys();
     this.pad.on = false;
     this.pad.id = -1;
     this.pad.x = 0;
@@ -158,8 +162,7 @@ export class InputState implements WorldInput {
     }
     const m = this.merged;
     for (const b of this.spec.buttons) {
-      const held = this.keyHeld.get(b.name);
-      m[b.name] = Boolean(this.value[b.name]) || this.latched.has(b.name) || Boolean(held && held[0]);
+      m[b.name] = Boolean(this.value[b.name]) || this.latched.has(b.name) || down(this.keyHeld.get(b.name), 0);
     }
     let firstStick = true;
     for (const i of this.spec.inputs) {
@@ -172,11 +175,11 @@ export class InputState implements WorldInput {
           if (this.pad.mouse) this.aimStick();
           x = this.pad.x;
           y = this.pad.y;
-        } else if (held && held.some(Boolean)) {
-          if (held[0]) y -= 1;
-          if (held[1]) y += 1;
-          if (held[2]) x -= 1;
-          if (held[3]) x += 1;
+        } else if (held && held.some((keys) => keys.size > 0)) {
+          if (down(held, 0)) y -= 1;
+          if (down(held, 1)) y += 1;
+          if (down(held, 2)) x -= 1;
+          if (down(held, 3)) x += 1;
           if (x !== 0 && y !== 0) {
             x *= Math.SQRT1_2;
             y *= Math.SQRT1_2;
@@ -196,7 +199,7 @@ export class InputState implements WorldInput {
         m[i.name] = out;
       } else if (i.type === "axis") {
         const held = this.keyHeld.get(i.name);
-        const keys = held ? (held[1] ? 1 : 0) - (held[0] ? 1 : 0) : 0;
+        const keys = (down(held, 1) ? 1 : 0) - (down(held, 0) ? 1 : 0);
         m[i.name] = keys !== 0 ? keys : v;
       } else {
         m[i.name] = v;
@@ -207,6 +210,10 @@ export class InputState implements WorldInput {
   }
 
   private aim: (() => { x: number; y: number } | null) | null = null;
+
+  private dropKeys(): void {
+    for (const held of this.keyHeld.values()) for (const keys of held) keys.clear();
+  }
 
   private aimStick(): void {
     const s = this.pad;
@@ -242,19 +249,19 @@ export class InputState implements WorldInput {
     for (const i of spec.inputs) {
       const custom = options.keys?.[i.name];
       if (i.type === "stick") {
-        this.keyHeld.set(i.name, [false, false, false, false]);
+        this.keyHeld.set(i.name, slots(4));
         const list = custom ?? (i === firstStick ? WASD : []);
         list.forEach((code, slot) => add(code, i.name, slot % 4));
         if (i === firstStick && !custom) ARROWS.forEach((code, slot) => add(code, i.name, slot));
       } else if (i.type === "axis" && custom) {
-        this.keyHeld.set(i.name, [false, false]);
+        this.keyHeld.set(i.name, slots(2));
         custom.forEach((code, slot) => add(code, i.name, slot % 2));
       }
     }
     for (const b of spec.buttons) {
       const custom = options.keys?.[b.name] ?? (b === spaceButton ? ["Space"] : []);
       if (custom.length === 0) continue;
-      this.keyHeld.set(b.name, [false]);
+      this.keyHeld.set(b.name, slots(1));
       for (const code of custom) add(code, b.name, 0);
     }
     this.aim = options.aim ?? null;
@@ -266,22 +273,19 @@ export class InputState implements WorldInput {
       if (e.defaultPrevented || editable(e.target) || shortcut(e)) return;
       const code = field(e, "code");
       const list = typeof code === "string" ? codes.get(code) : undefined;
-      if (!list) return;
+      if (typeof code !== "string" || !list) return;
       for (const k of list) {
-        const held = this.keyHeld.get(k.input);
-        if (held) held[k.slot] = true;
+        this.keyHeld.get(k.input)?.[k.slot]?.add(code);
         if (field(e, "repeat") !== true && spec.buttons.some((b) => b.name === k.input)) this.latched.add(k.input);
       }
       if (e.cancelable) e.preventDefault();
     };
     const onKeyUp = (e: Event): void => {
       const code = field(e, "code");
-      const list = typeof code === "string" ? codes.get(code) : undefined;
-      if (!list) return;
-      for (const k of list) {
-        const held = this.keyHeld.get(k.input);
-        if (held) held[k.slot] = false;
-      }
+      if (typeof code !== "string") return;
+      if (code.startsWith("Meta")) return this.dropKeys();
+      const up = code.startsWith("Shift") && field(e, "shiftKey") === false ? ["ShiftLeft", "ShiftRight"] : [code];
+      for (const c of up) for (const k of codes.get(c) ?? []) this.keyHeld.get(k.input)?.[k.slot]?.delete(c);
     };
     const onHide = (): void => {
       this.release();
