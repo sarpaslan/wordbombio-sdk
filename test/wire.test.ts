@@ -226,6 +226,20 @@ describe("game.wire", () => {
     assert.equal(raw.length, 1);
   });
 
+  it("answers a page as soon as the app reads game.wire, however long the page has called", () => {
+    for (const early of [100, 1100, 6000]) {
+      const t = createTestGame(() => {}, two);
+      const page = t.page("s1");
+      page.lag(30);
+      void page.wire.open();
+      t.advance(early);
+      assert.equal(page.wire.isOpen, false);
+      assert.ok(t.game.wire);
+      t.advance(250);
+      assert.equal(page.wire.isOpen, true, `called ${early} ms before`);
+    }
+  });
+
   it("leaves a zoned world every one of its frames, with small messages both ways", () => {
     const t = createTestGame((game) => void game.wire.on("up", () => {}), { ...two, world: { axes: "xz", tick: 30, rate: 30, kinds: { ball: {} } } });
     const ball = t.game.world.spawn("ball");

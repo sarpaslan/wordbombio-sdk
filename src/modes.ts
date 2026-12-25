@@ -37,7 +37,7 @@ const LATE_RETRY_MS = 2000;
 const END_RETRY_MS = 3000;
 const PASSING: ReadonlySet<string> = new Set(["GAME_SERVER_DOWN", "RATE_LIMITED", "TIMEOUT"]);
 const HOLD_MAX = 10_000;
-const WIRE_SHARE = 0.6;
+const WIRE_SHARE = 0.7;
 const UNHEARD_MAX = 8;
 const OLD_SERVER = "the game server is too old for byte frames, so byte frames, kept bytes and worlds wait until it's updated";
 
@@ -513,6 +513,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   }
 
   get wire(): GameWire<S, V, O, D> {
+    this.mail();
     this.lines ??= {
       send: (name, data, options = {}) => {
         const to = options.to === undefined ? null : typeof options.to === "string" ? [options.to] : [...options.to];
