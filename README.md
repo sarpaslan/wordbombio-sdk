@@ -197,8 +197,8 @@ wb.setFullscreen();
 
 **Trying it without a room:** keep your handler in a file of its own, and the preview runs it with your client, every browser tab as another player.
 
-```js
-// preview.js, next to main.ts
+```ts
+// preview.ts, next to main.ts
 import { handler, options } from "./mode.js";
 
 export const def = { options };
@@ -206,7 +206,7 @@ export default handler;
 ```
 
 ```sh
-npx @wordbombio/sdk preview client --mode preview.js
+npx @wordbombio/sdk preview client --mode preview.ts
 ```
 
 **Playing sounds:**

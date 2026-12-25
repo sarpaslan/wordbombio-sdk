@@ -6,7 +6,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ### Added
 
-- `npx @wordbombio/sdk preview client --mode preview.js` runs your mode's real handler next to the page, for modes with or without a world: every tab is a player, tabs can leave and come back, matches start, stop and end with their results, hosts' options work, and saving your code starts it again in the same room with `resumed` true. `--words` checks words against your own list, `--seats` sets the room's seats, `--watch` and `--no-watch` pick what a save restarts (see Previewing a mode in AGENTS.md). `--host` works as before.
+- `npx @wordbombio/sdk preview client --mode preview.ts` runs your mode's real handler next to the page, for modes with or without a world: every tab is a player, tabs can leave and come back, matches start, stop and end with their results, hosts' options work, and saving your code starts it again in the same room with `resumed` true. `--words` checks words against your own list, `--seats` sets the room's seats, `--watch` and `--no-watch` pick what a save restarts (see Previewing a mode in AGENTS.md). `--host` works as before.
 - `?volume=` in the preview's address sets `wb.volume`.
 - `game.seated`: the players who aren't spectating.
 - `wb.stopSound(path)` cuts one of your own sound files short, and `wb.playSound(path, { pan })` plays it from the left (-1) to the right (1).
