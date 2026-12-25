@@ -167,16 +167,23 @@ class PreviewRoom {
     const players = [...this.seats.values()].map((seat) => this.wire(seat));
     const again = this.lived ? this.log.resume() : {};
     const frame = { t: "open", k: this.key, locale: DEFAULT_LANGUAGE, started: this.started, match: this.match, players, o: this.values, ...(this.lateJoin ? {} : { lj: 0 }), ...again };
+    for (const seat of this.seats.values()) this.dress(seat);
     this.app.post({ t: "frame", frame, query: this.search, crowd: [...this.seats.values()].filter((seat) => !seat.tab).map((seat) => seat.sid) });
     if (this.lived && this.log.kept) this.app.post({ t: "bytes", kind: "k", k: this.key, body: this.log.kept });
   }
 
   opened(values: Record<string, unknown>): void {
+    const same = JSON.stringify(values) === JSON.stringify(this.values);
     this.values = values;
     this.live = true;
     this.lived = true;
-    for (const tab of this.tabs.values()) if (tab.greeted) this.say(tab, { t: "host", online: true });
+    this.tell({ t: "host", online: true });
+    if (!same) this.tell({ t: "options", options: values });
     this.greet();
+  }
+
+  broke(): void {
+    this.lived = false;
   }
 
   offline(why: string): void {
@@ -294,7 +301,7 @@ class PreviewRoom {
       if (tab.greeted || !tab.seat) continue;
       tab.greeted = true;
       const sid = tab.seat.sid;
-      this.say(tab, { t: "init", tab: tab.id, sid, now: REAL_CLOCK.now(), started: this.started, players: this.players(), state: this.log.state ?? null, view: this.log.views.get(sid) ?? null, options: this.values });
+      this.say(tab, { t: "init", sid, now: REAL_CLOCK.now(), started: this.started, players: this.players(), state: this.log.state ?? null, view: this.log.views.get(sid) ?? null, options: this.values });
     }
     if (!this.match && this.seated() >= this.limits().min) {
       this.start(null);
@@ -324,15 +331,18 @@ class PreviewRoom {
     this.seats.set(seat.sid, seat);
     this.tellSeat(seat);
     this.seat(seat);
-    void this.app.ready.then(() => setTimeout(() => this.dress(seat, one?.look ?? ""), LOOK_MS));
+    if (this.open) this.dress(seat);
     return seat;
   }
 
-  private dress(seat: Seat, look: string): void {
-    if (this.seats.get(seat.sid) !== seat || !(this.options.avatars || this.app.hello?.av)) return;
-    seat.look = look;
-    this.tellSeat(seat);
-    this.tellPlayers();
+  private dress(seat: Seat): void {
+    if (seat.look || !(this.options.avatars || this.app.hello?.av)) return;
+    setTimeout(() => {
+      if (this.seats.get(seat.sid) !== seat) return;
+      seat.look = PREVIEW_PLAYERS[(seat.user - 1) % PREVIEW_PLAYERS.length]?.look ?? "";
+      this.tellSeat(seat);
+      this.tellPlayers();
+    }, LOOK_MS);
   }
 
   private seat(seat: Seat): boolean {
@@ -476,7 +486,8 @@ class PreviewRoom {
 
   private say(tab: Tab, message: Record<string, unknown> | Uint8Array): void {
     if (!tab.greeted && !(message instanceof Uint8Array) && message.t !== "down" && message.t !== "fault") return;
-    this.app.later(() => tab.socket?.send(message instanceof Uint8Array ? message : JSON.stringify(message)));
+    const { socket } = tab;
+    this.app.later(() => socket?.send(message instanceof Uint8Array ? message : JSON.stringify(message)));
   }
 }
 
@@ -552,7 +563,15 @@ export class PreviewApp {
 
   connect(socket: PageSocket, address: URLSearchParams): void {
     socket.heard = (data) => {
-      if (typeof data === "string") this.join(socket, address, str(record(JSON.parse(data)).tab));
+      if (typeof data !== "string") return;
+      let hello: unknown;
+      try {
+        hello = JSON.parse(data);
+      } catch {
+        socket.close();
+        return;
+      }
+      this.join(socket, address, str(record(hello).tab));
     };
   }
 
@@ -648,6 +667,9 @@ export class PreviewApp {
       case "opened":
         this.rooms.get(message.k)?.opened(message.options);
         return;
+      case "broke":
+        this.rooms.get(message.k)?.broke();
+        return;
       case "options":
         this.rooms.get(message.k)?.changed(message.options);
         return;
@@ -723,7 +745,7 @@ export class PreviewApp {
           tab.away = null;
           if (!tab.socket) this.gone(tab, room);
         }, RELOAD_MS);
-        tab.socket.send(JSON.stringify({ t: "reload" }));
+        tab.socket.send(JSON.stringify({ t: "reload", tab: tab.id }));
       }
     }
   }
@@ -753,7 +775,7 @@ export class PreviewApp {
       const saved = [...this.touched].filter((p) => !basename(p).startsWith(".") && this.saves.fresh(p));
       this.touched.clear();
       const client = saved.some((p) => inside(this.options.dir, p) && !hidden(relative(this.options.dir, p)));
-      const own = saved.some((p) => this.uses.has(p) || this.options.watched.some((path) => inside(path, p)));
+      const own = saved.some((p) => [...this.uses, ...this.options.watched].some((path) => inside(path, p)));
       if (client) this.reload();
       if (own) this.restart();
       else if (client) this.post({ t: "saved" });

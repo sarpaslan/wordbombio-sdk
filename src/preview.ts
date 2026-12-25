@@ -1155,9 +1155,10 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     handle(req, res).catch((e: unknown) => send(res, 500, "text/plain", e instanceof Error ? e.message : String(e)));
   });
   server.on("upgrade", (req, stream, head) => {
-    const url = new URL(req.url ?? "/", "http://preview");
+    stream.on("error", () => stream.destroy());
+    const url = URL.parse(req.url ?? "/", "http://preview");
     const from = req.headers.origin === undefined ? req.headers.host : req.headers.origin.replace(/^https?:\/\//, "");
-    if (!app || url.pathname !== SOCKET_PATH || !local(req.headers.host) || !local(from)) {
+    if (!app || url?.pathname !== SOCKET_PATH || !local(req.headers.host) || !local(from)) {
       stream.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
     }

@@ -29,6 +29,7 @@ export type ToApp =
 export type FromApp =
   | { t: "hello"; hello: Hello; files: Record<string, string> }
   | { t: "opened"; k: string; options: Record<string, unknown> }
+  | { t: "broke"; k: string }
   | { t: "options"; k: string; options: Record<string, unknown> }
   | { t: "refused"; k: string; sid: string; why: string }
   | { t: "frame"; frame: string | Uint8Array }
@@ -294,7 +295,12 @@ async function run(config: PreviewAppConfig): Promise<void> {
   link.greeted = (hello) => post({ t: "hello", hello, files: localPaths(def.files) });
   games.define(def, (game: HostedGame) => {
     post({ t: "opened", k: game.key, options: { ...game.options } });
-    return handler(game, new URLSearchParams(queries.get(game.key) ?? ""));
+    try {
+      return handler(game, new URLSearchParams(queries.get(game.key) ?? ""));
+    } catch (e) {
+      if (!game.resumed) post({ t: "broke", k: game.key });
+      throw e;
+    }
   });
 }
 

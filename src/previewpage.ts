@@ -16,7 +16,6 @@ const share = (a, b) => {
 const TAB = "wb-preview-tab";
 const seat = storage ? storage.getItem(TAB) || "" : "";
 if (storage) storage.removeItem(TAB);
-let tab = "";
 let sid = "";
 let room = null;
 let note = "";
@@ -121,7 +120,8 @@ const seatPlayers = (list) => {
 const optionsOf = (values) => Object.freeze(Object.assign(Object.create(null), values));
 const heardRoom = {
   init(m) {
-    ({ tab, sid } = m);
+    ({ sid } = m);
+    down = "";
     offset = m.now - Date.now();
     seatPlayers(m.players);
     Object.assign(wb, { started: m.started, online: true, state: m.state, view: m.view, options: optionsOf(m.options) });
@@ -195,8 +195,8 @@ const heardRoom = {
   fault(m) {
     console.error("[preview] game: " + m.text);
   },
-  reload() {
-    if (storage) storage.setItem(TAB, tab);
+  reload(m) {
+    if (storage) storage.setItem(TAB, m.tab);
     location.reload();
   },
 };

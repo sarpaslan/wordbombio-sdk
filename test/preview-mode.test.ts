@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { request } from "node:http";
+import { connect } from "node:net";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,7 +46,7 @@ class Tab {
   bytes: (data: ArrayBuffer) => void = () => {};
   private constructor(readonly socket: WebSocket) {}
 
-  static async open(preview: Preview, search: string, token = ""): Promise<Tab> {
+  static async open(preview: Preview, search: string, token = "", first = "room"): Promise<Tab> {
     const socket = new WebSocket(`${preview.url.replace("http", "ws")}_preview/room?${search}`);
     const tab = new Tab(socket);
     socket.binaryType = "arraybuffer";
@@ -55,7 +56,7 @@ class Tab {
     };
     await new Promise((resolve) => (socket.onopen = resolve));
     socket.send(JSON.stringify({ t: "tab", tab: token }));
-    await tab.sees("room", () => true);
+    await tab.sees(first, () => true);
     return tab;
   }
 
@@ -180,7 +181,7 @@ describe("preview --mode", () => {
     await writeFile(file("client/more.js"), "export {};");
     await a.sees("reload", () => true);
     a.close();
-    const again = await Tab.open(preview, "room=reload", a.last("init").tab);
+    const again = await Tab.open(preview, "room=reload", a.last("reload").tab);
     assert.equal(again.sid, a.sid);
     assert.deepEqual(again.last("init").state.seen, [`u1:${a.sid}`]);
   });
@@ -191,10 +192,51 @@ describe("preview --mode", () => {
     await writeFile(file("client/story/one.txt"), "Once");
     await a.sees("reload", () => true);
     a.close();
-    const again = await Tab.open(preview, "room=story", a.last("init").tab);
+    const again = await Tab.open(preview, "room=story", a.last("reload").tab);
     assert.equal(again.sid, a.sid);
     assert.equal(again.last("room").started, true);
     if (!again.last("init").state.resumed) await again.sees("state", (m) => m.v.resumed);
+  });
+
+  it("starts over after a start that failed, with the same seats, and gives open tabs the options of a new save", async () => {
+    const shared = (more = "") => `export const def = { avatars: true, options: { ${more} } };`;
+    const mode = (top: string) => `import { def } from "./client/def.mjs"; export { def }; export default (game) => { ${top} if (!game.resumed) game.state = { fresh: true }; };`;
+    await writeFile(file("client/def.mjs"), shared());
+    await writeFile(file("fix.mjs"), "export default {{");
+    const client = process.platform === "win32" ? file("client").replace(/^./, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())) : file("client");
+    const fixing = await startPreview({ dir: client, port: 0, mode: file("fix.mjs") });
+    try {
+      const a = await Tab.open(fixing, "", "", "down");
+      await writeFile(file("fix.mjs"), mode("game.missing.x;"));
+      const { tab } = await a.sees("reload", () => true);
+      a.close();
+      const again = await Tab.open(fixing, "", tab);
+      assert.equal(again.sid, "s1");
+      await writeFile(file("fix.mjs"), mode(""));
+      await again.sees("state", (m) => m.v.fresh);
+      await again.sees("players", (m) => m.players[0].look);
+      await writeFile(file("client/def.mjs"), shared('speed: { type: "number", label: "Speed", default: 2, min: 1, max: 3 }'));
+      assert.deepEqual((await again.sees("options", () => true)).options, { speed: 2 });
+    } finally {
+      await fixing.close();
+    }
+  });
+
+  it("never hands a page what was on its way to the page it reloaded from", async () => {
+    await writeFile(file("busy.mjs"), "export default (game) => { game.every(50, () => { game.state.n = (game.state.n ?? 0) + 1; }); };");
+    const slow = await startPreview({ dir: file("client"), port: 0, mode: file("busy.mjs"), lag: 1000 });
+    try {
+      const a = await Tab.open(slow, "");
+      await a.sees("state", (m) => m.v.n > 2);
+      await writeFile(file("client/busy.js"), "export {};");
+      const { tab } = await a.sees("reload", () => true);
+      a.close();
+      const again = await Tab.open(slow, "", tab);
+      assert.equal(again.heard[0]?.t, "init");
+      assert.equal(again.sid, a.sid);
+    } finally {
+      await slow.close();
+    }
   });
 
   it("runs a mode's world with players who wander, and keeps late tabs out when late join is off", async () => {
@@ -246,6 +288,24 @@ describe("preview --mode", () => {
     assert.equal(await status({ host: `attacker.example:${port}` }), 403);
   });
 
+  it("outlives a socket that asks for something else and breaks off", async () => {
+    const { host, hostname, port } = new URL(preview.url);
+    for (const path of ["/other", "//"]) {
+      for (let i = 0; i < 10; i++) {
+        const socket = connect(Number(port), hostname);
+        socket.on("error", () => {});
+        await new Promise<void>((done) => socket.once("connect", done));
+        socket.write(`GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: a\r\n\r\n`);
+        await settle(i % 3);
+        socket.resetAndDestroy();
+      }
+    }
+    const stranger = new WebSocket(new URL("/_preview/room", preview.url.replace("http", "ws")));
+    stranger.onopen = () => stranger.send("hello?");
+    await new Promise<void>((done) => (stranger.onclose = () => done()));
+    assert.equal((await fetch(preview.url)).status, 200);
+  });
+
   it("refuses options that don't go together", async () => {
     const dirOf = file("client");
     await assert.rejects(startPreview({ dir: dirOf, port: 0, mode: file("mode.mjs"), host: "scripts/type-exports.mjs" }), /only one of them/);
@@ -257,6 +317,7 @@ describe("preview --mode", () => {
 });
 
 describe("the page of preview --mode", () => {
+  const INIT = () => ({ t: "init", sid: "s1", now: Date.now() + 5000, started: false, players: [{ sid: "s1", id: "u1", name: "You", language: "tr-TR", spectating: false, look: "" }], state: null, view: null, options: { goal: 3 } });
   const page = () => {
     const sent: unknown[] = [];
     class Socket {
@@ -277,8 +338,8 @@ describe("the page of preview --mode", () => {
     runInContext(previewRuntime({ host: null, lag: 0, room: true }), context);
     const hear = (message: Message) => Socket.last.onmessage({ data: JSON.stringify(message) });
     Socket.last.onopen();
-    hear({ t: "init", tab: "t1", sid: "s1", now: Date.now() + 5000, started: false, players: [{ sid: "s1", id: "u1", name: "You", language: "tr-TR", spectating: false, look: "" }], state: null, view: null, options: { goal: 3 } });
-    return { wb: context.wb, sent, hear, socket: Socket.last };
+    hear(INIT());
+    return { wb: context.wb, sent, hear, socket: Socket.last, context };
   };
 
   it("gives the client the room as wb, and unchanged parts of the state stay the same objects", async () => {
@@ -309,6 +370,24 @@ describe("the page of preview --mode", () => {
     wb.send("tap", { n: 1 });
     wb.submit(" kedi ");
     assert.deepEqual(sent, [{ t: "tab", tab: "" }, { t: "in", n: "tap", d: { n: 1 } }, { t: "submit", w: "kedi" }]);
+  });
+
+  it("says why the mode isn't running only until the room is there", () => {
+    const { hear, context } = page();
+    const shown = new Set<string>();
+    const createElement = () => {
+      let name = "";
+      const el = { style: {}, addEventListener() {}, append() {}, setAttribute: (key: string) => shown.add((name = key)), remove: () => shown.delete(name) };
+      return el;
+    };
+    context.document = { body: { appendChild() {} }, createElement };
+    const room = { t: "room", defs: [], started: true, result: null, seated: 1, min: 1, max: 32 };
+    hear(room);
+    hear({ t: "down", why: "starting" });
+    assert.deepEqual([...shown], ["data-wb-preview-down"]);
+    hear(INIT());
+    hear(room);
+    assert.deepEqual([...shown], []);
   });
 
   it("sends at most 30 byte frames a second and hands over the ones it gets", async () => {
