@@ -10,6 +10,7 @@ import type { Hello } from "./link.js";
 import { Window } from "./pace.js";
 import type { FromApp, PreviewAppConfig, ToApp } from "./previewapp.js";
 import { byteRecord, inputData, outcomeOf, RoomLog, SERVER_LIMITS, type AppFrame, type MatchOutcome } from "./roomside.js";
+import { fnv } from "./world/codec.js";
 import type { PageSocket } from "./socket.js";
 import { list, REAL_CLOCK, record, str } from "./util.js";
 
@@ -722,8 +723,8 @@ export class PreviewApp {
     }
     const tab: Tab = back ?? { socket, id: `t${++this.seq}-${Date.now().toString(36)}`, seat: null, greeted: false, inputs: new Window(INPUTS, SECOND_MS), submits: new Window(SUBMITS, SECOND_MS), warned: 0, away: null };
     this.tabs.set(tab.id, tab);
-    const asked = address.get("room") ?? "";
-    const key = ROOM.test(asked) ? asked : KEY;
+    const asked = address.get("room") || KEY;
+    const key = ROOM.test(asked) ? asked : `${asked.replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 24)}-${fnv(asked).toString(36)}`;
     let room = back ? [...this.rooms.values()].find((r) => r.tabs.get(tab.id) === tab) : this.rooms.get(key);
     if (!room) {
       room = new PreviewRoom(key, address.toString(), this, this.options);

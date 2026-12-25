@@ -121,6 +121,15 @@ describe("preview --mode", () => {
     assert.equal(other.last("state").v.taps, 0);
   });
 
+  it("gives every room name its own room, whatever it holds", async () => {
+    const tabs = await Promise.all(["scene:zombie", "scene:dragon", "scene-zombie", encodeURIComponent("oda ğ ".repeat(20)), "scene:zombie"].map((name) => Tab.open(preview, `room=${name}`)));
+    tabs[0]?.say("in", { n: "tap" });
+    const [first, second, third, long, again] = tabs;
+    assert.ok(first && second && third && long && again);
+    await again.sees("state", (m) => m.v.taps === 1);
+    for (const other of [second, third, long]) assert.equal((await other.sees("state", () => true)).v.taps, 0);
+  });
+
   it("seats players up to the limit, and one who comes back is the same user with a new session", async () => {
     const tabs = [await Tab.open(preview, "room=seats"), await Tab.open(preview, "room=seats"), await Tab.open(preview, "room=seats")];
     const watcher = await Tab.open(preview, "room=seats");
