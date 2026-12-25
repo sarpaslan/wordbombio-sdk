@@ -1,6 +1,6 @@
 import * as nodeModule from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { extraFiles, packBundle, worldFile } from "./bundle.js";
+import { extraFiles, packBundle, sdkFiles, worldFile } from "./bundle.js";
 import { Emitter } from "./emitter.js";
 import { invalid, WordBombError } from "./errors.js";
 import { sizeOf, type AppLinkEvents, type Hello } from "./link.js";
@@ -231,7 +231,8 @@ async function run(config: PreviewAppConfig): Promise<void> {
   const publish = async (dir: string, world: boolean, files: ModeDef["files"] | null): Promise<string> => {
     let text = "";
     try {
-      await packBundle(dir, [...(world ? [{ p: "_sdk/world.js", data: await worldFile() }] : []), ...(await extraFiles(files))]);
+      const extra = await extraFiles(files);
+      await packBundle(dir, [...(await sdkFiles(dir, extra, world ? worldFile : null)), ...extra]);
     } catch (e) {
       text = textOf(e);
       if (text !== told) failed(invalid("a room would refuse this client, because", e instanceof Error ? e.message : String(e)));

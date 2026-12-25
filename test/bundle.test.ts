@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { bundlePublisher, extraFiles, packBundle, watchBundle } from "../src/bundle.js";
+import { bundlePublisher, extraFiles, packBundle, sdkFiles, watchBundle } from "../src/bundle.js";
 import { WordBombError } from "../src/errors.js";
 import { AppLink } from "../src/link.js";
 import { HostedGames } from "../src/modes.js";
@@ -81,6 +81,17 @@ describe("client bundles", () => {
     await assert.rejects(packBundle(join(tmpdir(), "wb-bundle-missing-folder")), /could not read/);
   });
 
+  it("adds _sdk/wire.js only when a page's code names it", async (t) => {
+    const wire = async () => new Uint8Array([1]);
+    const names = async (files: Record<string, string>, extra: Array<{ p: string; data: Uint8Array }> = []) => (await sdkFiles(await folder(t, files), extra, null, wire)).map((f) => f.p);
+    const code = 'import { createWire } from "./_sdk/wire.js";';
+    assert.deepEqual(await names({ "index.html": "", "main.js": "" }), []);
+    assert.deepEqual(await names({ "index.html": "", "notes.txt": code }), []);
+    assert.deepEqual(await names({ "index.html": "", "lib/net.js": code }), ["_sdk/wire.js"]);
+    assert.deepEqual(await names({ "index.html": "" }, [{ p: "lib/net.js", data: new TextEncoder().encode(code) }]), ["_sdk/wire.js"]);
+    assert.deepEqual(await names({ "index.html": code, "_sdk/wire.js": "" }), [], "a client's own file stays");
+  });
+
   it("adds the world library as _sdk/world.js and refuses a client folder with its own _sdk", async (t) => {
     const world = [{ p: "_sdk/world.js", data: new TextEncoder().encode("export const joinWorld = 1;") }];
     const bundle = await packBundle(await folder(t, { "index.html": "", "main.js": "1" }), world);
@@ -88,7 +99,7 @@ describe("client bundles", () => {
     assert.deepEqual(manifest.files.map((f) => f.p), ["_sdk/world.js", "index.html", "main.js"]);
     assert.equal(manifest.files[0]?.h, createHash("sha256").update("export const joinWorld = 1;").digest("hex"));
     const own = await folder(t, { "index.html": "", "_sdk/mine.js": "1" });
-    await assert.rejects(packBundle(own, world), /_sdk\/mine\.js: _sdk is where the package puts the world library/);
+    await assert.rejects(packBundle(own, world), /_sdk\/mine\.js: _sdk is where the package puts its libraries/);
     assert.equal((await packBundle(own)).files, 2, "without a world _sdk is an ordinary folder");
   });
 

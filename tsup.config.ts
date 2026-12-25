@@ -9,8 +9,8 @@ export default defineConfig([
     format: "esm",
     target: "node22",
     splitting: true,
-    clean: ["!world.js", "!worldpage.js"],
-    dts: { entry: { index: "src/index.ts", testing: "src/testing.ts", world: "src/world/index.ts" } },
+    clean: ["!world.js", "!worldpage.js", "!wire.js"],
+    dts: { entry: { index: "src/index.ts", testing: "src/testing.ts", world: "src/world/index.ts", wire: "src/wire/index.ts" } },
     define,
   },
   {
@@ -24,7 +24,7 @@ export default defineConfig([
     define,
   },
   {
-    entry: { worldpage: "src/world/page.ts" },
+    entry: { worldpage: "src/world/page.ts", wire: "src/wire/index.ts" },
     format: "esm",
     platform: "neutral",
     target: "es2022",

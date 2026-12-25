@@ -20,6 +20,8 @@ const HOUR_MS = 3_600_000;
 const LIMITED_WAIT_MS = 5 * 60_000;
 const SDK_DIR = "_sdk";
 const WORLD_FILE = `${SDK_DIR}/world.js`;
+const WIRE_FILE = `${SDK_DIR}/wire.js`;
+const CODE = /\.(?:m?js|html)$/;
 
 export interface Bundle {
   hash: string;
@@ -69,7 +71,7 @@ export async function packBundle(dir: string, added: readonly BundleFile[] = [])
   }
   if (added.length) {
     const own = found.find((f) => f.p.split("/")[0] === SDK_DIR);
-    if (own && added.some((a) => a.p.split("/")[0] === SDK_DIR)) throw refuse(`${own.p}: ${SDK_DIR} is where the package puts the world library next to your files; rename your folder`);
+    if (own && added.some((a) => a.p.split("/")[0] === SDK_DIR)) throw refuse(`${own.p}: ${SDK_DIR} is where the package puts its libraries next to your files; rename your folder`);
     const mine = new Set(found.map((f) => f.p));
     for (const { p, data } of added) {
       if (mine.has(p)) throw refuse(`${p} is in your client and in files; rename one of them`);
@@ -127,10 +129,30 @@ async function built(name: string): Promise<Uint8Array> {
       return new Uint8Array(await readFile(url));
     } catch {}
   }
-  throw refuse(`the package's dist/${name} is missing, so your client's page can't get the world library. Reinstall @wordbombio/sdk, or build it when you run it from source`);
+  throw refuse(`the package's dist/${name} is missing, so your client's page can't get it. Reinstall @wordbombio/sdk, or build it when you run it from source`);
 }
 
 export const worldFile = (): Promise<Uint8Array> => built("worldpage.js");
+
+export const wireFile = (): Promise<Uint8Array> => built("wire.js");
+
+export async function sdkFiles(dir: string, files: readonly BundleFile[], world: (() => Promise<Uint8Array>) | null, wire = wireFile): Promise<BundleFile[]> {
+  const out = world ? [{ p: WORLD_FILE, data: await world() }] : [];
+  if (files.some((f) => CODE.test(f.p) && Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength).includes(WIRE_FILE)) || (await mentions(dir, WIRE_FILE))) out.push({ p: WIRE_FILE, data: await wire() });
+  return out;
+}
+
+async function mentions(dir: string, text: string): Promise<boolean> {
+  const found: Array<{ p: string; abs: string }> = [];
+  try {
+    await collect(dir, dir, "", found);
+  } catch {
+    return false;
+  }
+  if (found.some((f) => f.p === text)) return false;
+  for (const { p, abs } of found) if (CODE.test(p) && (await readFile(abs)).includes(text)) return true;
+  return false;
+}
 
 export const worldLibrary = (): Promise<Uint8Array> => built("world.js");
 
@@ -178,7 +200,8 @@ export function bundlePublisher(session: Session, world: () => Promise<Uint8Arra
     return new WordBombError("RATE_LIMITED", `client bundle upload: the server takes ${UPLOADS_PER_HOUR} uploads an hour, so this one waits about ${minutes} minute${minutes === 1 ? "" : "s"}`, 429, wait);
   };
   return async (dir, withWorld = false, files = null) => {
-    const bundle = await packBundle(dir, [...(withWorld ? [{ p: WORLD_FILE, data: await world() }] : []), ...(await extraFiles(files))]);
+    const extra = await extraFiles(files);
+    const bundle = await packBundle(dir, [...(await sdkFiles(dir, extra, withWorld ? world : null)), ...extra]);
     const url = `${session.target.modes}/v1/bundles/${bundle.hash}`;
     const head = await call(session, url, { method: "HEAD" });
     if (head.ok) return bundle.hash;

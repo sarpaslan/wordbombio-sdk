@@ -4,6 +4,10 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ## Unreleased
 
+### Added
+
+- `game.wire` and `createWire` from `_sdk/wire.js`: messages up to 1 MB that arrive whole, in order and once, both ways, with or without a world. They wait until the page is ready, carry on after a reconnect, never hold up state or movement, tell you when a player is gone and how much still waits. The `wire` event says when a page is ready for them, and `page(sid)` plays a player's page in tests.
+
 ### Changed
 
 - The world library a page downloads as `_sdk/world.js` is half the size, about 24 KB instead of 48 KB compressed. It is minified and holds only the page's half, what `wb.world` uses. The whole library is still `@wordbombio/sdk/world`.

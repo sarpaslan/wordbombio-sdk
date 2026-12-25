@@ -34,6 +34,10 @@
       "types": "./dist/world.d.ts",
       "default": "./dist/world.js"
     },
+    "./wire": {
+      "types": "./dist/wire.d.ts",
+      "default": "./dist/wire.js"
+    },
     "./wordbomb": {
       "types": "./wordbomb.d.ts"
     },

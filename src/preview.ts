@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { worldFile, worldLibrary } from "./bundle.js";
+import { wireFile, worldFile, worldLibrary } from "./bundle.js";
 import { WordBombError } from "./errors.js";
 import { ROOM_PAGE, SOCKET_PATH } from "./previewpage.js";
 import { PREVIEW_PLAYERS, PREVIEW_REPLIES, PreviewApp, seatRange } from "./previewrooms.js";
@@ -83,6 +83,7 @@ const OWN_FILES = [
 const RUNTIME_PATH = "/_preview/wb.js";
 const ROOT_PATH = "/_preview/root/";
 const WORLD_PATH = "/_sdk/world.js";
+const WIRE_PATH = "/_sdk/wire.js";
 const LIBRARY_PATH = "/_preview/world.js";
 
 function invalid(field: string, rule: string): WordBombError {
@@ -1128,6 +1129,7 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
       return send(res, 400, "text/plain", "bad path");
     }
     if (path === RUNTIME_PATH) return send(res, 200, TYPES[".js"] ?? "", runtime);
+    if (path === WIRE_PATH) return send(res, 200, TYPES[".js"] ?? "", await wireFile());
     if (path === WORLD_PATH) return send(res, 200, TYPES[".js"] ?? "", await loadWorld());
     if (path === LIBRARY_PATH) return send(res, 200, TYPES[".js"] ?? "", await loadLibrary());
     if (path === SOCKET_PATH) return send(res, 200, "text/plain", "ok");

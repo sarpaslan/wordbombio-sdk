@@ -9,6 +9,8 @@ import { MATCHES, type FedPrompt, type FeedMatch, type PromptFeeder } from "./pr
 import { byteRecord, inputData, outcomeOf, RoomLog, SERVER_LIMITS, UNSENDABLE, type MatchOutcome } from "./roomside.js";
 import { strictWorld } from "./strict.js";
 import { list, REAL_CLOCK, str, wholeNumber, type GameClock } from "./util.js";
+import { UP_NAME } from "./wire/core.js";
+import { PageWire, type Wire, type WireOptions } from "./wire/page.js";
 import { joinWorld, type ClientPort, type ClientWorld, type WorldDef } from "./world/index.js";
 import {
   anchorArgs,
@@ -51,6 +53,7 @@ const RANK_WORDS = 100;
 const POOL_SEED = 1;
 const FRAME_MS = 16;
 const SECOND_MS = 1000;
+const INPUTS = 60;
 
 export interface TestPlayer {
   name: string;
@@ -74,6 +77,14 @@ export interface TestWorldClient<D = unknown> {
   readonly sid: string;
   readonly world: ClientWorld<D>;
   lag(ms: number, jitter?: number): void;
+}
+
+export interface TestPage {
+  readonly sid: string;
+  readonly wire: Wire;
+  lag(ms: number, jitter?: number): void;
+  lose(share: number): void;
+  reload(options?: WireOptions): Wire;
 }
 
 export interface TestEvent {
@@ -110,6 +121,7 @@ export interface TestGame<S extends object = Shape, V extends object = Shape, O 
   submit(sid: string, typed: string, verdict?: TestSubmit): void;
   view(sid: string): V | null;
   client(sid: string): TestWorldClient<D>;
+  page(sid: string, options?: WireOptions): TestPage;
   restart(handler?: ModeHandler<S, V, O, D>): TestGame<S, V, O, D>;
   close(): void;
 }
@@ -177,6 +189,79 @@ class ManualClock implements GameClock {
   }
 }
 
+interface Trip {
+  ms: number;
+  jitter: number;
+  loss: number;
+  up: number;
+  down: number;
+  random: () => number;
+}
+
+interface Page extends TestPage {
+  host: PageHost | null;
+  trip: Trip;
+  hear(data: Uint8Array): void;
+  link(on: boolean): void;
+}
+
+interface PageHost {
+  post(page: Page, text: string): void;
+}
+
+const isSpan = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+
+function setLag(trip: Trip | undefined, ms: number, jitter: number): void {
+  if (!isSpan(ms)) throw invalid("ms", "is a trip in milliseconds, at least 0");
+  if (!isSpan(jitter)) throw invalid("jitter", "is milliseconds, at least 0");
+  if (trip) Object.assign(trip, { ms, jitter });
+}
+
+function pageOf(sid: string, clock: ManualClock, trip: Trip, options: WireOptions | undefined): Page {
+  const load = (opts: WireOptions | undefined): PageWire =>
+    new PageWire(
+      {
+        now: () => clock.now(),
+        send: (text) => page.host?.post(page, text),
+        after: (ms, fn) => clock.after(ms, fn),
+        ready: (run) => run(),
+        online: () => page.host !== null,
+        listen: (hear, online) => {
+          page.hear = hear;
+          page.link = online;
+          return () => {
+            page.hear = page.link = () => {};
+          };
+        },
+      },
+      opts,
+    );
+  let last = options;
+  let wire: Wire;
+  const page: Page = {
+    sid,
+    trip,
+    host: null,
+    hear() {},
+    link() {},
+    get wire() {
+      return wire;
+    },
+    lag: (ms, jitter = 0) => setLag(trip, ms, jitter),
+    lose(share) {
+      if (!isSpan(share) || share > 1) throw invalid("share", "is how much gets lost, 0 to 1");
+      trip.loss = share;
+    },
+    reload(next = last) {
+      wire.close();
+      last = next;
+      return (wire = load(last));
+    },
+  };
+  wire = load(last);
+  return page;
+}
+
 class TestHost<S extends object, V extends object, O extends OptionDefs, D> implements TestGame<S, V, O, D> {
   readonly game: HostedGame<S, V, O, D>;
   private readonly clock: ManualClock;
@@ -192,8 +277,10 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   private match: number;
   private readonly def: WorldDef<D> | null;
   private readonly clients = new Map<string, TestWorldClient<D>>();
-  private readonly trips = new Map<string, { ms: number; jitter: number; up: number; down: number; random: () => number }>();
+  private readonly trips = new Map<string, Trip>();
   private readonly inbound = new Map<string, Window>();
+  private readonly pages = new Map<string, Page>();
+  private readonly inputs = new Map<string, Window>();
   private readonly played: Set<string>;
   private lateJoin: boolean;
   private readonly log: RoomLog;
@@ -254,7 +341,9 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
       (e) => this.fail(e),
     );
     this.handle.begin();
+    for (const [sid, page] of from?.pages ?? []) this.trips.set(sid, page.trip);
     for (const sid of this.game.players.keys()) this.connect(sid);
+    for (const page of from?.pages.values() ?? []) this.attach(page);
     const ticking = this.clock.every(SYNC_MS, () => this.handle.sync(this.clock.now()));
     const framing = this.def ? this.clock.every(FRAME_MS, () => this.frame()) : () => {};
     this.stopTicking = () => {
@@ -372,12 +461,49 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     return client;
   }
 
+  page(sid: string, options?: WireOptions): TestPage {
+    this.player(sid);
+    const trip = this.trips.get(sid);
+    const page = this.pages.get(sid) ?? (trip && pageOf(sid, this.clock, trip, options));
+    if (!page) throw new WordBombError("NOT_FOUND", `no page for session ${sid} in the test game`);
+    if (!page.host) this.attach(page);
+    return page;
+  }
+
+  post(page: Page, text: string): void {
+    const { sid } = page;
+    const now = this.clock.now();
+    const window = this.inputs.get(sid) ?? new Window(INPUTS, SECOND_MS);
+    this.inputs.set(sid, window);
+    if (!window.fits(1, now) || this.lost(sid)) return;
+    window.take(1, now);
+    const data = inputData(text);
+    this.clock.after(this.delay(sid, "up"), () => {
+      if (page.host === this) this.handle.receive("in", { k: KEY, s: sid, n: UP_NAME, d: data });
+    });
+  }
+
+  private attach(page: Page): void {
+    this.pages.set(page.sid, page);
+    page.host = this;
+    page.link(true);
+  }
+
+  private lost(sid: string): boolean {
+    const trip = this.trips.get(sid);
+    return trip !== undefined && trip.loss > 0 && trip.random() < trip.loss;
+  }
+
   restart(handler: ModeHandler<S, V, O, D> = this.handler): TestGame<S, V, O, D> {
     this.answer();
     if (!this.game.isOpen) throw new WordBombError("INVALID", "the test game is closed");
     this.game.flush();
     this.stopTicking();
     this.handle.close("lost");
+    for (const page of this.pages.values()) {
+      page.host = null;
+      page.link(false);
+    }
     for (const sid of [...this.clients.keys()]) this.disconnect(sid);
     return new TestHost<S, V, O, D>(handler, this.opts, this);
   }
@@ -385,6 +511,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   close(): void {
     this.stopTicking();
     this.handle.close("closed");
+    for (const page of this.pages.values()) page.wire.close();
     for (const sid of [...this.clients.keys()]) this.disconnect(sid);
   }
 
@@ -404,8 +531,8 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
 
   private connect(sid: string): void {
     const def = this.def;
+    if (!this.trips.has(sid)) this.trips.set(sid, { ms: 0, jitter: 0, loss: 0, up: 0, down: 0, random: seeded(this.trips.size + 1) });
     if (!def || this.clients.has(sid)) return;
-    this.trips.set(sid, { ms: 0, jitter: 0, up: 0, down: 0, random: seeded(this.trips.size + 1) });
     this.inbound.set(sid, new Window(SERVER_LIMITS.inFrames, SECOND_MS));
     const port: ClientPort = {
       now: () => this.clock.now(),
@@ -419,12 +546,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
       sid,
       world,
       lag(ms: number, jitter = 0) {
-        if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) throw invalid("ms", "is a trip in milliseconds, at least 0");
-        if (typeof jitter !== "number" || !Number.isFinite(jitter) || jitter < 0) throw invalid("jitter", "is milliseconds, at least 0");
-        const trip = trips.get(sid);
-        if (!trip) return;
-        trip.ms = ms;
-        trip.jitter = jitter;
+        setLag(trips.get(sid), ms, jitter);
       },
     });
   }
@@ -434,6 +556,12 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.clients.delete(sid);
     this.trips.delete(sid);
     this.inbound.delete(sid);
+    this.inputs.delete(sid);
+    const page = this.pages.get(sid);
+    if (page?.host === this) {
+      this.pages.delete(sid);
+      page.wire.close();
+    }
     if (client) attempt(() => client.world.dispose(), (e) => this.fail(e));
   }
 
@@ -465,12 +593,15 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   }
 
   private down(body: Uint8Array, to: readonly string[] | null): void {
-    for (const sid of to ?? [...this.clients.keys()]) {
+    for (const sid of to ?? [...this.trips.keys()]) {
       const client = this.clients.get(sid);
-      if (!client) continue;
+      const page = this.pages.get(sid);
+      if ((!client && !page) || this.lost(sid)) continue;
       const data = new Uint8Array(body);
+      const wire = page?.wire;
       this.clock.after(this.delay(sid, "down"), () => {
-        if (this.clients.get(sid) === client) attempt(() => client.world.receive(data), (e) => this.fail(e));
+        if (client && this.clients.get(sid) === client) attempt(() => client.world.receive(data), (e) => this.fail(e));
+        if (page && page.host === this && page.wire === wire) page.hear(data.slice());
       });
     }
   }

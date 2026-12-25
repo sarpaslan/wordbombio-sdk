@@ -29,6 +29,9 @@
       ],
       "@wordbombio/sdk/world": [
         "./src/world/index.ts"
+      ],
+      "@wordbombio/sdk/wire": [
+        "./src/wire/index.ts"
       ]
     }
   },

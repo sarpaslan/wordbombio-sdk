@@ -5,10 +5,12 @@ import { invalid, refusal, WordBombError } from "./errors.js";
 import { byteFrame, type AppLimits, type AppLink, type LinkBytes } from "./link.js";
 import type { AppBudget } from "./pace.js";
 import { detailsOf, type MatchDetail, ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
-import { Window, WINDOW_MS } from "./pace.js";
+import { LOW_FRAMES, Window, WINDOW_MS } from "./pace.js";
 import { applyPatch, Differ, isObject, type Patch } from "./patch.js";
 import { reasonOf } from "./realtime.js";
 import { list, oncePerText, REAL_CLOCK, record, str, wholeNumber, type GameClock } from "./util.js";
+import { HEAD, isWire, ownFrame, UP_NAME } from "./wire/core.js";
+import { HostWire, type WireSend } from "./wire/host.js";
 import { hostWorld, type HostPort, type HostWorld, type WorldDef } from "./world/index.js";
 
 const NAME = /^[a-z][a-z0-9-]{0,23}$/;
@@ -35,6 +37,8 @@ const LATE_RETRY_MS = 2000;
 const END_RETRY_MS = 3000;
 const PASSING: ReadonlySet<string> = new Set(["GAME_SERVER_DOWN", "RATE_LIMITED", "TIMEOUT"]);
 const HOLD_MAX = 10_000;
+const WIRE_SHARE = 0.6;
+const UNHEARD_MAX = 8;
 const OLD_SERVER = "the game server is too old for byte frames, so byte frames, kept bytes and worlds wait until it's updated";
 
 type Shape = Record<string, unknown>;
@@ -97,6 +101,21 @@ export interface HostedBytes<S extends object = Shape, V extends object = Shape,
   data: Uint8Array;
 }
 
+export interface HostedWire<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> extends HostedPlayerEvent<S, V, O, D> {
+  again: boolean;
+}
+
+export interface WireMessage<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> extends HostedPlayerEvent<S, V, O, D> {
+  data: any;
+}
+
+export interface GameWire<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> {
+  send(name: string, data?: unknown, options?: WireSend): number;
+  on(name: string, fn: (message: WireMessage<S, V, O, D>) => unknown): () => void;
+  waiting(sid?: string): number;
+  isOpen(sid: string): boolean;
+}
+
 export interface HostedGameClosed<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> {
   game: HostedGame<S, V, O, D>;
   reason: "closed" | "lost";
@@ -124,6 +143,7 @@ export interface HostedGameEvents<S extends object = Shape, V extends object = S
   input: HostedInput<S, V, O, D>;
   submit: HostedSubmit<S, V, O, D>;
   bytes: HostedBytes<S, V, O, D>;
+  wire: HostedWire<S, V, O, D>;
   options: HostedOptionsChange<S, V, O, D>;
   languages: HostedLanguagesChange<S, V, O, D>;
 }
@@ -161,6 +181,7 @@ interface Charge {
   bytes: number;
   out: number;
   sends: number;
+  low?: boolean;
 }
 
 class GameEvents<S extends object, V extends object, O extends OptionDefs, D> extends Emitter<HostedGameEvents<S, V, O, D>> {
@@ -360,6 +381,10 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private quotaAt = 0;
   private readonly timers = new Set<() => void>();
   private lane: HostWorld<D> | null = null;
+  private post: HostWire | null = null;
+  private lines: GameWire<S, V, O, D> | null = null;
+  private readonly unheard = new Set<string>();
+  private readonly wired = new Map<string, Set<(message: WireMessage<S, V, O, D>) => unknown>>();
   private keptBytes: Uint8Array | null = null;
   private keeping: Uint8Array | null = null;
   private lastKept: Uint8Array | null = null;
@@ -487,15 +512,43 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     return this.lane;
   }
 
+  get wire(): GameWire<S, V, O, D> {
+    this.lines ??= {
+      send: (name, data, options = {}) => {
+        const to = options.to === undefined ? null : typeof options.to === "string" ? [options.to] : [...options.to];
+        if (to?.some((sid) => typeof sid !== "string" || !sid)) throw invalid("to", "is a session id or a list of them");
+        try {
+          return this.mail().send(name, data, to, options.bulk === true, options.done);
+        } catch (e) {
+          throw invalid("wire message", `can't be sent: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      },
+      on: (name, fn) => {
+        if (typeof name !== "string" || !name || typeof fn !== "function") throw invalid("wire.on", "takes a message name and a function");
+        this.mail();
+        const fns = this.wired.get(name) ?? new Set();
+        this.wired.set(name, fns.add(fn));
+        return () => {
+          fns.delete(fn);
+        };
+      },
+      waiting: (sid) => this.mail().waiting(sid),
+      isOpen: (sid) => this.mail().isOpen(sid),
+    };
+    return this.lines;
+  }
+
   get kept(): Uint8Array | null {
     return this.keptBytes;
   }
 
   on<K extends keyof HostedGameEvents<S, V, O, D>>(event: K, fn: (payload: HostedGameEvents<S, V, O, D>[K]) => unknown): () => void {
+    if (event === "wire") this.mail();
     return this.events.on(event, fn);
   }
 
   once<K extends keyof HostedGameEvents<S, V, O, D>>(event: K, fn: (payload: HostedGameEvents<S, V, O, D>[K]) => unknown): () => void {
+    if (event === "wire") this.mail();
     return this.events.once(event, fn);
   }
 
@@ -575,8 +628,9 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   sendBytes(data: Uint8Array | ArrayBuffer, options: EmitOptions = {}): boolean {
     if (this.ctx.world) throw new WordBombError("INVALID", "this game's world owns its byte frames: send your own with world.send");
     const limits = this.ctx.link.limits;
-    const body = bytesArg(data, limits?.byteMax ?? 0);
-    return this.pushBytes(body, targetsOf(options.to, limits));
+    const max = limits?.byteMax ?? 0;
+    const body = bytesArg(data, this.post && max ? max - HEAD : max);
+    return this.pushBytes(this.post && isWire(body) ? ownFrame(body) : body, targetsOf(options.to, limits));
   }
 
   keep(data: Uint8Array | ArrayBuffer): void {
@@ -584,7 +638,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.stash(bytesArg(data, this.ctx.link.limits?.keepMax ?? 0));
   }
 
-  private pushBytes(body: Uint8Array, to: readonly string[] | null): boolean {
+  private pushBytes(body: Uint8Array, to: readonly string[] | null, low = false): boolean {
     const limits = this.ctx.link.limits;
     if (!this.open || !this.live || !limits) return false;
     if (!limits.byteMax) {
@@ -600,7 +654,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     const size = body.length;
     const sends = targets ? targets.length : this.roster.size;
     const charge: Charge = targets
-      ? { window: null, seatFrames: true, room: 0, seats: targets.map((sid) => [sid, size] as const), bytes: frame.length, out: size * sends, sends }
+      ? { window: null, seatFrames: true, room: 0, seats: targets.map((sid) => [sid, size] as const), bytes: frame.length, out: size * sends, sends, low }
       : { window: room.byteFrames, seatFrames: false, room: size, seats: [], bytes: frame.length, out: size * sends, sends };
     return this.deliver(room, frame, charge, now) === "sent";
   }
@@ -879,10 +933,17 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if ((charge.window && !charge.window.fits(1, now)) || !room.bytes.fits(charge.room, now)) return "room";
     for (const [sid, bytes] of charge.seats) {
       const seat = this.seat(room, sid);
-      if (!seat.bytes.fits(bytes, now) || (charge.seatFrames && !seat.frames.fits(1, now))) return "room";
+      if (charge.low) {
+        if (!this.seatFitsLow(seat, bytes, now)) return "room";
+      } else if (!seat.bytes.fits(bytes, now) || (charge.seatFrames && !seat.frames.fits(1, now))) return "room";
     }
-    if (!this.ctx.link.budget.fits(charge.bytes, now, charge.out, charge.sends)) return "app";
-    return null;
+    const { budget } = this.ctx.link;
+    const fits = charge.low ? budget.fitsLow(charge.bytes, now, charge.out, charge.sends) : budget.fits(charge.bytes, now, charge.out, charge.sends);
+    return fits ? null : "app";
+  }
+
+  private seatFitsLow(seat: SeatBudget, bytes: number, now: number): boolean {
+    return seat.frames.fitsLow(1, now, LOW_FRAMES) && seat.bytes.fitsLow(bytes, now);
   }
 
   private deliver(room: RoomBudget, frame: string | Uint8Array, charge: Charge, now: number): Step {
@@ -895,7 +956,11 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       const seat = this.seat(room, sid);
       seat.bytes.take(bytes, now);
       if (charge.seatFrames) seat.frames.take(1, now);
+      if (!charge.low) continue;
+      seat.bytes.countLow(bytes, now);
+      seat.frames.countLow(1, now);
     }
+    if (charge.low) this.ctx.link.budget.countLow(charge.bytes, now, charge.out, charge.sends);
     return "sent";
   }
 
@@ -1124,6 +1189,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private offline(): void {
     this.live = false;
     this.queue.length = 0;
+    this.post?.offline();
   }
 
   private reopen(frame: Record<string, unknown>): void {
@@ -1151,6 +1217,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if ((frame.lj !== 0) !== this.lateOpen) this.tellLateJoin();
     this.track(started, match);
     if (this.running && this.noted.length) this.tellDetails();
+    this.post?.online();
   }
 
   private track(started: boolean, match: number | null): void {
@@ -1191,6 +1258,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       this.events.fire("change", { game: this, player, previous });
     } else {
       this.toWorld((world) => world.join(player.sid));
+      this.post?.join(player.sid, false);
       this.events.fire("join", { game: this, player });
     }
     this.relanguage();
@@ -1203,6 +1271,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.roster.delete(sid);
     this.views.delete(sid);
     this.budget?.seats.delete(sid);
+    this.post?.leave(sid);
     this.events.fire("leave", { game: this, player });
     this.toWorld((world) => world.leave(sid));
     this.relanguage();
@@ -1261,7 +1330,9 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private input(frame: Record<string, unknown>): void {
     const player = this.roster.get(str(frame.s));
     const name = str(frame.n);
-    if (player && name) this.events.fire("input", { game: this, player, name, data: frame.d });
+    if (!player || !name) return;
+    if (name === UP_NAME && this.post) this.post.receive(player.sid, frame.d);
+    else this.events.fire("input", { game: this, player, name, data: frame.d });
   }
 
   private submit(frame: Record<string, unknown>): void {
@@ -1285,6 +1356,44 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.endScope(false);
     this.events.fire("close", { game: this, reason });
     this.toWorld((world) => world.dispose());
+    this.post?.close();
+  }
+
+  private mail(): HostWire {
+    if (this.post) return this.post;
+    const { clock, link } = this.ctx;
+    const seatOf = (sid: string, now: number): [SeatBudget, number] | null => (link.limits ? [this.seat(this.roomBudget(link.limits), sid), now] : null);
+    const post = new HostWire({
+      now: () => clock.now(),
+      max: () => link.limits?.byteMax ?? 0,
+      rate: () => (link.limits?.seatBytes ?? 0) * WIRE_SHARE,
+      fits: (sid, size) => {
+        const at = seatOf(sid, clock.now());
+        return at !== null && this.seatFitsLow(at[0], size, at[1]);
+      },
+      push: (frame, to) => this.pushBytes(frame, to, true),
+      after: (ms, fn) => clock.after(ms, () => attempt(fn, (e) => this.ctx.failed(e))),
+      opened: (sid, again) => {
+        const player = this.roster.get(sid);
+        if (player) this.events.fire("wire", { game: this, player, again });
+      },
+      heard: (sid, name, data) => {
+        const player = this.roster.get(sid);
+        const fns = this.wired.get(name);
+        if (!player) return;
+        if (!fns?.size) {
+          if (this.unheard.size < UNHEARD_MAX) this.unheard.add(name);
+          if (this.unheard.has(name)) this.report("INVALID", `a page sent "${name}" over the wire and nothing listens: game.wire.on("${name}", ...)`);
+        } else for (const fn of [...fns]) attempt(() => fn({ game: this, player, data }), (e) => this.ctx.failed(e));
+      },
+      failed: (e) => this.ctx.failed(e),
+      broken: (sid) => this.report("INVALID", `the page of ${sid} sent a broken wire frame, so its wire stays quiet until the page loads again`),
+    });
+    this.post = post;
+    if (!this.live) post.offline();
+    if (!this.open) post.close();
+    for (const sid of this.roster.keys()) post.join(sid, true);
+    return post;
   }
 }
 

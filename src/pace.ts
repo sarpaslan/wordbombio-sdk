@@ -1,6 +1,10 @@
 import type { AppLimits } from "./link.js";
 
 const PACE = 0.8;
+const LOW_MOST = 0.85;
+const LOW_LEAST = 0.15;
+const LOW_OWN = 0.75;
+export const LOW_FRAMES = 0.3;
 export const WINDOW_MS = 1100;
 
 const paced = (limit: number) => Math.max(1, Math.floor(limit * PACE));
@@ -10,6 +14,9 @@ export class Window {
   private readonly cost: number[] = [];
   private head = 0;
   private sum = 0;
+  private low: Window | null = null;
+  private tightAt = Number.NEGATIVE_INFINITY;
+  private wantAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     private max: number,
@@ -27,7 +34,30 @@ export class Window {
 
   fits(cost: number, now: number): boolean {
     this.prune(now);
-    return this.sum + cost <= this.max || (this.burst && this.head === this.at.length);
+    const kept = now - this.wantAt < this.ms ? Math.max(0, this.max * LOW_LEAST - (this.low?.total(now) ?? 0)) : 0;
+    const fits = this.sum + cost + kept <= this.max || this.empty();
+    if (!fits) this.tightAt = now;
+    return fits;
+  }
+
+  fitsLow(cost: number, now: number, own = LOW_OWN): boolean {
+    this.prune(now);
+    const low = (this.low?.total(now) ?? 0) + cost;
+    const fits = this.sum + cost <= this.max || this.empty();
+    if (low <= this.max * LOW_LEAST) {
+      if (!fits) this.wantAt = now;
+      return fits;
+    }
+    return fits && low <= this.max * own && now - this.tightAt >= this.ms && this.sum + cost <= this.max * LOW_MOST;
+  }
+
+  countLow(cost: number, now: number): void {
+    this.low ??= new Window(Number.POSITIVE_INFINITY, this.ms);
+    this.low.take(cost, now);
+  }
+
+  private empty(): boolean {
+    return this.burst && this.head === this.at.length;
   }
 
   wait(cost: number, now: number): number {
@@ -42,6 +72,11 @@ export class Window {
       if (sum + cost <= this.max) return (this.at[i] ?? now) + this.ms - now;
     }
     return 0;
+  }
+
+  total(now: number): number {
+    this.prune(now);
+    return this.sum;
   }
 
   take(cost: number, now: number): void {
@@ -92,6 +127,18 @@ export class AppBudget {
     if (!this.frames || !this.bytes || !this.egress || !this.sends) return true;
     if (!this.frames.fits(this.held ? 2 : 1, now) || !this.bytes.fits(cost + this.held, now)) return false;
     return sends === 0 || (this.egress.fits(out, now) && this.sends.fits(sends, now));
+  }
+
+  fitsLow(cost: number, now: number, out: number, sends: number): boolean {
+    if (!this.frames || !this.bytes || !this.egress || !this.sends) return true;
+    return this.frames.fitsLow(this.held ? 2 : 1, now) && this.bytes.fitsLow(cost + this.held, now) && this.egress.fitsLow(out, now) && this.sends.fitsLow(sends, now);
+  }
+
+  countLow(cost: number, now: number, out: number, sends: number): void {
+    this.frames?.countLow(1, now);
+    this.bytes?.countLow(cost, now);
+    this.egress?.countLow(out, now);
+    this.sends?.countLow(sends, now);
   }
 
   controlWait(cost: number, now: number): number {
