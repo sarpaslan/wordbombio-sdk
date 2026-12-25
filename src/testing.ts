@@ -326,7 +326,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
       world: this.def,
       failed: (e) => this.failures.push(e instanceof Error ? e : new Error(String(e))),
       lost: () => this.handle.close("lost"),
-      eventWait: () => WINDOW_MS + 2 * SYNC_MS,
+      eventWait: () => WINDOW_MS + 2 * SYNC_MS, ticked: () => 0,
     });
     this.game = opened.game;
     this.handle = opened.handle;
