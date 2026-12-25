@@ -11,7 +11,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 - `?spectate` in the preview's address opens a tab as a spectator.
 - The preview starts your mode again when a linked `@wordbombio/sdk` is built again, and refuses to start when another program has its port on `localhost`.
 - `createTestGame` players take a `userId`, so a test can have someone leave and come back.
-- `near` on a world's kind sends its entities only to players within that many units, with entities coming and going as players walk, and `world.focus(sid, target)` for spectators and cameras. With 8 players spread over 300 moving entities a player gets about 1 KB a second instead of 38. Worlds without it are unchanged.
+- `near` on a world's kind sends its entities only to players within that many units, with entities coming and going as players walk, and `world.focus(sid, target)` for spectators and cameras. With 8 players spread over 300 moving entities a player gets about 1 KB a second instead of 38. Players who stand together share their frames. Worlds without it are unchanged.
 - `keep: false` on a world's kind leaves its entities out of what's kept for a restart of your process, for props and creatures your handler makes again itself.
 
 ### Changed

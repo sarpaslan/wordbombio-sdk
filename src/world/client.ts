@@ -29,6 +29,8 @@ import {
   UP_ASK,
   UP_PIECES,
   UP_DELTAS,
+  S_AFTER,
+  before,
   writeKeys,
   SYNC_SET,
   UP_BYTES,
@@ -612,7 +614,7 @@ class Client<D> implements ClientWorld<D> {
     const ahead = (f: Uint8Array): number => ((f[1] ?? 0) - this.lastN) & 255;
     for (;;) {
       this.late = this.late.filter((f) => ahead(f) > 0 && ahead(f) < 128);
-      const next = this.late.find((f) => ahead(f) === 1);
+      const next = this.late.find((f) => before(f) === this.lastN);
       if (!next) break;
       this.hole = false;
       this.missedAt = Infinity;
@@ -662,7 +664,7 @@ class Client<D> implements ClientWorld<D> {
     r.u8();
     const n = r.u8();
     const T = unwrap16(r.u16(), this.ref());
-    if (n !== ((this.lastN + 1) & 255)) {
+    if (before(frame) !== this.lastN) {
       const ahead = (n - this.lastN) & 255;
       if ((ahead === 0 || ahead >= 128) && T <= this.seen) return;
       this.askAt = -Infinity;
@@ -691,7 +693,8 @@ class Client<D> implements ClientWorld<D> {
       const type = r.u8();
       const count = r.varint();
       for (let i = 0; i < count; i++) {
-        if (type === S_DEL) this.del(r.id(), now, dropped);
+        if (type === S_AFTER) r.u8();
+        else if (type === S_DEL) this.del(r.id(), now, dropped);
         else if (type === S_ADD) this.add(r).since = T;
         else if (type === S_SMALL || type === S_FAR) {
           const id = r.id();

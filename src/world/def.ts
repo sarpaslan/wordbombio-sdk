@@ -49,6 +49,7 @@ export interface Spec {
   wide: boolean;
   drawn: boolean;
   near: boolean;
+  close: number;
   buttons: InputSpec[];
   inputs: InputSpec[];
   inputSize: number;
@@ -67,6 +68,7 @@ export const ANGLE_STEP = Math.PI / 128;
 export const AIM_STEP = Math.PI / 32768;
 export const Q16 = 32767;
 export const FINE = 16777216;
+const CLOSE = 0.25;
 const Q32 = 2147483647;
 const TAU = Math.PI * 2;
 const FIELD_TYPES: readonly FieldType[] = ["num", "angle", "u8", "flag", "ref", "int"];
@@ -160,7 +162,7 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
     };
     kinds.push(spec);
     kindMap.set(name, spec);
-    shapeText += `|${name}:${authority === "player" ? "player2" : authority}:${spec.controlled ? 1 : 0}${spec.computed ? 1 : 0}${spec.awake ? "a" : ""}:${fields.map((f) => `${f.name}=${f.type}`).join(",")}:${own.map((f) => `${f.name}=${f.type}`).join(",")}`;
+    shapeText += `|${name}:${authority === "player" ? "player2" : authority}:${spec.controlled ? 1 : 0}${spec.computed ? 1 : 0}${spec.awake ? "a" : ""}${spec.near < Infinity ? "n" : ""}:${fields.map((f) => `${f.name}=${f.type}`).join(",")}:${own.map((f) => `${f.name}=${f.type}`).join(",")}`;
     sourceText += `|${name}:${source(kd.step)}:${source(kd.tick)}:${source(kd.at)}:${source(kd.limit)}`;
   }
   const cues = [...(def.cues ?? [])].slice(0, 32);
@@ -180,6 +182,7 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
     wide,
     drawn: def.reads === "drawn",
     near: kinds.some((k) => k.near < Infinity),
+    close: Math.min(...kinds.map((k) => k.near)) * CLOSE,
     buttons,
     inputs,
     inputSize,

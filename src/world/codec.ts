@@ -19,6 +19,7 @@ export const S_REC = 3;
 export const S_ADD = 4;
 export const S_DEL = 5;
 export const S_DATA = 6;
+export const S_AFTER = 7;
 
 export const R_SMALL = 1;
 export const R_FAR = 2;
@@ -38,6 +39,16 @@ export const A_BY = 8;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+export function before(delta: Uint8Array): number {
+  return delta[4] === S_AFTER ? (delta[6] ?? 0) : ((delta[1] ?? 0) - 1) & 255;
+}
+
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 
 export function heardOf(heard: number, gen: number): boolean {
   return heard >= 0 && (heard - gen) >>> 0 < 0x80000000;

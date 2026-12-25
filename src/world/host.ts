@@ -26,6 +26,8 @@ import {
   UP_ASK,
   UP_PIECES,
   UP_DELTAS,
+  S_AFTER,
+  sameBytes,
   SYNC_SET,
   UP_BYTES,
   UP_COMMANDS,
@@ -117,6 +119,7 @@ const ECHO_MAX = 16000;
 const FIX_MS = 1000;
 const REACH_MS = 5000;
 const CALM_MS = 10000;
+const PART = 1.5;
 const STAY = 1.2;
 const VIEW_MS = 250;
 
@@ -199,6 +202,12 @@ interface View {
   from: Point[];
   near: Set<number> | null;
   list: HEnt[] | null;
+}
+
+interface Group {
+  zones: Set<number>;
+  views: View[];
+  from: Point[];
 }
 
 interface Player {
@@ -318,6 +327,7 @@ class Host<D> implements HostWorld<D> {
   private keepFree = 0;
   private partSet = 0;
   private firstN = 0;
+  private viewN = 0;
   private call: StepCall | null = null;
   private readonly calls: StepCall;
   private disposed = false;
@@ -518,7 +528,7 @@ class Host<D> implements HostWorld<D> {
   }
 
   private audienceOf(sid: string): Audience {
-    const aud: Audience = { key: `@${sid}`, zones: new Set(), sids: new Set(), n: 0, known: new Set(), log: [], logBytes: 0, echoAt: Infinity, echoGap: ECHO_MS, view: { sid, focus: null, from: [], near: null, list: null } };
+    const aud: Audience = { key: `@${sid}`, zones: new Set(), sids: new Set(), n: this.viewN, known: new Set(), log: [], logBytes: 0, echoAt: Infinity, echoGap: ECHO_MS, view: { sid, focus: null, from: [], near: null, list: null } };
     this.audiences.set(aud.key, aud);
     return aud;
   }
@@ -539,7 +549,7 @@ class Host<D> implements HostWorld<D> {
     return e.me.parent === null && !e.kind.computed ? e.me : positionOf(this.current(e), { x: 0, y: 0, z: 0 }, (id) => this.get(id));
   }
 
-  private see(aud: Audience, view: View, places: Map<HEnt, Point>): void {
+  private standing(view: View): Point[] {
     const { focus } = view;
     const from: Point[] = [];
     for (const e of this.players.get(view.sid)?.ents ?? []) if (e.kind.controlled && !e.removed) from.push(this.place(e));
@@ -548,22 +558,27 @@ class Host<D> implements HostWorld<D> {
       else from.push(this.place(focus));
     } else if (focus) from.push(focus);
     if (from.length > 0) view.from = from.map(({ x, y, z }) => ({ x, y, z }));
-    if (view.from.length === 0) {
-      view.near = view.list = null;
-      return;
-    }
-    const was = view.near;
+    return [...view.from];
+  }
+
+  private see({ zones, views, from }: Group, places: Map<HEnt, Point>): void {
+    const was = [...new Set(views.map((view) => view.near))];
+    const sids = new Set<string | null>(views.map((view) => view.sid));
     const near = new Set<number>();
     const list: HEnt[] = [];
-    view.near = near;
-    view.list = list;
+    for (const view of views) {
+      view.near = near;
+      view.list = list;
+    }
     let carried = false;
     for (const e of this.ents.values()) {
-      if (e.removed || (e.zone !== 0 && !aud.zones.has(e.zone))) continue;
-      if (e.kind.near < Infinity && e.me.owner !== view.sid) {
-        const at = places.get(e);
-        const reach = e.kind.near * (was?.has(e.id) ? STAY : 1);
-        if (!at || !within(view.from, at, reach * reach)) continue;
+      if (e.removed || (e.zone !== 0 && !zones.has(e.zone))) continue;
+      if (e.kind.near < Infinity) {
+        if (!sids.has(e.me.owner)) {
+          const at = places.get(e);
+          const reach = e.kind.near * (was.some((seen) => seen?.has(e.id)) ? STAY : 1);
+          if (!at || !within(from, at, reach * reach)) continue;
+        }
         near.add(e.id);
       }
       list.push(e);
@@ -575,7 +590,7 @@ class Host<D> implements HostWorld<D> {
       let up = e.me.parent === null ? null : this.ent(e.me.parent);
       while (up && !has.has(up)) {
         near.add(up.id);
-        if (!this.visible(up, aud)) break;
+        if (up.zone !== 0 && !zones.has(up.zone)) break;
         has.add(up);
         list.push(up);
         up = up.me.parent === null ? null : this.ent(up.me.parent);
@@ -588,7 +603,27 @@ class Host<D> implements HostWorld<D> {
     if (this.players.size === 0) return;
     const places = new Map<HEnt, Point>();
     for (const k of this.spec.kinds) if (k.near < Infinity) for (const e of this.pool(k.name)) if (!e.removed) places.set(e, this.place(e));
-    for (const aud of this.audiences.values()) if (aud.view) this.see(aud, aud.view, places);
+    const groups: Group[] = [];
+    const apart = this.spec.close ** 2;
+    for (const aud of this.audiences.values()) {
+      if (!aud.view) continue;
+      const group: Group = { zones: aud.zones, views: [aud.view], from: this.standing(aud.view) };
+      if (group.from.length === 0) {
+        aud.view.near = aud.view.list = null;
+        continue;
+      }
+      for (let i = groups.length - 1; i >= 0; i--) {
+        const other = groups[i];
+        if (!other || zoneKey([...other.zones]) !== zoneKey([...group.zones])) continue;
+        const shared = group.views.some((v) => v.near && other.views.some((o) => o.near === v.near));
+        if (!group.from.some((at) => within(other.from, at, shared ? apart * PART ** 2 : apart))) continue;
+        groups.splice(i, 1);
+        group.views.push(...other.views);
+        group.from.push(...other.from);
+      }
+      groups.push(group);
+    }
+    for (const group of groups) this.see(group, places);
   }
 
   focus(sid: string, target: Ent | Point | number | null): void {
@@ -1071,12 +1106,13 @@ class Host<D> implements HostWorld<D> {
     const count = r.u8();
     if (tick !== (p.syncTick & 0xffff) || p.needSync || p.owed) return;
     const now = this.port.now();
+    const oldest = PIECES_MS / this.spec.stepMs;
     if (now - p.againAt >= 1000) {
       p.againAt = now;
       p.again = 0;
     }
     for (const payload of p.aud.log) {
-      if ((((payload[1] ?? 0) - from) & 255) >= count) continue;
+      if ((((payload[1] ?? 0) - from) & 255) >= count || ((this.tick - (((payload[2] ?? 0) << 8) | (payload[3] ?? 0))) & 0xffff) > oldest) continue;
       p.again += Math.max(payload.length, AGAIN_LEAST);
       if (p.again > AGAIN_BYTES || !this.sendPayload(payload, [p.sid])) return;
       p.pieceAt = now;
@@ -1865,19 +1901,41 @@ class Host<D> implements HostWorld<D> {
     return aud.sids.size === this.players.size ? undefined : [...aud.sids].filter((sid) => !this.players.get(sid)?.waits);
   }
 
-  private echo(aud: Audience, now: number): void {
+  private reachAll(auds: readonly Audience[]): string[] | undefined {
+    const [first] = auds;
+    if (auds.length === 1 && first) return this.reach(first);
+    const sids = auds.flatMap((aud) => [...aud.sids]);
+    return sids.length === this.players.size ? undefined : sids.filter((sid) => !this.players.get(sid)?.waits);
+  }
+
+  private startDelta(aud: Audience, T: number): Writer {
     const w = this.w.reset();
+    const n = ((aud.view ? this.viewN : aud.n) + 1) & 255;
     w.u8(DOWN_DELTA);
-    w.u8(aud.n + 1);
-    w.u16(this.tick);
-    const to = this.reach(aud);
+    w.u8(n);
+    w.u16(T);
+    if (aud.n === ((n - 1) & 255)) return w;
+    w.u8(S_AFTER);
+    w.varint(1);
+    w.u8(aud.n);
+    return w;
+  }
+
+  private echo(aud: Audience, now: number): void {
+    const alike = aud.view ? [...this.audiences.values()].filter((o) => o.view && o.n === aud.n && now >= o.echoAt) : [aud];
+    const w = this.startDelta(aud, this.tick);
+    const to = this.reachAll(alike);
     const payload = w.finish();
-    if (to?.length !== 0 && this.sendPayload(payload, to)) {
-      this.logDelta(aud, payload);
-      aud.n = (aud.n + 1) & 255;
-      aud.echoGap = Math.min(ECHO_MAX, aud.echoGap * 2);
+    const sent = to?.length !== 0 && this.sendPayload(payload, to);
+    if (sent && aud.view) this.viewN = payload[1] ?? 0;
+    for (const one of alike) {
+      if (sent) {
+        this.logDelta(one, payload);
+        one.n = payload[1] ?? 0;
+        one.echoGap = Math.min(ECHO_MAX, one.echoGap * 2);
+      }
+      one.echoAt = now + one.echoGap;
     }
-    aud.echoAt = now + aud.echoGap;
     this.lastFlush = now;
   }
 
@@ -2005,10 +2063,8 @@ class Host<D> implements HostWorld<D> {
 
   private buildDelta(aud: Audience, recs: Map<number, Rec>, T: number, removed: readonly HEnt[], regive: readonly number[]): { payload: Uint8Array; known: Set<number> } | null {
     if (aud.view && !this.players.get(aud.view.sid)?.synced) return null;
-    const w = this.w.reset();
-    w.u8(DOWN_DELTA);
-    w.u8(aud.n + 1);
-    w.u16(T);
+    const w = this.startDelta(aud, T);
+    const start = w.n;
     const known = new Set(aud.known);
     const adds: HEnt[] = [];
     const dels: number[] = [];
@@ -2058,6 +2114,7 @@ class Host<D> implements HostWorld<D> {
       if (e.cues && e.about) about.push(e);
       known.add(e.id);
     }
+    if (aud.view) dels.sort((a, b) => a - b);
     if (dels.length) {
       w.u8(S_DEL);
       w.varint(dels.length);
@@ -2087,7 +2144,7 @@ class Host<D> implements HostWorld<D> {
       for (const e of about) this.writeAbout(w, e, T);
     }
     if (this.dataDirty) this.writeData(w);
-    if (w.n <= 4) return null;
+    if (w.n === start) return null;
     return { payload: w.finish(), known };
   }
 
@@ -2152,16 +2209,34 @@ class Host<D> implements HostWorld<D> {
       else deltas[auds.indexOf(aud)] = this.buildDelta(aud, recs, T, removed, regive);
     }
     this.keepFree = 0;
+    const { viewN } = this;
+    const counts = auds.map((aud) => aud.n);
+    const alike: { payload: Uint8Array; auds: Audience[] }[] = [];
+    auds.forEach((aud, i) => {
+      const payload = deltas[i]?.payload;
+      if (!payload) return;
+      const same = aud.view ? alike.find((a) => a.auds[0]?.view && sameBytes(a.payload, payload)) : undefined;
+      if (same) same.auds.push(aud);
+      else alike.push({ payload, auds: [aud] });
+    });
+    for (const { payload, auds: list } of alike) {
+      const all = this.reachAll(list);
+      if (all?.length === 0) continue;
+      if (this.sendPayload(payload, all)) sent++;
+      else if (list.length === 1) refused.push(...list);
+      else for (const aud of list) {
+        const to = this.reach(aud);
+        if (to?.length === 0) continue;
+        if (this.sendPayload(payload, to)) sent++;
+        else refused.push(aud);
+      }
+    }
     auds.forEach((aud, i) => {
       before.push(aud.known);
       const built = deltas[i];
       if (!built) return;
-      const to = this.reach(aud);
-      if (to?.length !== 0) {
-        if (this.sendPayload(built.payload, to)) sent++;
-        else refused.push(aud);
-      }
-      aud.n = (aud.n + 1) & 255;
+      aud.n = built.payload[1] ?? 0;
+      if (aud.view) this.viewN = aud.n;
       if (aud.view) this.arrived(aud.view.sid, aud.known, built.known);
       aud.known = built.known;
       aud.echoGap = ECHO_MS;
@@ -2171,9 +2246,10 @@ class Host<D> implements HostWorld<D> {
     if (refused.length > 0 && sent === 0) {
       auds.forEach((aud, i) => {
         if (aud.known === before[i]) return;
-        aud.n = (aud.n - 1) & 255;
+        aud.n = counts[i] ?? aud.n;
         aud.known = before[i] ?? aud.known;
       });
+      this.viewN = viewN;
       this.gone.push(...removed);
       for (const id of regive) this.regive.add(id);
       this.interval = Math.min(1000, this.interval * 1.5);
@@ -2315,8 +2391,9 @@ class Host<D> implements HostWorld<D> {
     const T = this.tick;
     const aud = p.aud;
     const w = new Writer(1024);
+    const n = aud.view ? this.viewN : aud.n;
     w.u8(DOWN_SYNC);
-    w.u8(aud.n);
+    w.u8(n);
     w.u32(T);
     w.u32(this.spec.shape);
     w.u32(this.port.settled ? 0 : this.spec.source);
@@ -2357,6 +2434,7 @@ class Host<D> implements HostWorld<D> {
       } else w.u8(0);
     }
     if (!this.sendPayload(w.finish(), [p.sid], p)) return;
+    aud.n = n;
     p.needSync = false;
     p.owed = false;
     p.synced = true;

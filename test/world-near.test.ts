@@ -278,7 +278,20 @@ describe("near", () => {
       const { host } = net;
       assert.ok(host);
       for (const p of net.peers.values()) {
-        const from = host.all("hero").filter((h) => h.owner === p.sid).map((h) => host.position(h));
+        const own = (sid: string) => host.all("hero").filter((h) => h.owner === sid).map((h) => host.position(h));
+        const from = own(p.sid);
+        const mates = [...from];
+        const others = new Set(sids.filter((sid) => sid !== p.sid));
+        for (let joined = from.length > 0; joined; ) {
+          joined = false;
+          for (const sid of others) {
+            const theirs = own(sid);
+            if (!theirs.some((a) => mates.some((b) => Math.hypot((a?.x ?? 0) - (b?.x ?? 0), (a?.z ?? 0) - (b?.z ?? 0)) <= 15.1))) continue;
+            mates.push(...theirs);
+            others.delete(sid);
+            joined = true;
+          }
+        }
         const ridden = new Set(p.world.entities.map((e) => e.parent));
         for (const e of [...host.all("rock"), ...host.all("hero")]) {
           const at = host.position(e);
@@ -290,12 +303,180 @@ describe("near", () => {
           if (seen) assert.equal(seen.fields.hp, e.hp, where);
           if (from.length === 0 || !at || e.owner === p.sid) continue;
           const reach = e.kind === "hero" ? 60 : 40;
-          const d = Math.min(...from.map((o) => Math.hypot(at.x - (o?.x ?? 0), at.z - (o?.z ?? 0))));
-          if (d > reach * 1.2 + 0.1 && !ridden.has(e.id)) assert.ok(!seen, `${where} is ${d} away`);
+          const away = (all: typeof from): number => Math.min(...all.map((o) => Math.hypot(at.x - (o?.x ?? 0), at.z - (o?.z ?? 0))));
+          const d = away(from);
+          if (away(mates) > reach * 1.2 + 0.1 && !ridden.has(e.id)) assert.ok(!seen, `${where} is ${d} away`);
           if (d < reach - 0.1) assert.ok(seen, `${where} is ${d} away`);
         }
       }
       assert.deepEqual([...net.hostErrors, ...net.clientErrors], []);
     }
+  });
+
+  describe("players who stand together", () => {
+    it("stay together at the edge of it, so nothing flickers", () => {
+      const net = new Net<unknown>({ axes: "xz", rate: 10, kinds: { rock: { near: 20, fields: { hp: "int" } } } }, { seed: 3 });
+      net.add("a", { lag: 20 });
+      net.add("b", { lag: 20 });
+      for (let i = 0; i < 100; i++) net.host?.spawn("rock", { x: i - 50 });
+      net.host?.focus("a", { x: 0, y: 0, z: 0 });
+      net.host?.focus("b", { x: 4, y: 0, z: 0 });
+      net.advance(2000);
+      let changes = 0;
+      net.peer("a").world.on("add", () => void changes++);
+      net.peer("a").world.on("remove", () => void changes++);
+      for (let i = 0; i < 100; i++) {
+        net.host?.focus("b", { x: 5 + (i % 10 < 5 ? 0.6 : -0.6), y: 0, z: 0 });
+        net.advance(100);
+      }
+      assert.ok(changes < 10, `${changes} came or went`);
+      net.host?.focus("b", { x: 9, y: 0, z: 0 });
+      net.advance(500);
+      assert.equal(net.peer("a").world.entities.some((e) => e.x > 25), false, "apart again");
+    });
+
+    const crowd: WorldDef = {
+      size: 4000,
+      axes: "xz",
+      rate: 15,
+      input: { move: "stick" },
+      kinds: {
+        rock: { near: 80, fields: { hp: "int" } },
+        mob: {
+          near: 80,
+          fields: { hp: "int" },
+          awake: true,
+          tick(me, w) {
+            me.x = Math.fround(me.x + (w.tick % 60 < 30 ? 0.1 : -0.1));
+            if (w.tick % 90 === 0) me.hp = Number(me.hp) + 1;
+          },
+        },
+        hero: {
+          authority: "player",
+          fields: { hp: "int" },
+          step(me, input, w) {
+            const { move } = input;
+            if (typeof move === "object") me.x = Math.fround(me.x + move.x * 40 * w.dt);
+          },
+        },
+      },
+    };
+    const sids = ["a", "b", "c", "d", "e", "f", "g", "h"];
+
+    function party(place: (i: number) => number, seed = 1) {
+      const net = new Net<unknown>(crowd, { seed, frames: 1000 });
+      const { host } = net;
+      assert.ok(host);
+      for (let i = 0; i < 200; i++) {
+        host.spawn("rock", { x: i * 5, z: i % 9, hp: i });
+        host.spawn("mob", { x: i * 5 + 2, z: -(i % 9) });
+      }
+      const heroes = sids.map((sid, i) => {
+        net.add(sid, { lag: 80 });
+        return host.spawn("hero", { owner: sid, x: place(i) });
+      });
+      net.advance(3000);
+      return { net, host, heroes };
+    }
+
+    function sends(net: Net<unknown>, ms = 4000): number {
+      const from = net.host?.stats.frames ?? 0;
+      net.advance(ms);
+      return ((net.host?.stats.frames ?? 0) - from) / (ms / 1000);
+    }
+
+    function right(net: Net<unknown>, label: string): void {
+      const { host } = net;
+      assert.ok(host);
+      const aud: Map<string, { aud: { known: Set<number> } }> = Reflect.get(host, "players");
+      for (const sid of net.peers.keys()) {
+        const { world } = net.peer(sid);
+        const known = [...(aud.get(sid)?.aud.known ?? [])].sort((x, y) => x - y);
+        assert.deepEqual(world.entities.map((e) => e.id).sort((x, y) => x - y), known, `${label}: ${sid}`);
+        const own = host.all("hero").find((e) => e.owner === sid);
+        assert.ok(own);
+        for (const e of host.all()) if (near(e.x, own.x, 78) && near(e.z, 0, 10)) assert.ok(known.includes(e.id), `${label}: ${sid} misses ${e.kind} ${e.id}`);
+        for (const e of world.entities) {
+          const real = host.get(e.id);
+          assert.ok(real && near(e.x, real.x, 3) && near(Number(e.fields.hp), Number(real.hp), e.kind === "mob" ? 1 : 0), `${label}: ${sid} has another ${e.kind} ${e.id}`);
+        }
+      }
+    }
+
+    it("share their frames, and groups apart get one each", () => {
+      for (const [groups, most] of [[1, 16], [2, 31], [8, 121]] as const) {
+        const { net, host } = party((i) => 50 + (i % groups) * 120 + Math.floor(i / groups) * 3);
+        const { syncs } = host.stats;
+        const count = sends(net);
+        assert.ok(count <= most, `${groups} groups: ${count} frames a second`);
+        assert.equal(host.stats.syncs, syncs);
+        right(net, `${groups} groups`);
+      }
+    });
+
+    it("part and meet again without a resync, and share again", () => {
+      const { net, host } = party((i) => 300 + i * 3);
+      const { syncs } = host.stats;
+      for (const [i, sid] of sids.entries()) net.peer(sid).world.input.set("move", { x: i < 4 ? -1 : 1, y: 0 });
+      net.advance(4000);
+      for (const sid of sids) net.peer(sid).world.input.set("move", { x: 0, y: 0 });
+      net.advance(1000);
+      right(net, "apart");
+      const apart = sends(net);
+      assert.ok(apart > 28 && apart <= 31, `apart: ${apart}`);
+      for (const [i, sid] of sids.entries()) net.peer(sid).world.input.set("move", { x: i < 4 ? 1 : -1, y: 0 });
+      net.advance(4000);
+      for (const sid of sids) net.peer(sid).world.input.set("move", { x: 0, y: 0 });
+      net.advance(1000);
+      right(net, "together");
+      const together = sends(net);
+      assert.ok(together <= 16, `together: ${together}`);
+      assert.equal(host.stats.syncs, syncs);
+    });
+
+    it("stay right while they come, go, lose frames and stand still for long", () => {
+      for (let seed = 1; seed <= 12; seed++) {
+        const { net, host } = party((i) => 100 + (i % 3) * 60, seed);
+        const pick = <T>(list: readonly T[]): T => list[Math.floor(net.random() * list.length)] as T;
+        const loss = pick([0.02, 0.08, 0.15]);
+        for (const sid of sids) net.setFault(sid, { lag: pick([40, 150]), jitter: 20, lossDown: loss, lossUp: loss, dupe: 0.03, reorder: 0.02 });
+        for (let i = 0; i < 30; i++) {
+          const sid = pick(sids);
+          const act = Math.floor(net.random() * 5);
+          if (act === 0) net.cut(sid, pick([200, 1500]));
+          else if (act === 1) host.focus(sid, pick([null, { x: net.random() * 900, y: 0, z: 0 }]));
+          else if (act === 2) {
+            net.remove(sid);
+            net.add(sid, { lag: 80, lossDown: loss, lossUp: loss });
+          } else net.peer(sid).world.input.set("move", { x: pick([-1, 0, 1]), y: 0 });
+          net.advance(pick([50, 300, 1000]));
+        }
+        for (const sid of sids) {
+          net.setFault(sid, { lag: 40 });
+          net.peer(sid).world.input.set("move", { x: 0, y: 0 });
+        }
+        net.advance(6000);
+        right(net, `seed ${seed}`);
+        assert.deepEqual([...net.hostErrors, ...net.clientErrors], []);
+      }
+    });
+
+    it("go on when one of them has no room left", () => {
+      const { net, host } = party((i) => 300 + i * 3);
+      const send: (data: Uint8Array, to?: readonly string[]) => boolean = Reflect.get(host, "port").send;
+      let full = true;
+      Reflect.get(host, "port").send = (data: Uint8Array, to?: readonly string[]) => (full && (!to || to.includes("h")) ? false : send(data, to));
+      const mob = host.all("mob").find((e) => near(e.x, 300, 20));
+      assert.ok(mob);
+      for (let i = 0; i < 30; i++) {
+        const before = net.peer("a").world.tick;
+        const x = net.peer("a").world.get(mob.id)?.x;
+        net.advance(200);
+        assert.ok(net.peer("a").world.tick > before && net.peer("a").world.get(mob.id)?.x !== x, `${i}`);
+      }
+      full = false;
+      net.advance(4000);
+      right(net, "room again");
+    });
   });
 });
