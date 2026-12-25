@@ -29,7 +29,12 @@ import {
   UP_ASK,
   UP_BYTES,
   UP_COMMANDS,
+  heardOf,
+  U_CUES,
+  U_HEARD,
+  U_PARENT,
   UP_REPORT,
+  readKeys,
   Writer,
 } from "./codec.js";
 import {
@@ -121,6 +126,13 @@ interface Held {
   showing: boolean;
 }
 
+interface Owed {
+  prev: number;
+  gen: number;
+  all: Set<number>;
+  fresh: Set<number>;
+}
+
 interface CEnt {
   id: number;
   kind: KindSpec;
@@ -158,6 +170,8 @@ interface CEnt {
   veiled: number;
   report: Float64Array | null;
   sureAt: number;
+  fixGen: number;
+  said: number;
   firstStamp: number;
   since: number;
   swap: boolean;
@@ -885,6 +899,8 @@ class Client<D> implements ClientWorld<D> {
       veiled: 0,
       report: null,
       sureAt: Infinity,
+      fixGen: -1,
+      said: 0,
       firstStamp: -Infinity,
       since: -Infinity,
       swap: false,
@@ -975,7 +991,7 @@ class Client<D> implements ClientWorld<D> {
     const count = r.varint();
     const keep = new Set<number>();
     const listed: CEnt[] = [];
-    const exact: { c: CEnt; vals: Float64Array; parent: number | null }[] = [];
+    const exact: { c: CEnt; vals: Float64Array; parent: number | null; owed: Owed | null }[] = [];
     for (let i = 0; i < count; i++) {
       const id = r.id();
       const k = this.spec.kinds[r.u8()];
@@ -992,10 +1008,12 @@ class Client<D> implements ClientWorld<D> {
       const stamp = unwrap16(r.u16(), T);
       const frame = unwrap16(r.u16(), T);
       let c = this.ents.get(id);
+      let made = false;
       const known = same && c !== undefined && c.kind === k && c.owner === owner && !c.hidden && !c.veiled && c.parent === parent && c.on === parent;
       if (!c || c.kind !== k || c.owner !== owner) {
         if (c) this.drop(c, true);
         c = this.makeC(id, k, owner, zone, parent);
+        made = true;
         this.ents.set(id, c);
         if (c.pred) this.addOwn(c);
         this.fresh.push(c);
@@ -1004,8 +1022,10 @@ class Client<D> implements ClientWorld<D> {
         c.veiled = 0;
         this.fresh.push(c);
       }
-      c.parent = parent;
-      c.out.parent = parent;
+      if (!c.pred || k.authority === "app" || made) {
+        c.parent = parent;
+        c.out.parent = parent;
+      }
       c.zone = zone;
       c.removeAt = Infinity;
       c.held = [];
@@ -1037,7 +1057,9 @@ class Client<D> implements ClientWorld<D> {
       if (r.u8()) {
         const ev = new Float64Array(k.size);
         const p = this.readExact(r, k, ev);
-        if (c.pred) exact.push({ c, vals: ev, parent: p });
+        const owed = k.authority === "player" ? this.readOwed(r, k) : null;
+        if (owed && made) for (let j = 0; j <= k.size; j++) owed.all.add(j);
+        if (c.pred) exact.push({ c, vals: ev, parent: p, owed });
       }
     }
     for (const c of this.ents.values()) {
@@ -1074,7 +1096,10 @@ class Client<D> implements ClientWorld<D> {
     this.hostCues = [];
     if (missed) for (const said of this.saidCues) if (said.c <= base) said.sure = true;
     if (this.ct === -Infinity || this.ct < last) this.ct = Math.max(last, T - 1);
-    for (const x of exact) this.adopt(x.c, base, x.vals, x.parent, true);
+    for (const x of exact) {
+      if (x.owed) this.settleOwed(x.c, base, x.vals, x.parent, x.owed, true);
+      else this.adopt(x.c, base, x.vals, x.parent, true);
+    }
     this.showFresh(now);
     this.stats.syncs++;
     this.wantSync = false;
@@ -1120,16 +1145,46 @@ class Client<D> implements ClientWorld<D> {
     const T = unwrap16(t16, Number.isFinite(this.ct) ? this.ct : this.ref());
     const vals = new Float64Array(c.kind.size);
     const parent = this.readExact(r, c.kind, vals);
-    this.gen = gen;
     this.stats.fixes++;
-    this.adopt(c, T, vals, parent, false);
-    this.reclaim();
     if (c.kind.authority === "player") {
-      c.report = vals.slice(0, 3 + c.kind.fields.length);
-      c.sureAt = Infinity;
+      this.settleOwed(c, T, vals, parent, this.readOwed(r, c.kind), false);
       this.lastNews = -Infinity;
       if (this.ack >= this.lastEffective) this.unackedAt = Infinity;
+      return;
     }
+    this.gen = gen;
+    this.adopt(c, T, vals, parent, false);
+    this.reclaim();
+  }
+
+  private readOwed(r: Reader, k: KindSpec): Owed {
+    return { prev: r.u32(), gen: r.u32(), all: readKeys(r, k.size + 1), fresh: readKeys(r, k.size + 1) };
+  }
+
+  private settleOwed(c: CEnt, T: number, vals: Float64Array, parent: number | null, owed: Owed, quiet: boolean): void {
+    const { me, kind: k } = c;
+    if (!me) return;
+    const keys = heardOf(c.fixGen, owed.gen) ? null : heardOf(c.fixGen, owed.prev) ? owed.fresh : owed.all;
+    c.fixGen = owed.gen;
+    c.report = null;
+    c.sureAt = Infinity;
+    if (!keys || keys.size === 0) return;
+    const next = new Float64Array(k.size);
+    readValues(me, k, next);
+    const swap = keys.has(k.size) && parent !== me.parent;
+    let place = swap;
+    for (let i = 0; i < k.size; i++) {
+      if (!keys.has(i) && !(swap && i < 3)) continue;
+      next[i] = vals[i] ?? 0;
+      if (i < 3) place = true;
+    }
+    if (place) {
+      this.adopt(c, T, next, swap ? parent : me.parent, quiet);
+      return;
+    }
+    for (let i = 3; i < k.size; i++) me[k.keys[i] ?? ""] = next[i] ?? 0;
+    settle(me, k);
+    c.rest = false;
   }
 
   private reclaim(): void {
@@ -1522,12 +1577,14 @@ class Client<D> implements ClientWorld<D> {
       c.held = held;
     }
     if (call.replay) return;
+    const mine = call.self.kind.authority === "player";
     if (call.cues) {
-      this.pendingCues.push({ c: call.tick, bits: call.cues, id: call.self.id });
+      if (mine) call.self.said |= call.cues;
+      else this.pendingCues.push({ c: call.tick, bits: call.cues, id: call.self.id });
       this.tell("cue", call.self.out, call.cues, true);
     }
     for (const { on, bits } of call.about.splice(0)) {
-      this.saidCues.push({ c: call.tick, bits, on, sure: false });
+      this.saidCues.push({ c: call.tick, bits, on, sure: mine });
       this.tell("cue", this.shownAs(on), bits, true);
     }
   }
@@ -1905,7 +1962,8 @@ class Client<D> implements ClientWorld<D> {
     for (const c of this.own) {
       if (c.kind.authority !== "player" || !c.me) continue;
       readValues(c.me, c.kind, this.after);
-      if (c.report && now < c.sureAt && sameValues(c.report, this.after, c.report.length)) continue;
+      const n = 3 + c.kind.fields.length;
+      if (c.report && !c.said && now < c.sureAt && c.report[n] === parentOf(c.me) && sameValues(c.report, this.after, n)) continue;
       list.push(c);
     }
     if (list.length === 0) return;
@@ -1960,7 +2018,12 @@ class Client<D> implements ClientWorld<D> {
   private writeReport(w: Writer, c: CEnt): void {
     const me = c.me;
     if (!me) return;
+    const parent = parentOf(me);
     w.id(c.id);
+    w.u8((parent ? U_PARENT : 0) | (c.said ? U_CUES : 0) | (c.fixGen >= 0 ? U_HEARD : 0));
+    if (c.fixGen >= 0) w.u32(c.fixGen);
+    if (parent) w.id(parent);
+    if (c.said) w.varint(c.said);
     for (const d of this.spec.dims) writeQ(w, qpos(numValue(me[d]), this.spec), this.spec);
     for (let i = 0; i < c.kind.maskBytes; i++) w.u8(i === c.kind.maskBytes - 1 && c.kind.fields.length % 8 ? (1 << c.kind.fields.length % 8) - 1 : 255);
     for (const f of c.kind.fields) writeField(w, f.type, numValue(me[f.name]), this.spec);
@@ -1973,14 +2036,16 @@ class Client<D> implements ClientWorld<D> {
     const n = 3 + c.kind.fields.length;
     readValues(me, c.kind, this.after);
     const last = c.report;
-    let news = false;
+    let news = c.said !== 0 || (last !== null && last[n] !== parentOf(me));
+    c.said = 0;
     for (let i = 0; last && i < n; i++) {
       const type = c.kind.fields[i - 3]?.type ?? "num";
       if (quantField(type, last[i] ?? 0, this.spec) !== quantField(type, this.after[i] ?? 0, this.spec)) news = true;
     }
     c.sureAt = news || !last ? now + SURE_MS : Infinity;
-    c.report ??= new Float64Array(n);
+    c.report ??= new Float64Array(n + 1);
     c.report.set(this.after.subarray(0, n));
+    c.report[n] = parentOf(me);
     return news;
   }
 

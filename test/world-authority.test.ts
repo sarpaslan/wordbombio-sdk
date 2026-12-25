@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { UP_REPORT, Writer } from "../src/world/codec.js";
 import { makeSpec } from "../src/world/def.js";
-import type { WorldDef } from "../src/world/index.js";
+import type { Ent, WorldDef } from "../src/world/index.js";
+import { Net } from "./world-net.js";
 import { MOVER, near, rig, walk, walker, type WalkData } from "./world-helpers.js";
 
 const free: WorldDef<WalkData> = {
@@ -32,13 +33,15 @@ const free: WorldDef<WalkData> = {
   },
 };
 
-function report(id: number, tick: number, gen: number, x: number, z: number): Uint8Array {
+function report(id: number, tick: number, gen: number, x: number, z: number, heard: number): Uint8Array {
   const w = new Writer(32);
   w.u8(2);
   w.u16(tick);
   w.u8(gen);
   w.u8(1);
   w.id(id);
+  w.u8(4);
+  w.u32(heard);
   w.i16(Math.round(x * 128));
   w.i16(Math.round(z * 128));
   return w.finish();
@@ -79,9 +82,11 @@ describe("world cheats", () => {
     r.host.receive("x", ask(def));
     r.run(500);
     const e = r.host.spawn("hopper", { owner: "x" });
+    const made = Math.floor(r.lane.now()) + 1;
     r.run(1500);
-    for (let gen = 0; gen < 4; gen++) r.host.receive("x", report(e.id, r.host.tick & 0xffff, gen, 200, 0));
-    assert.equal(r.host.get(e.id)?.x, 0);
+    r.host.receive("x", report(e.id, r.host.tick & 0xffff, 0, 0.5, 0, made));
+    for (let gen = 0; gen < 4; gen++) r.host.receive("x", report(e.id, r.host.tick & 0xffff, gen, 200, 0, made));
+    assert.equal(r.host.get(e.id)?.x, 0.5);
   });
 
   it("counts a new owner's speed allowance from the hand-off, not the last owner's report", () => {
@@ -97,15 +102,17 @@ describe("world cheats", () => {
     }
     r.run(500);
     const e = r.host.spawn("hopper", { owner: "x" });
+    const made = Math.floor(r.lane.now()) + 1;
     r.run(1500);
-    for (let gen = 0; gen < 4; gen++) r.host.receive("x", report(e.id, r.host.tick & 0xffff, gen, 1, 0));
+    for (let gen = 0; gen < 4; gen++) r.host.receive("x", report(e.id, r.host.tick & 0xffff, gen, 1, 0, made));
     assert.equal(r.host.get(e.id)?.x, 1);
     r.run(5000);
     r.host.give(e, "y");
-    for (let gen = 0; gen < 4; gen++) r.host.receive("y", report(e.id, r.host.tick & 0xffff, gen, 30, 0));
+    const given = Math.floor(r.lane.now()) + 1;
+    for (let gen = 0; gen < 4; gen++) r.host.receive("y", report(e.id, r.host.tick & 0xffff, gen, 30, 0, given));
     assert.equal(r.host.get(e.id)?.x, 1);
     r.run(500);
-    for (let gen = 0; gen < 4; gen++) r.host.receive("y", report(e.id, r.host.tick & 0xffff, gen, 2, 0));
+    for (let gen = 0; gen < 4; gen++) r.host.receive("y", report(e.id, r.host.tick & 0xffff, gen, 2, 0, given));
     assert.equal(r.host.get(e.id)?.x, 2);
   });
 
@@ -246,7 +253,7 @@ describe("world player authority", () => {
     const before = r.host.get(e.id);
     assert.ok(before);
     const z0 = before.z;
-    r.host.receive("a", report(e.id, r.host.tick & 0xffff, 0, 0, z0 + 4));
+    r.host.receive("a", report(e.id, r.host.tick & 0xffff, 0, 0, z0 + 4, 0));
     assert.equal(r.host.get(e.id)?.z, z0);
     r.run(1500);
     assert.ok(a.stats.fixes >= 1);
@@ -311,5 +318,421 @@ describe("world player authority", () => {
     r.run(1500);
     assert.equal(r.host.stats.stalls, 0);
     assert.equal(r.host.stats.fixes, fixes);
+  });
+});
+
+const far: WorldDef = {
+  axes: "xyz",
+  tick: 30,
+  rate: 15,
+  up: 15,
+  unit: 1 / 64,
+  size: 70_000,
+  input: { move: "stick", jump: "button" },
+  cues: ["hop"],
+  kinds: {
+    boat: { fields: { hp: "u8" }, tick: (me, w) => void (me.x = Math.fround(me.x + 2 * w.dt)) },
+    hero: {
+      authority: "player",
+      awake: true,
+      speed: 40,
+      fields: { hp: "u8", face: "angle" },
+      own: { vy: "num", fuel: "num" },
+      step(me, input, w) {
+        const { move } = input;
+        if (typeof move !== "object") return;
+        me.x = Number(me.x) + move.x * 6 * w.dt;
+        me.z = Number(me.z) + move.y * 6 * w.dt;
+        me.fuel = Number(me.fuel) + w.dt;
+        if (input.jump && me.y <= 0) {
+          me.vy = 8;
+          w.cue("hop");
+        }
+        me.vy = Number(me.vy) - 20 * w.dt;
+        me.y = Math.max(0, me.y + me.vy * w.dt);
+        if (me.y === 0) me.vy = 0;
+        if (me.parent !== null) return;
+        w.each("boat", (b) => {
+          if (Math.abs(b.x - me.x) > 1 || Math.abs(b.z - me.z) > 1) return;
+          me.parent = b.id;
+          me.x = me.z = 0;
+          return true;
+        });
+      },
+    },
+  },
+};
+
+const BASE = 60_000;
+
+function walking(seed: number, fault: object = { lag: 150 }) {
+  const net = new Net<unknown>(far, { seed, frames: 1000 });
+  const a = net.add("a", fault);
+  const b = net.add("b", { lag: 80 });
+  const hero = net.host?.spawn("hero", { owner: "a", x: BASE, z: BASE, hp: 20 });
+  assert.ok(hero);
+  net.advance(1500);
+  a.world.input.set("move", { x: 1, y: 0 });
+  let back = 0;
+  let last = BASE;
+  const run = (ms: number, act: (i: number) => void = () => {}): void => {
+    for (let i = 0; i < ms / 16; i++) {
+      act(i);
+      net.advance(16);
+      const x = a.world.mine?.x ?? last;
+      if (x < last) back += last - x;
+      last = x;
+    }
+  };
+  const settled = (): number => {
+    a.world.input.set("move", { x: 0, y: 0 });
+    net.advance(4000);
+    const at = net.host?.get(hero.id)?.x ?? 0;
+    assert.ok(near(a.world.mine?.x ?? 0, at, 0.02), `page ${a.world.mine?.x} app ${at}`);
+    assert.ok(near(b.world.get(hero.id)?.x ?? 0, at, 0.02), `other ${b.world.get(hero.id)?.x} app ${at}`);
+    assert.deepEqual([...net.hostErrors, ...net.clientErrors], []);
+    return at - BASE;
+  };
+  return { net, a, b, hero, run, settled, back: () => back };
+}
+
+describe("world.set on what a player's page runs", () => {
+  it("sends only what it names, so a player keeps moving while the app sets a field every tick", () => {
+    const { net, a, hero, run, settled, back } = walking(1);
+    run(5000, (i) => {
+      if (i % 2 === 0) net.host?.set(hero, { hp: i % 200 });
+    });
+    assert.ok(back() < 0.02, `went back ${back()}`);
+    assert.ok(settled() > 28);
+    assert.equal(a.world.mine?.fields.hp, hero.hp);
+  });
+
+  it("knocks a player without pulling them back, and leaves the rest of their own fields alone", () => {
+    const { net, a, hero, run, settled, back } = walking(2);
+    run(1000);
+    net.host?.set(hero, { vy: 10 });
+    let high = 0;
+    run(1500, () => (high = Math.max(high, a.world.mine?.y ?? 0)));
+    assert.ok(high > 1.5, `rose ${high}`);
+    assert.ok(back() < 0.02, `went back ${back()}`);
+    settled();
+  });
+
+  it("teleports once, also when the frame that says so is lost among others", () => {
+    for (let seed = 1; seed <= 12; seed++) {
+      const { net, a, hero, run, settled } = walking(seed);
+      run(500);
+      net.setFault("a", { lag: 150, lossDown: 0.7 });
+      net.host?.set(hero, { x: BASE + 500 });
+      run(300, () => net.host?.set(hero, { hp: (hero.hp ?? 0) === 9 ? 8 : 9 }));
+      net.setFault("a", { lag: 150 });
+      run(5000);
+      const at = settled();
+      assert.ok(at > 500 && at < 545, `seed ${seed} ended ${at}`);
+      assert.equal(a.world.mine?.fields.hp, hero.hp);
+    }
+  });
+
+  it("lets a player walk on over a cut, a lost process and a changed zone", () => {
+    const cases: ((net: Net<unknown>) => void)[] = [(net) => net.cut("a", 3000), (net) => net.host?.zone("a", [1]), (net) => (net.crash(), void net.at(net.t + 2000, () => net.revive()))];
+    for (const act of cases) {
+      const { net, run, settled, back } = walking(5);
+      run(1000);
+      act(net);
+      run(6000);
+      assert.ok(back() < 0.02, `went back ${back()}`);
+      assert.ok(settled() > 25);
+    }
+  });
+
+  it("isn't told a value arrived by a page that still talks to the lost process", () => {
+    for (let seed = 1; seed <= 12; seed++) {
+      const { net, a, hero, run, settled } = walking(seed);
+      run(1000, (i) => {
+        if (i % 10 === 0) net.host?.set(hero, { hp: i });
+      });
+      net.crash();
+      net.advance(1000);
+      net.setFault("a", { lag: 150, lossDown: 0.6 });
+      net.revive();
+      net.host?.set(hero.id, { hp: 77, x: BASE + 300 });
+      run(2000);
+      net.setFault("a", { lag: 150 });
+      run(4000);
+      assert.ok(settled() > 300, `seed ${seed}`);
+      assert.equal(net.host?.get(hero.id)?.hp, 77);
+      assert.equal(a.world.mine?.fields.hp, 77);
+    }
+  });
+
+  it("holds a page to its speed after a long quiet stand", () => {
+    const { net, a, hero } = walking(6);
+    a.world.input.set("move", { x: 0, y: 0 });
+    net.advance(60_000);
+    const x = net.host?.get(hero.id)?.x ?? 0;
+    const w = new Writer(32);
+    w.u8(UP_REPORT);
+    w.u16((net.host?.tick ?? 0) & 0xffff);
+    w.u8(0);
+    w.u8(1);
+    w.id(hero.id);
+    w.u8(4);
+    w.u32(100);
+    w.varint(Math.round((x + 1000) * 64) * 2);
+    w.varint(0);
+    w.varint(Math.round(BASE * 64) * 2);
+    w.u8(3);
+    w.u8(20);
+    w.u8(0);
+    net.host?.receive("a", w.finish());
+    assert.equal(net.host?.get(hero.id)?.x, x);
+  });
+
+  it("tells limit how long the move took", () => {
+    const seen: number[] = [];
+    const hero = far.kinds.hero;
+    assert.ok(hero);
+    const net = new Net<unknown>({ ...far, kinds: { hero: { ...hero, limit: (_prev, _next, _w, seconds) => seen.push(seconds) > 0 } } }, { frames: 1000 });
+    const a = net.add("a", { lag: 100 });
+    net.host?.spawn("hero", { owner: "a", x: 0, z: 0 });
+    net.advance(1500);
+    a.world.input.set("move", { x: 1, y: 0 });
+    net.advance(1000);
+    seen.length = 0;
+    net.setFault("a", { lag: 100, lossUp: 1 });
+    net.advance(600);
+    net.setFault("a", { lag: 100 });
+    net.advance(300);
+    const most = Math.max(...seen);
+    assert.ok(most > 0.5 && most < 0.9, `${most}`);
+    assert.ok((seen.at(-1) ?? 0) < 0.15);
+  });
+});
+
+describe("what the app changes without world.set", () => {
+  const def: WorldDef = {
+    axes: "xz",
+    size: 5000,
+    input: { move: "stick" },
+    kinds: {
+      pusher: {
+        step(me, _input, w) {
+          w.each("drone", (d) => void (d.x = Math.fround(d.x + 0.1)));
+          me.z = Math.fround(me.z + w.dt);
+        },
+      },
+      drone: {
+        authority: "player",
+        awake: true,
+        own: { ammo: "num" },
+        step(me, input, w) {
+          if (typeof input.move === "object") me.x = Math.fround(me.x + input.move.x * 5 * w.dt);
+        },
+      },
+      train: { at: (me, tick) => void (me.x = 100 + tick / 3) },
+      rider: {
+        authority: "player",
+        speed: 40,
+        step(me, input, w) {
+          if (typeof input.move !== "object" || input.move.x <= 0 || me.parent !== null) return;
+          w.each("train", (t) => {
+            const at = w.position(me);
+            const on = w.position(t);
+            me.parent = t.id;
+            me.x = at.x - on.x;
+            return true;
+          });
+        },
+      },
+    },
+  };
+
+  it("reaches the page after drive lets go", () => {
+    const net = new Net<unknown>(def, { frames: 1000 });
+    const a = net.add("a", { lag: 100 });
+    const e = net.host?.spawn("drone", { owner: "a" });
+    assert.ok(e);
+    net.advance(1500);
+    net.host?.drive(e, { move: { x: 1, y: 0 } });
+    net.advance(1000);
+    net.host?.drive(e, null);
+    net.advance(1000);
+    a.world.input.set("move", { x: -1, y: 0 });
+    net.advance(2000);
+    a.world.input.release();
+    net.advance(2000);
+    assert.ok((a.world.mine?.x ?? 0) < 0);
+    assert.ok(near(net.host?.get(e.id)?.x ?? 0, a.world.mine?.x ?? 9, 0.02));
+  });
+
+  it("takes a player onto something that moves by its clock", () => {
+    const net = new Net<unknown>(def, { frames: 1000 });
+    const a = net.add("a", { lag: 100 });
+    const train = net.host?.spawn("train");
+    const e = net.host?.spawn("rider", { owner: "a", x: 700 });
+    assert.ok(e && train);
+    net.advance(60_000);
+    a.world.input.set("move", { x: 1, y: 0 });
+    net.advance(1500);
+    a.world.input.release();
+    net.advance(1000);
+    assert.equal(net.host?.get(e.id)?.parent, train.id);
+    assert.equal(a.world.mine?.parent, train.id);
+    assert.equal(a.world.stats.fixes, 0);
+  });
+
+  it("still arrives after the process that set it is gone", () => {
+    const net = new Net<unknown>(def, { frames: 1000 });
+    const a = net.add("a", { lag: 100 });
+    const e = net.host?.spawn("drone", { owner: "a", ammo: 5 });
+    assert.ok(e);
+    net.advance(3000);
+    net.cut("a", 9000);
+    net.host?.set(e, { x: 200, ammo: 50 });
+    net.advance(4000);
+    net.crash();
+    net.advance(500);
+    net.revive();
+    net.advance(9000);
+    assert.ok(near(a.world.mine?.x ?? 0, 200, 0.02), `${a.world.mine?.x}`);
+    assert.ok(near(net.host?.get(e.id)?.x ?? 0, 200, 0.02));
+  });
+
+  it("still arrives when the process goes down twice before it kept anything", () => {
+    for (const up of [500, 1500, 3000]) {
+      const net = new Net<unknown>(def, { frames: 1000 });
+      const a = net.add("a", { lag: 100 });
+      const e = net.host?.spawn("drone", { owner: "a" });
+      assert.ok(e);
+      net.advance(5000);
+      for (const x of [100, 200]) {
+        net.crash();
+        net.advance(300);
+        net.revive();
+        const again = net.host?.get(e.id);
+        assert.ok(again);
+        net.host?.set(again, { x });
+        net.advance(x === 100 ? up : 3000);
+      }
+      assert.ok(near(a.world.mine?.x ?? 0, 200, 0.02), `${up}: ${a.world.mine?.x}`);
+      assert.ok(near(net.host?.get(e.id)?.x ?? 0, 200, 0.02));
+    }
+  });
+
+  it("arrives however often the owner changed while the page was away", () => {
+    for (const times of [1, 16, 20, 33, 70, 300]) {
+      const net = new Net<unknown>(def, { frames: 1000 });
+      const a = net.add("a", { lag: 100 });
+      net.add("b", { lag: 100 });
+      const e = net.host?.spawn("drone", { owner: "a" });
+      assert.ok(e);
+      net.advance(2000);
+      net.cut("a", 3000);
+      for (let i = 0; i < times; i++) {
+        net.host?.give(e, "b");
+        net.host?.give(e, "a");
+      }
+      net.host?.set(e, { x: 77 });
+      net.advance(6000);
+      assert.ok(near(a.world.mine?.x ?? 0, 77, 0.02), `${times}: ${a.world.mine?.x}`);
+    }
+  });
+
+  it("isn't lost however long the page was away", () => {
+    for (let away = 16_600; away < 17_600; away += 100) {
+      const net = new Net<unknown>({ ...def, rate: 15 }, { frames: 1000 });
+      const a = net.add("a", { lag: 100 });
+      const e = net.host?.spawn("drone", { owner: "a" });
+      assert.ok(e);
+      net.advance(2000);
+      net.cut("a", away);
+      net.host?.set(e, { x: 200 });
+      for (let i = 0; i < away / 33; i++) {
+        net.host?.set(e, { ammo: i % 50 });
+        net.advance(33);
+      }
+      net.advance(5000);
+      assert.ok(near(a.world.mine?.x ?? 0, 200, 0.02), `away ${away}: ${a.world.mine?.x}`);
+    }
+  });
+});
+
+describe("what a player's page runs", () => {
+  it("lets others hear its cues, once, and never takes them back", () => {
+    const { net, a, b, run, settled } = walking(7);
+    const heard: string[] = [];
+    net.host?.on("cue", ({ name, sid }) => heard.push(`app ${name} ${sid}`));
+    a.world.on("cue", ({ name, mine }) => heard.push(`a ${name} ${mine}`));
+    a.world.on("undo", ({ name }) => heard.push(`undo ${name}`));
+    b.world.on("cue", ({ name, mine }) => heard.push(`b ${name} ${mine}`));
+    run(500);
+    a.world.input.tap("jump");
+    run(2000);
+    assert.deepEqual(heard, ["a hop true", "app hop a", "b hop false"]);
+    settled();
+  });
+
+  it("gets on what it walks into, for everyone", () => {
+    const { net, a, b, hero, run } = walking(8);
+    const boat = net.host?.spawn("boat", { x: BASE + 8, z: BASE });
+    assert.ok(boat);
+    run(3000);
+    a.world.input.set("move", { x: 0, y: 0 });
+    run(2500);
+    assert.equal(net.host?.get(hero.id)?.parent, boat.id);
+    assert.equal(b.world.get(hero.id)?.parent, boat.id);
+    assert.ok(near((b.world.get(hero.id)?.x ?? 0) - (b.world.get(boat.id)?.x ?? 0), net.host?.get(hero.id)?.x ?? 0, 0.05));
+    net.host?.set(hero, { parent: null, x: BASE - 50 });
+    run(2000);
+    assert.equal(a.world.mine?.parent, null);
+    assert.ok(near(a.world.mine?.x ?? 0, BASE - 50, 0.02));
+    assert.equal(b.world.get(hero.id)?.parent, null);
+  });
+
+  it("agrees everywhere after 32 players had a bad time", () => {
+    for (let seed = 1; seed <= 3; seed++) {
+      const net = new Net<unknown>(far, { seed, frames: 10_000 });
+      const sids = Array.from({ length: 32 }, (_, i) => `p${i}`);
+      const spawn = (sid: string, i: number): void => void net.host?.spawn("hero", { owner: sid, x: BASE + i * 40, z: BASE - i * 40, hp: 5 });
+      sids.forEach((sid, i) => {
+        net.add(sid, { lag: 20 + net.random() * 300, jitter: net.random() * 80, lossDown: 0.02, lossUp: 0.02 });
+        spawn(sid, i);
+      });
+      net.advance(2000);
+      const pick = (): string => sids[Math.floor(net.random() * sids.length)] ?? "p0";
+      const heroes = (): Ent[] => [...(net.host?.all("hero") ?? [])];
+      for (let i = 0; i < 400; i++) {
+        const sid = pick();
+        const roll = net.random();
+        const hero = heroes()[Math.floor(net.random() * 32)];
+        if (roll < 0.4) net.peers.get(sid)?.world.input.set("move", { x: net.random() * 2 - 1, y: net.random() * 2 - 1 });
+        else if (roll < 0.55 && hero) net.host?.set(hero, { hp: Math.floor(net.random() * 100) });
+        else if (roll < 0.62 && hero) net.host?.set(hero, { x: BASE + net.random() * 5000, z: BASE, vy: 0 });
+        else if (roll < 0.66 && hero) net.host?.set(hero, { vy: 9 });
+        else if (roll < 0.69 && hero) net.host?.give(hero, sid);
+        else if (roll < 0.72) net.cut(sid, 500 + net.random() * 2500);
+        else if (roll < 0.75) net.background(sid, 3000, net.random() < 0.5 ? 1000 : 0);
+        else if (roll < 0.76 && net.hostUp) {
+          net.crash();
+          net.at(net.t + 800, () => net.revive());
+        }
+        net.advance(40);
+      }
+      for (const sid of sids) net.setFault(sid, { lag: 60 });
+      net.advance(4000);
+      for (const p of net.peers.values()) p.world.input.release();
+      net.advance(12_000);
+      const late = net.add("late", { lag: 60 });
+      net.advance(2000);
+      assert.equal(heroes().length, 32);
+      for (const e of heroes()) for (const peer of [...net.peers.values(), late]) {
+        const seen = peer.world.get(e.id);
+        const where = `seed ${seed} ${e.id} of ${e.owner} on ${peer.sid}`;
+        assert.ok(seen, where);
+        for (const d of ["x", "y", "z"] as const) assert.ok(near(seen[d], e[d], 0.05), `${where}: ${d} ${seen[d]} app ${e[d]}`);
+        assert.equal(seen.fields.hp, e.hp, where);
+      }
+      assert.deepEqual([...net.hostErrors, ...net.clientErrors], []);
+    }
   });
 });

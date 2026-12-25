@@ -25,6 +25,7 @@ export interface KindSpec {
   slack: number;
   snap: number;
   speed: number;
+  near: number;
   hop: Hop | null;
 }
 
@@ -46,6 +47,7 @@ export interface Spec {
   unit: number;
   wide: boolean;
   drawn: boolean;
+  near: boolean;
   buttons: InputSpec[];
   inputs: InputSpec[];
   inputSize: number;
@@ -151,11 +153,12 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
       slack: typeof kd.slack === "number" && kd.slack > 0 ? kd.slack : 0,
       snap: typeof kd.snap === "number" && kd.snap > 0 ? kd.snap : 4,
       speed: typeof kd.speed === "number" && kd.speed > 0 ? kd.speed : Infinity,
+      near: typeof kd.near === "number" && kd.near > 0 && typeof kd.at !== "function" ? kd.near : Infinity,
       hop: typeof kd.speed === "number" && kd.speed > 0 ? makeHop(kd.speed, 1000 / tick, rate, unit) : null,
     };
     kinds.push(spec);
     kindMap.set(name, spec);
-    shapeText += `|${name}:${authority}:${spec.controlled ? 1 : 0}${spec.computed ? 1 : 0}${spec.awake ? "a" : ""}:${fields.map((f) => `${f.name}=${f.type}`).join(",")}:${own.map((f) => `${f.name}=${f.type}`).join(",")}`;
+    shapeText += `|${name}:${authority === "player" ? "player2" : authority}:${spec.controlled ? 1 : 0}${spec.computed ? 1 : 0}${spec.awake ? "a" : ""}:${fields.map((f) => `${f.name}=${f.type}`).join(",")}:${own.map((f) => `${f.name}=${f.type}`).join(",")}`;
     sourceText += `|${name}:${source(kd.step)}:${source(kd.tick)}:${source(kd.at)}:${source(kd.limit)}`;
   }
   const cues = [...(def.cues ?? [])].slice(0, 32);
@@ -174,6 +177,7 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
     unit,
     wide,
     drawn: def.reads === "drawn",
+    near: kinds.some((k) => k.near < Infinity),
     buttons,
     inputs,
     inputSize,
@@ -207,6 +211,8 @@ export function doubts<D>(def: WorldDef<D>): string[] {
     if (kind.authority !== undefined && kind.authority !== "app" && kind.authority !== "player") out.push(`kind "${name}": authority is ${JSON.stringify(kind.authority)}, not "app" or "player", so it's "app"`);
     for (const fn of ["step", "tick", "at", "limit"] as const) if (kind[fn] !== undefined && typeof kind[fn] !== "function") out.push(`kind "${name}": ${fn} is not a function, so it never runs`);
     if (kind.speed !== Infinity) above(`kind "${name}": speed`, kind.speed, "it's left out");
+    if (kind.near !== Infinity) above(`kind "${name}": near`, kind.near, "everyone gets them all");
+    if (kind.near !== undefined && typeof kind.at === "function") out.push(`kind "${name}": near does nothing next to "at", which costs no bytes while it moves, so everyone gets them all`);
   }
   return out;
 }

@@ -26,7 +26,13 @@ import {
   UP_ASK,
   UP_BYTES,
   UP_COMMANDS,
+  heardOf,
+  U_CUES,
+  U_HEARD,
+  U_PARENT,
   UP_REPORT,
+  readKeys,
+  writeKeys,
   Writer,
 } from "./codec.js";
 import {
@@ -101,7 +107,10 @@ const OWN_EXTRA = 4;
 const ECHO_MS = 1000;
 const ECHO_MAX = 16000;
 const FIX_MS = 1000;
+const REACH_MS = 5000;
 const CALM_MS = 10000;
+const STAY = 1.2;
+const VIEW_MS = 250;
 
 interface Held {
   frame: number;
@@ -119,6 +128,15 @@ interface Unsure {
   gen: number;
   at: number;
   again: boolean;
+}
+
+interface Owe {
+  gen: number;
+  next: number;
+  at: number;
+  named: Set<number>;
+  sent: Map<number, number>;
+  known: Float64Array;
 }
 
 interface HEnt {
@@ -147,6 +165,7 @@ interface HEnt {
   by: { id: number; c: number; k: number } | null;
   reportTick: number;
   placed: number;
+  owe: Owe | null;
   since: number;
   stood: Point & { on: number | null };
   refused: boolean;
@@ -161,6 +180,15 @@ interface Audience {
   known: Set<number>;
   echoAt: number;
   echoGap: number;
+  view: View | null;
+}
+
+interface View {
+  sid: string;
+  focus: HEnt | Point | null;
+  from: Point[];
+  near: Set<number> | null;
+  list: HEnt[] | null;
 }
 
 interface Player {
@@ -240,6 +268,9 @@ class Host<D> implements HostWorld<D> {
   private readonly players = new Map<string, Player>();
   private readonly audiences = new Map<string, Audience>();
   private readonly dirty = new Set<HEnt>();
+  private readonly roams: boolean;
+  private lookAgain = false;
+  private gens = -1;
   private readonly gone: HEnt[] = [];
   private readonly kit: KitState;
   private readonly input: Input;
@@ -283,6 +314,7 @@ class Host<D> implements HostWorld<D> {
 
   constructor(def: WorldDef<D>, private readonly port: HostPort) {
     this.spec = makeSpec(def);
+    this.roams = this.spec.near && this.spec.kinds.some((k) => k.computed);
     for (const doubt of doubts(def)) this.warn(doubt);
     if (typeof def.size === "number" && def.size > this.spec.unit * FINE) console.warn(`[wordbomb world] size ${def.size} is past ${this.spec.unit * FINE}, where positions, kept as 32-bit floats, start moving in steps coarser than unit ${this.spec.unit}; keep the world inside that or use a bigger unit`);
     this.kit = new KitState(this.spec);
@@ -399,7 +431,7 @@ class Host<D> implements HostWorld<D> {
 
   join(sid: string): void {
     if (this.disposed || this.players.has(sid)) return;
-    const aud = this.audienceFor([]);
+    const aud = this.spec.near ? this.audienceOf(sid) : this.audienceFor([]);
     aud.sids.add(sid);
     const p: Player = {
       sid,
@@ -453,20 +485,107 @@ class Host<D> implements HostWorld<D> {
     const key = zoneKey(zones);
     let aud = this.audiences.get(key);
     if (!aud) {
-      aud = { key, zones: new Set(zones), sids: new Set(), n: 0, known: new Set(), echoAt: Infinity, echoGap: ECHO_MS };
+      aud = { key, zones: new Set(zones), sids: new Set(), n: 0, known: new Set(), echoAt: Infinity, echoGap: ECHO_MS, view: null };
       for (const e of this.ents.values()) if (e.born && !e.removed && this.visible(e, aud)) aud.known.add(e.id);
       this.audiences.set(key, aud);
     }
     return aud;
   }
 
+  private audienceOf(sid: string): Audience {
+    const aud: Audience = { key: `@${sid}`, zones: new Set(), sids: new Set(), n: 0, known: new Set(), echoAt: Infinity, echoGap: ECHO_MS, view: { sid, focus: null, from: [], near: null, list: null } };
+    this.audiences.set(aud.key, aud);
+    return aud;
+  }
+
   private visible(e: HEnt, aud: Audience): boolean {
-    return e.zone === 0 || aud.zones.has(e.zone);
+    if (e.zone !== 0 && !aud.zones.has(e.zone)) return false;
+    const { view } = aud;
+    return !view?.near || e.kind.near === Infinity || e.me.owner === view.sid || view.near.has(e.id);
+  }
+
+  private shownTo(aud: Audience): Set<number> {
+    const out = new Set<number>();
+    for (const e of aud.view?.list ?? this.ents.values()) if (e.born && !e.removed && this.visible(e, aud)) out.add(e.id);
+    return out;
+  }
+
+  private place(e: HEnt): Point {
+    return e.me.parent === null && !e.kind.computed ? e.me : positionOf(this.current(e), { x: 0, y: 0, z: 0 }, (id) => this.get(id));
+  }
+
+  private see(aud: Audience, view: View, places: Map<HEnt, Point>): void {
+    const { focus } = view;
+    const from: Point[] = [];
+    for (const e of this.players.get(view.sid)?.ents ?? []) if (e.kind.controlled && !e.removed) from.push(this.place(e));
+    if (focus && "kind" in focus) {
+      if (focus.removed) view.focus = null;
+      else from.push(this.place(focus));
+    } else if (focus) from.push(focus);
+    if (from.length > 0) view.from = from.map(({ x, y, z }) => ({ x, y, z }));
+    if (view.from.length === 0) {
+      view.near = view.list = null;
+      return;
+    }
+    const was = view.near;
+    const near = new Set<number>();
+    const list: HEnt[] = [];
+    view.near = near;
+    view.list = list;
+    let carried = false;
+    for (const e of this.ents.values()) {
+      if (e.removed || (e.zone !== 0 && !aud.zones.has(e.zone))) continue;
+      if (e.kind.near < Infinity && e.me.owner !== view.sid) {
+        const at = places.get(e);
+        const reach = e.kind.near * (was?.has(e.id) ? STAY : 1);
+        if (!at || !within(view.from, at, reach * reach)) continue;
+        near.add(e.id);
+      }
+      list.push(e);
+      if (e.me.parent !== null) carried = true;
+    }
+    if (!carried) return;
+    const has = new Set(list);
+    for (const e of list) {
+      let up = e.me.parent === null ? null : this.ent(e.me.parent);
+      while (up && !has.has(up)) {
+        near.add(up.id);
+        if (!this.visible(up, aud)) break;
+        has.add(up);
+        list.push(up);
+        up = up.me.parent === null ? null : this.ent(up.me.parent);
+      }
+    }
+  }
+
+  private seeAll(): void {
+    this.lookAgain = false;
+    if (this.players.size === 0) return;
+    const places = new Map<HEnt, Point>();
+    for (const k of this.spec.kinds) if (k.near < Infinity) for (const e of this.pool(k.name)) if (!e.removed) places.set(e, this.place(e));
+    for (const aud of this.audiences.values()) if (aud.view) this.see(aud, aud.view, places);
+  }
+
+  focus(sid: string, target: Ent | Point | number | null): void {
+    const view = this.players.get(sid)?.aud.view;
+    if (!view) return;
+    if (target === null) view.focus = null;
+    else if (typeof target === "number" || "id" in target) view.focus = this.ent(target);
+    else view.focus = { x: numValue(target.x), y: numValue(target.y), z: numValue(target.z) };
+    this.lookAgain = true;
+    this.schedule();
   }
 
   zone(sid: string, zones: readonly number[]): void {
     const p = this.players.get(sid);
-    if (!p || zoneKey(zones) === p.aud.key) return;
+    if (!p) return;
+    if (p.aud.view) {
+      p.aud.zones = new Set(zones);
+      this.lookAgain = true;
+      this.schedule();
+      return;
+    }
+    if (zoneKey(zones) === p.aud.key) return;
     this.leaveAudience(p);
     p.aud = this.audienceFor(zones);
     p.aud.sids.add(sid);
@@ -597,6 +716,7 @@ class Host<D> implements HostWorld<D> {
       by,
       reportTick: -Infinity,
       placed: this.tick,
+      owe: null,
       since: this.tick,
       stood: { x: 0, y: 0, z: 0, on: null },
       refused: false,
@@ -617,8 +737,52 @@ class Host<D> implements HostWorld<D> {
       p.order = null;
     }
     if (!e.kind.controlled) return;
+    if (e.kind.authority === "player") e.owe = this.owes(e.me, e.kind, true);
     e.fixDue = true;
     if (p && Number.isFinite(p.last)) e.stamp = Math.min(e.stamp, p.last);
+  }
+
+  private owes(me: Ent, k: KindSpec, all: boolean): Owe {
+    const named = new Set<number>();
+    if (all) for (let i = 0; i <= k.size; i++) named.add(i);
+    const gen = this.nextGen();
+    const owe: Owe = { gen, next: (gen + 1) >>> 0, at: this.port.now(), named, sent: new Map(), known: new Float64Array(k.size + 1) };
+    this.shared(owe, me, k);
+    return owe;
+  }
+
+  private shared(owe: Owe, me: Ent, k: KindSpec): void {
+    readValues(me, k, owe.known);
+    owe.known[k.size] = parentOf(me);
+  }
+
+  private gather(e: HEnt, owe: Owe): void {
+    const { named, known } = owe;
+    const k = e.kind;
+    for (let i = 0; i < k.size; i++) if (numValue(e.me[k.keys[i] ?? ""]) !== known[i]) named.add(i);
+    if (parentOf(e.me) !== known[k.size]) named.add(k.size);
+    if (named.has(k.size)) for (let i = 0; i < 3; i++) named.add(i);
+    else if (named.has(0) || named.has(1) || named.has(2)) named.add(k.size);
+  }
+
+  private writeOwe(w: Writer, e: HEnt, owe: Owe): number {
+    this.gather(e, owe);
+    const gen = owe.named.size > 0 ? owe.next : owe.gen;
+    w.u32(owe.gen);
+    w.u32(gen);
+    writeKeys(w, [...owe.sent.keys(), ...owe.named], e.kind.size + 1);
+    writeKeys(w, owe.named, e.kind.size + 1);
+    return gen;
+  }
+
+  private owed(e: HEnt, owe: Owe, gen: number): void {
+    for (const key of owe.named) owe.sent.set(key, gen);
+    if (owe.named.size > 0) owe.next = (gen + 1) >>> 0;
+    owe.named.clear();
+    owe.gen = gen;
+    owe.at = this.port.now();
+    this.shared(owe, e.me, e.kind);
+    e.fixDue = e.again = false;
   }
 
   private unown(sid: string, e: HEnt): void {
@@ -675,6 +839,7 @@ class Host<D> implements HostWorld<D> {
     Reflect.set(e.me, "owner", sid);
     e.rest = true;
     e.fixDue = false;
+    e.owe = null;
     e.reportTick = -Infinity;
     e.placed = this.tick;
     if (sid) this.own(e, sid);
@@ -708,7 +873,9 @@ class Host<D> implements HostWorld<D> {
       const slot = e.kind.slots.get(k);
       if (slot === undefined || typeof v !== "number" || (refused && slot < 3)) continue;
       e.me[k] = v;
+      e.owe?.named.add(slot);
     }
+    if ("parent" in values && !refused) e.owe?.named.add(e.kind.size);
     this.settled(e.me, e.kind, "world.set");
     this.touch(e, true);
     this.schedule();
@@ -947,7 +1114,7 @@ class Host<D> implements HostWorld<D> {
     for (const [e, due] of p.unsure) {
       if (((gen - due.gen) & 255) < 128) {
         p.unsure.delete(e);
-        p.sure.push(e);
+        if (e.kind.authority === "app") p.sure.push(e);
       } else if (now - due.at >= FIX_MS) this.refix(p, e);
     }
   }
@@ -960,6 +1127,7 @@ class Host<D> implements HostWorld<D> {
   private remindAt(p: Player): number {
     let at = Infinity;
     for (const due of p.unsure.values()) if (!due.again) at = Math.min(at, due.at + 2 * FIX_MS);
+    for (const e of p.ents) if (e.owe?.sent.size) at = Math.min(at, e.owe.at + 2 * FIX_MS);
     return at;
   }
 
@@ -969,6 +1137,12 @@ class Host<D> implements HostWorld<D> {
       due.again = true;
       this.refix(p, e);
     }
+    for (const e of p.ents) if (e.owe?.sent.size && now >= e.owe.at + 2 * FIX_MS) this.repeat(e, e.owe, now);
+  }
+
+  private repeat(e: HEnt, owe: Owe, now: number): void {
+    owe.at = now;
+    e.fixDue = e.again = true;
   }
 
   private claim(p: Player, r: Reader, gen: number): void {
@@ -1034,6 +1208,10 @@ class Host<D> implements HostWorld<D> {
       const e = this.ents.get(id);
       if (!e) throw new RangeError("report for an unknown entity");
       const k = e.kind;
+      const flags = r.u8();
+      const heard = flags & U_HEARD ? r.u32() : -1;
+      const parent = flags & U_PARENT ? r.id() : 0;
+      const cues = flags & U_CUES ? r.varint() : 0;
       const pos = [0, 0, 0];
       for (const d of spec.dims) pos[d === "x" ? 0 : d === "y" ? 1 : 2] = readQ(r, spec) * spec.unit;
       const mask = this.readMask(r, k);
@@ -1042,29 +1220,45 @@ class Host<D> implements HostWorld<D> {
         const f = k.fields[j];
         if (f && mask & (1 << j)) fields[j] = readField(r, f.type, spec);
       }
-      if (p.unsure.has(e) || e.removed || e.me.owner !== p.sid || k.authority !== "player") continue;
+      const { owe } = e;
+      if (!owe || e.removed || e.me.owner !== p.sid) continue;
+      this.confirm(e, owe, heard);
       if (t <= e.reportTick || t < now - this.lateTicks() || t > now + 2) continue;
-      const next = makeEnt(k, e.id, e.me.owner, e.me.parent);
+      this.gather(e, owe);
+      const mine = (key: number): boolean => owe.named.has(key) || owe.sent.has(key);
+      const was = parentOf(e.me);
+      const placed = !(parent !== was && mine(k.size)) && !(mine(0) && mine(1) && mine(2));
+      const next = makeEnt(k, e.id, e.me.owner, placed ? parent || null : e.me.parent);
       readValues(e.me, k, this.before);
       for (let j = 0; j < k.size; j++) next[k.keys[j] ?? ""] = this.before[j] ?? 0;
-      next.x = pos[0] ?? 0;
-      next.y = pos[1] ?? 0;
-      next.z = pos[2] ?? 0;
+      if (placed) for (let j = 0; j < 3; j++) if (!mine(j)) next[k.keys[j] ?? ""] = pos[j] ?? 0;
       for (let j = 0; j < k.fields.length; j++) {
         const f = k.fields[j];
         const v = fields[j];
-        if (f && v !== undefined) next[f.name] = v;
+        if (f && v !== undefined && !mine(3 + j)) next[f.name] = v;
       }
-      if (!this.allowed(e, next, t)) {
+      if ((next.parent !== e.me.parent && next.parent !== null && (!this.ent(next.parent) || loops(e.id, next.parent, this.up))) || !this.allowed(e, next, t)) {
+        for (let j = 0; j < 3 + k.fields.length; j++) owe.named.add(j);
+        owe.named.add(k.size);
         e.fixDue = true;
         continue;
       }
       const prevTick = e.reportTick;
       e.reportTick = t;
+      if (placed) e.placed = t;
       for (const key of k.keys) e.me[key] = next[key] ?? 0;
+      e.me.parent = next.parent;
       settle(e.me, k);
       readValues(e.me, k, this.after);
-      if (prevTick === -Infinity || !sameValues(this.before, this.after, k.size)) {
+      for (let j = 0; j < k.size; j++) if (!mine(j)) owe.known[j] = this.after[j] ?? 0;
+      if (!mine(k.size)) owe.known[k.size] = parentOf(e.me);
+      if (cues) {
+        e.cues |= cues;
+        this.tell(e, cues, p.sid, t);
+      }
+      const held = owe.sent.size > 0 || owe.named.size > 0;
+      if (held || cues) e.force = true;
+      if (held || cues || prevTick === -Infinity || was !== parentOf(e.me) || !sameValues(this.before, this.after, k.size)) {
         e.stamp = t;
         e.dirty = true;
         this.dirty.add(e);
@@ -1073,14 +1267,22 @@ class Host<D> implements HostWorld<D> {
     }
   }
 
+  private confirm(e: HEnt, owe: Owe, heard: number): void {
+    if (owe.sent.size === 0) return;
+    if (heardOf(owe.gen, heard)) for (const [key, gen] of owe.sent) if (heardOf(heard, gen)) owe.sent.delete(key);
+    const now = this.port.now();
+    if (owe.sent.size > 0 && now - owe.at >= FIX_MS) this.repeat(e, owe, now);
+  }
+
   private allowed(e: HEnt, next: Ent, t: number): boolean {
     const k = e.kind;
+    const ticks = Math.max(1, Math.min(t - e.placed, Math.ceil(REACH_MS / this.spec.stepMs)));
     const limit = k.def.limit;
     const data = this.dataAt(t);
     if (typeof limit === "function") {
       this.beginCall(next, e, null, t, t, 0, data);
       try {
-        return Boolean(limit.call(k.def, e.me, next, this.sw));
+        return Boolean(limit.call(k.def, e.me, next, this.sw, ticks * this.spec.dt));
       } catch (err) {
         this.codeFailed(err);
         return false;
@@ -1089,12 +1291,17 @@ class Host<D> implements HostWorld<D> {
       }
     }
     if (k.speed === Infinity) return true;
-    const ticks = Math.max(1, t - (e.reportTick === -Infinity ? e.placed : e.reportTick));
-    const dx = next.x - e.me.x;
-    const dy = next.y - e.me.y;
-    const dz = next.z - e.me.z;
+    const from = next.parent === e.me.parent ? e.me : this.at(e.me);
+    const to = next.parent === e.me.parent ? next : this.at(next);
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
     const reach = k.speed * this.spec.dt * ticks + 2 * this.spec.unit;
     return dx * dx + dy * dy + dz * dz <= reach * reach;
+  }
+
+  private at(me: Ent): Point {
+    return positionOf(me, { x: 0, y: 0, z: 0 }, (id) => this.get(id));
   }
 
   private readMask(r: Reader, k: KindSpec): number {
@@ -1316,6 +1523,7 @@ class Host<D> implements HostWorld<D> {
         const e = this.create(kind, init ?? {}, call.p && call.self ? { id: call.self.id, c: call.tick, k: call.spawned } : null);
         if (!e) return null;
         call.spawned++;
+        call.p?.aud.view?.near?.add(e.id);
         if (call.p) hold(e, call.p.sid, true, (2 ** e.kind.fields.length - 1) | 0);
         return e.me;
       },
@@ -1508,8 +1716,9 @@ class Host<D> implements HostWorld<D> {
   }
 
   private flushDue(): boolean {
-    if (this.dirty.size > 0 || this.gone.length > 0 || this.dataDirty) return true;
+    if (this.dirty.size > 0 || this.gone.length > 0 || this.dataDirty || this.lookAgain) return true;
     const now = this.port.now();
+    if (this.roams && this.players.size > 0 && now >= this.lastFlush + VIEW_MS) return true;
     for (const p of this.players.values()) {
       if (p.needSync || (p.owed && now >= p.syncAt + SYNC_GAP_MS)) return true;
       for (const e of p.ents) if (e.fixDue) return true;
@@ -1531,6 +1740,7 @@ class Host<D> implements HostWorld<D> {
     const stall = this.stallAt();
     if (stall < Infinity) due = Math.min(due, Math.max(stall, next));
     if (this.flushDue()) due = Math.min(due, Math.max(now, this.lastFlush + this.interval));
+    else if (this.roams && this.players.size > 0) due = Math.min(due, this.lastFlush + VIEW_MS);
     for (const p of this.players.values()) if (p.owed) due = Math.min(due, Math.max(p.syncAt + SYNC_GAP_MS, this.lastFlush + this.interval));
     for (const p of this.players.values()) due = Math.min(due, this.remindAt(p));
     for (const aud of this.audiences.values()) due = Math.min(due, aud.echoAt);
@@ -1725,6 +1935,7 @@ class Host<D> implements HostWorld<D> {
   }
 
   private buildDelta(aud: Audience, recs: Map<number, Rec>, T: number, removed: readonly HEnt[], regive: readonly number[]): { payload: Uint8Array; known: Set<number> } | null {
+    if (aud.view && !this.players.get(aud.view.sid)?.synced) return null;
     const w = this.w.reset();
     w.u8(DOWN_DELTA);
     w.u8(aud.n + 1);
@@ -1757,9 +1968,12 @@ class Host<D> implements HostWorld<D> {
     const far: Rec[] = [];
     const full: Rec[] = [];
     const rec: Rec[] = [];
-    for (const r of recs.values()) {
+    const list = aud.view?.list;
+    for (const one of list ?? recs.values()) {
+      const r = "e" in one ? one : recs.get(one.id);
+      if (!r) continue;
       const e = r.e;
-      if (!this.visible(e, aud)) continue;
+      if (!list && !this.visible(e, aud)) continue;
       if (!known.has(e.id)) continue;
       const only = r.moved && !r.mask && !e.cues && !e.about && !r.parent;
       if (e.cues && e.about) about.push(e);
@@ -1767,8 +1981,8 @@ class Host<D> implements HostWorld<D> {
       else if (only && r.far) far.push(r);
       else rec.push(r);
     }
-    for (const e of this.ents.values()) {
-      if (e.removed || known.has(e.id) || !this.visible(e, aud)) continue;
+    for (const e of list ?? this.ents.values()) {
+      if (e.removed || known.has(e.id) || (!list && !this.visible(e, aud))) continue;
       const r = recs.get(e.id) ?? this.fullRec(e, T);
       adds.push(e);
       full.push(r);
@@ -1834,6 +2048,10 @@ class Host<D> implements HostWorld<D> {
     const recs = new Map<number, Rec>();
     for (const e of this.dirty) {
       if (e.removed) continue;
+      if (e.owe) {
+        this.gather(e, e.owe);
+        if (e.owe.named.size > 0) e.fixDue = true;
+      }
       const r = this.record(e, T);
       if (r) recs.set(e.id, r);
     }
@@ -1842,6 +2060,7 @@ class Host<D> implements HostWorld<D> {
     this.regive.clear();
     let sent = 0;
     const refused: Audience[] = [];
+    if (this.spec.near) this.seeAll();
     const auds = [...this.audiences.values()];
     const single = auds.length === 1;
     const before: Set<number>[] = [];
@@ -1853,7 +2072,14 @@ class Host<D> implements HostWorld<D> {
     this.keepFree = single ? 0 : frames;
     for (const p of this.players.values()) {
       if (p.owed && now >= p.syncAt + SYNC_GAP_MS) p.needSync = true;
-      if (p.needSync) this.sync(p, regive);
+      if (!p.needSync) continue;
+      const { aud } = p;
+      const was = aud.known;
+      if (aud.view) aud.known = this.shownTo(aud);
+      this.sync(p, regive);
+      if (!aud.view) continue;
+      if (p.needSync) aud.known = was;
+      else deltas[auds.indexOf(aud)] = this.buildDelta(aud, recs, T, removed, regive);
     }
     this.keepFree = 0;
     auds.forEach((aud, i) => {
@@ -1866,6 +2092,7 @@ class Host<D> implements HostWorld<D> {
         else refused.push(aud);
       }
       aud.n = (aud.n + 1) & 255;
+      if (aud.view) this.arrived(aud.view.sid, aud.known, built.known);
       aud.known = built.known;
       aud.echoGap = ECHO_MS;
       aud.echoAt = now + ECHO_MS;
@@ -1954,7 +2181,30 @@ class Host<D> implements HostWorld<D> {
     e.born = true;
   }
 
+  private nextGen(kept = this.gens): number {
+    const now = Math.floor(this.port.now()) >>> 0;
+    const after = heardOf(this.gens, kept) ? this.gens : kept;
+    this.gens = heardOf(after, now) ? (after + 1) >>> 0 : now;
+    return this.gens;
+  }
+
+  private arrived(sid: string, was: ReadonlySet<number>, known: ReadonlySet<number>): void {
+    for (const e of this.players.get(sid)?.ents ?? []) {
+      if (!e.kind.controlled || was.has(e.id) || !known.has(e.id)) continue;
+      e.fixDue = true;
+      if (e.owe) for (let i = 0; i <= e.kind.size; i++) e.owe.named.add(i);
+    }
+  }
+
   private fix(p: Player, e: HEnt): void {
+    const { owe } = e;
+    if (owe && !e.again) {
+      this.gather(e, owe);
+      if (owe.named.size === 0) {
+        e.fixDue = false;
+        return;
+      }
+    }
     const w = new Writer(64);
     const gen = (p.gen + 1) & 255;
     const k = e.kind;
@@ -1965,14 +2215,19 @@ class Host<D> implements HostWorld<D> {
     const tick = k.authority === "player" ? e.reportTick : p.last;
     w.u16(tick === -Infinity ? T : Math.max(tick, T - WIRE_AGE));
     this.writeExact(w, e);
+    const owed = owe ? this.writeOwe(w, e, owe) : 0;
     const frame = w.finish();
     if (!this.take(1, [p.sid], p) || !this.out(frame, [p.sid])) return;
+    this.stats.fixes++;
+    if (owe) {
+      this.owed(e, owe, owed);
+      return;
+    }
     p.gen = gen;
     const due = e.again ? p.unsure.get(e) : undefined;
     p.unsure.set(e, { gen: due ? due.gen : gen, at: this.port.now(), again: due !== undefined });
     e.again = false;
     e.fixDue = false;
-    this.stats.fixes++;
   }
 
   private writeExact(w: Writer, e: HEnt): void {
@@ -1991,7 +2246,7 @@ class Host<D> implements HostWorld<D> {
     w.u32(T);
     w.u32(this.spec.shape);
     w.u32(this.spec.source);
-    const moved = [...p.ents].filter((e) => e.born && e.fixDue && !regive.includes(e.id));
+    const moved = [...p.ents].filter((e) => e.born && e.fixDue && !e.owe && !regive.includes(e.id));
     const gen = moved.length > 0 ? (p.gen + 1) & 255 : p.gen;
     w.u8(gen);
     const oldest = T - WIRE_AGE;
@@ -2006,6 +2261,7 @@ class Host<D> implements HostWorld<D> {
     for (const e of this.ents.values()) if (!e.removed && e.born && aud.known.has(e.id)) list.push(e);
     w.varint(list.length);
     const grid = this.spec;
+    const told: { e: HEnt; owe: Owe; gen: number }[] = [];
     for (const e of list) {
       this.writeAdd(w, e);
       const k = e.kind;
@@ -2023,6 +2279,7 @@ class Host<D> implements HostWorld<D> {
       if (e.me.owner === p.sid && k.controlled) {
         w.u8(1);
         this.writeExact(w, e);
+        if (e.owe) told.push({ e, owe: e.owe, gen: this.writeOwe(w, e, e.owe) });
       } else w.u8(0);
     }
     if (!this.sendPayload(w.finish(), [p.sid], p)) return;
@@ -2035,6 +2292,7 @@ class Host<D> implements HostWorld<D> {
       due.at = p.syncAt;
       due.again = true;
     }
+    for (const { e, owe, gen } of told) if (!regive.includes(e.id)) this.owed(e, owe, gen);
     for (const e of moved) {
       p.unsure.set(e, { gen, at: p.syncAt, again: true });
       e.fixDue = e.again = false;
@@ -2066,6 +2324,12 @@ class Host<D> implements HostWorld<D> {
       w.u8(e.zone);
       w.id(parentOf(e.me));
       for (let i = 0; i < e.kind.size; i++) writeKey(w, e.kind, i, numValue(e.me[e.kind.keys[i] ?? ""]));
+      const { owe } = e;
+      if (!owe) continue;
+      this.gather(e, owe);
+      w.u32(owe.gen);
+      writeKeys(w, owe.sent.keys(), e.kind.size + 1);
+      writeKeys(w, owe.named, e.kind.size + 1);
     }
     if (w.n > KEEP_MAX) {
       if (!this.keepFull) this.bus.emit("error", new Error(`world is ${w.n} bytes, over the ${KEEP_MAX} that can be kept; it will not resume`));
@@ -2098,6 +2362,13 @@ class Host<D> implements HostWorld<D> {
       if (!k) throw new RangeError("kept world has an unknown kind");
       const me = makeEnt(k, id, owner || null, parent || null);
       for (let j = 0; j < k.size; j++) me[k.keys[j] ?? ""] = readKey(r, k, j);
+      const owe = k.controlled && k.authority === "player" && owner !== "" ? this.owes(me, k, false) : null;
+      if (owe) {
+        owe.gen = r.u32();
+        owe.next = this.nextGen(owe.gen);
+        for (const key of readKeys(r, k.size + 1)) owe.sent.set(key, owe.gen);
+        for (const key of readKeys(r, k.size + 1)) owe.named.add(key);
+      }
       this.ents.set(id, {
         id,
         kind: k,
@@ -2123,7 +2394,8 @@ class Host<D> implements HostWorld<D> {
         again: false,
         by: null,
         reportTick: -Infinity,
-        placed: this.base,
+        placed: this.base - Math.ceil(REACH_MS / this.spec.stepMs),
+        owe,
         since: this.base,
         stood: { x: 0, y: 0, z: 0, on: null },
         refused: false,
@@ -2156,6 +2428,16 @@ function hold(h: HEnt, sid: string, place: boolean, bits: number): void {
     o.bits &= ~bits;
     return o.place || o.bits !== 0;
   }));
+}
+
+function within(from: readonly Point[], at: Point, reach: number): boolean {
+  for (const o of from) {
+    const dx = at.x - o.x;
+    const dy = at.y - o.y;
+    const dz = at.z - o.z;
+    if (dx * dx + dy * dy + dz * dz <= reach) return true;
+  }
+  return false;
 }
 
 function zoneKey(zones: readonly number[]): string {

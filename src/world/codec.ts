@@ -23,6 +23,10 @@ export const R_CUES = 8;
 export const R_PARENT = 16;
 export const R_ABOUT = 32;
 
+export const U_PARENT = 1;
+export const U_CUES = 2;
+export const U_HEARD = 4;
+
 export const A_OWNER = 1;
 export const A_ZONE = 2;
 export const A_PARENT = 4;
@@ -30,6 +34,25 @@ export const A_BY = 8;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+export function heardOf(heard: number, gen: number): boolean {
+  return heard >= 0 && (heard - gen) >>> 0 < 0x80000000;
+}
+
+export function writeKeys(w: Writer, keys: Iterable<number>, size: number): void {
+  const at = w.mark();
+  for (let i = 0; i < size; i += 8) w.u8(0);
+  for (const key of keys) w.patch8(at + (key >> 3), (w.buf[at + (key >> 3)] ?? 0) | (1 << (key & 7)));
+}
+
+export function readKeys(r: Reader, size: number): Set<number> {
+  const out = new Set<number>();
+  for (let i = 0; i < size; i += 8) {
+    const bits = r.u8();
+    for (let b = 0; b < 8; b++) if (bits & (1 << b)) out.add(i + b);
+  }
+  return out;
+}
 
 export class Writer {
   buf: Uint8Array;

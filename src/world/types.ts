@@ -69,10 +69,11 @@ export interface KindDef<D = unknown> {
   slack?: number;
   snap?: number;
   speed?: number;
+  near?: number;
   step?(me: Ent, input: Input, w: StepWorld<D>): void;
   tick?(me: Ent, w: StepWorld<D>): void;
   at?(me: Ent, tick: number, w: StepWorld<D>): void;
-  limit?(prev: Ent, next: Ent, w: StepWorld<D>): boolean;
+  limit?(prev: Ent, next: Ent, w: StepWorld<D>, seconds: number): boolean;
 }
 
 export interface WorldDef<D = unknown> {
@@ -169,6 +170,7 @@ export interface HostWorld<D = unknown> {
   set(target: Ent | number, values: Record<string, number | null>): void;
   wake(target: Ent | number): void;
   zone(sid: string, zones: readonly number[]): void;
+  focus(sid: string, target: Ent | Point | number | null): void;
   send(data: Uint8Array, to?: readonly string[]): boolean;
   on<K extends keyof HostEvents>(event: K, fn: (payload: HostEvents[K]) => void): () => void;
 }
