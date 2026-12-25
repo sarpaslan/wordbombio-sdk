@@ -102,4 +102,17 @@ describe("a world resumed by bot.mode", () => {
     }
     assert.ok(Math.max(...ages) <= 2.4, `up to ${Math.max(...ages).toFixed(2)} s old`);
   });
+
+  it("lets a game's test break the kept world, for a restart that comes back without it", () => {
+    const t = createTestGame((game) => {
+      if (!game.resumed) game.world.spawn("crate", { x: 0, hp: 9 });
+    }, { world: def, players: [{ name: "Ann" }] });
+    t.start();
+    t.advance(5000);
+    const back = t.restart();
+    assert.equal(back.game.world.all("crate").length, 1);
+    const kept: Uint8Array = Reflect.get(back, "kept");
+    kept[1] = (kept[1] ?? 0) ^ 255;
+    assert.equal(back.restart().game.world.all("crate").length, 0);
+  });
 });

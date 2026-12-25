@@ -244,7 +244,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.game = opened.game;
     this.handle = opened.handle;
     if (started) this.seated();
-    if (from?.log.kept) this.handle.kept(from.log.kept);
+    if (from?.kept) this.handle.kept(from.kept);
     if (opts.words instanceof FakeWords) opts.words.follow(this.clock);
     attempt(
       () => {
@@ -274,6 +274,10 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
 
   get errors(): readonly Error[] {
     return this.failures;
+  }
+
+  private get kept(): Uint8Array | null {
+    return this.log.kept;
   }
 
   now(): number {
