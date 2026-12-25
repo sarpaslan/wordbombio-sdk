@@ -147,6 +147,8 @@ describe("preview", () => {
       URLSearchParams,
       IDBFactory: class {},
       location: { search: "?safe=17,69,0,29" },
+      innerWidth: 840,
+      innerHeight: 372,
       addEventListener: (name: string, fn: () => void) => {
         if (name === "resize") resize = fn;
       },
@@ -165,17 +167,17 @@ describe("preview", () => {
     await wb.ready;
     await Promise.resolve();
     assert.equal(wb.fullscreen, true);
-    assert.equal(variables(), "73px 69px 61px 29px 56px 61px");
+    assert.equal(variables(), "61px 69px 58px 29px 44px 58px");
     env["--wb-preview-bottom"] = "21px";
     resize();
     resize();
-    assert.equal(variables(), "73px 69px 82px 29px 56px 61px");
+    assert.equal(variables(), "61px 69px 79px 29px 44px 58px");
     wb.setFullscreen(false);
     await Promise.resolve();
     assert.equal(wb.fullscreen, false);
     assert.deepEqual(heard, [
-      { top: 73, right: 69, bottom: 61, left: 29, bars: { top: 56, bottom: 61 } },
-      { top: 73, right: 69, bottom: 82, left: 29, bars: { top: 56, bottom: 61 } },
+      { top: 61, right: 69, bottom: 58, left: 29, bars: { top: 44, bottom: 58 } },
+      { top: 61, right: 69, bottom: 79, left: 29, bars: { top: 44, bottom: 58 } },
       { top: 0, right: 0, bottom: 0, left: 0, bars: { top: 0, bottom: 0 } },
     ]);
     assert.equal(variables(), "0px 0px 0px 0px 0px 0px");

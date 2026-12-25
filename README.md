@@ -190,7 +190,9 @@ wb.setFullscreen();
 #hud {
   position: fixed;
   inset: var(--wb-safe-top) var(--wb-safe-right) var(--wb-safe-bottom) var(--wb-safe-left);
+  pointer-events: none;
 }
+#hud button { pointer-events: auto; }
 ```
 
 **Playing sounds:**

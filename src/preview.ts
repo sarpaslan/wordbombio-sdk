@@ -227,7 +227,8 @@ const setSafeStyles = () => {
   for (const side of ["top", "bottom"]) style.setProperty("--wb-bar-" + side, wb.safe.bars[side] + "px");
 };
 const updateSafe = () => {
-  const safe = wantFull ? safeOf(phone(), 56, 61) : safeOf([0, 0, 0, 0], 0, 0);
+  const small = innerWidth <= 720 || innerHeight <= 500;
+  const safe = wantFull ? safeOf(phone(), small ? 44 : 56, small ? 58 : 72) : safeOf([0, 0, 0, 0], 0, 0);
   if (SIDES.every((side) => safe[side] === wb.safe[side])) return;
   wb.fullscreen = wantFull;
   wb.safe = safe;
