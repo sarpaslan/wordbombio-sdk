@@ -966,6 +966,15 @@ describe("HostedGame", () => {
     assert.ok(windows(net.sent.filter((f) => f.e === "event"), 1000, () => 1) <= 10);
   });
 
+  it("counts an event's wait from the moment it was emitted", async (t) => {
+    const { net, errors, open } = await setup(t, { syncMs: 250, limits: { events: 10 } });
+    const game = open();
+    for (let i = 0; i < 10; i++) assert.equal(game.emit("piece", { i }), true);
+    for (let i = 0; i < 12; i++) t.mock.timers.tick(250);
+    assert.equal(net.frames("event").length, 10);
+    assert.deepEqual(errors, []);
+  });
+
   it("still sends the events that waited while the process was stuck", async (t) => {
     const { net, errors, open } = await setup(t);
     const game = open();

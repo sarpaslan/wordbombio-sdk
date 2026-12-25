@@ -69,6 +69,18 @@ describe("a world resumed by bot.mode", () => {
     assert.equal(net2.frames("keep").length, 1);
   });
 
+  it("waits once more for the kept world when the process was stuck", async (t) => {
+    const net = new FakeNet(t);
+    const { opened } = await app(t, net);
+    net.push("open", { k: "K1", locale: "en-US", started: true, resume: 1, players: [ANN] });
+    const until = performance.now() + 700;
+    while (performance.now() < until);
+    await sleep(5);
+    assert.equal(opened.length, 0, "the kept world may still be on its way");
+    net.pushBytes("k K1", [1, 2, 3]);
+    assert.equal(opened.length, 1);
+  });
+
   it("runs on when the system clock is set back", async (t) => {
     const net = new FakeNet(t);
     const { opened } = await app(t, net);

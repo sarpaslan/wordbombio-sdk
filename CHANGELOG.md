@@ -15,6 +15,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 - An input with two keys, like W and the up arrow, let go when either came up while the other was still held. It stays held until the last one is up.
 - On a Mac, a key let go while Cmd was down stayed held.
 - Events waiting when your process got stuck for over a second were dropped without a try, with an error that blamed the rate limits. They go out once it runs again.
+- A world that comes back after a restart waits once more for its kept state when your process was stuck in that moment. It used to start empty.
 
 ## 5.18.0 - 2026-12-25
 
