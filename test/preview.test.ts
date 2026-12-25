@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { request } from "node:http";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createContext, runInContext } from "node:vm";
 import type { HostedGame } from "@wordbombio/sdk";
@@ -274,6 +274,36 @@ describe("preview", () => {
     assert.equal(wb.me, wb.players[0]);
     assert.deepEqual(changed, looks.map((look, i) => `s${i + 1} >${look}`));
     world.dispose();
+  });
+
+  it("gives the host file the page's own copy of the client's modules", async () => {
+    const folder = await mkdtemp(join(process.cwd(), "preview-test-"));
+    const name = basename(folder);
+    try {
+      await mkdir(join(folder, "client"));
+      await mkdir(join(folder, "shared"));
+      await writeFile(join(folder, "host.js"), 'export { default } from "./client/world.js";');
+      await writeFile(join(folder, "client", "index.html"), '<!doctype html><html><head><script type="importmap">{"imports":{"kit":"./kit.js"}}</script></head></html>');
+      const own = await startPreview({ dir: join(folder, "client"), port: 0, host: join(folder, "host.js"), files: { shared: join(folder, "shared"), "rules.js": join(folder, "host.js") } });
+      try {
+        const html = await (await fetch(own.url)).text();
+        const map = /<script type="importmap">(.*?)<\/script>/.exec(html);
+        assert.deepEqual(JSON.parse(map?.[1] ?? ""), {
+          imports: {
+            kit: "./kit.js",
+            [`/_preview/root/${name}/client/`]: "/",
+            [`/_preview/root/${name}/shared/`]: "/shared/",
+            [`/_preview/root/${name}/host.js`]: "/rules.js",
+          },
+        });
+      } finally {
+        await own.close();
+      }
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+    assert.equal(injectRuntime("<p>hi</p>", { "/a/": "/</" }), '<script src="/_preview/wb.js"></script><script type="importmap">{"imports":{"/a/":"/\\u003c/"}}</script><p>hi</p>');
+    assert.equal(injectRuntime('<script type="importmap">{oops</script>', { "/a/": "/" }), '<script src="/_preview/wb.js"></script><script type="importmap">{oops</script>');
   });
 
   it("refuses a folder without index.html and a host file outside the folder it runs in", async () => {

@@ -16,6 +16,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 - A `step` reads other entities where they are drawn. It used to read them about 0.05 seconds ahead of the picture, so a shot aimed right at something running could miss it.
 - At 30 updates a second and over 0.3 seconds of lag, a replayed `step` reads other entities where the first run did.
 - A `step` that runs again after a correction no longer sees changes it made to other entities later on, which made a player's own counter drop for a moment.
+- In the preview, the host file and the page share one copy of the client's modules. A hook the host file put on the shared world module, like a monster's brain, did nothing there.
 - `createTestGame` no longer reports `Math.sin` and the like in a `tick`, which only your process runs.
 
 ## 5.15.1 - 2026-12-23

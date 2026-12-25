@@ -74,7 +74,6 @@ const OWN_FILES = [
 const RUNTIME_PATH = "/_preview/wb.js";
 const ROOT_PATH = "/_preview/root/";
 const WORLD_PATH = "/_sdk/world.js";
-const TAG = `<script src="${RUNTIME_PATH}"></script>`;
 
 function invalid(field: string, rule: string): WordBombError {
   return new WordBombError("INVALID", `preview: ${field} ${rule}`);
@@ -89,7 +88,26 @@ function urlPath(root: string, path: string): string {
   return relative(root, path).split(sep).map(encodeURIComponent).join("/");
 }
 
-export function injectRuntime(html: string): string {
+function withImports(html: string, imports: Readonly<Record<string, string>>): { html: string; tag: string } {
+  const text = (map: object): string => JSON.stringify(map).replace(/</g, "\\u003c");
+  if (Object.keys(imports).length === 0) return { html, tag: "" };
+  const own = /(<script\b[^>]*\btype\s*=\s*["']?importmap["']?[^>]*>)([\s\S]*?)<\/script>/i.exec(html);
+  if (!own) return { html, tag: `<script type="importmap">${text({ imports })}</script>` };
+  let map: unknown;
+  try {
+    map = JSON.parse(own[2] ?? "");
+  } catch {
+    return { html, tag: "" };
+  }
+  if (typeof map !== "object" || map === null) return { html, tag: "" };
+  const before = "imports" in map && typeof map.imports === "object" ? map.imports : {};
+  const start = own.index + (own[1] ?? "").length;
+  return { html: html.slice(0, start) + text({ ...map, imports: { ...before, ...imports } }) + html.slice(start + (own[2] ?? "").length), tag: "" };
+}
+
+export function injectRuntime(page: string, imports: Readonly<Record<string, string>> = {}): string {
+  const { html, tag } = withImports(page, imports);
+  const TAG = `<script src="${RUNTIME_PATH}"></script>${tag}`;
   const head = /<head(\s[^>]*)?>/i.exec(html);
   if (head) return html.slice(0, head.index + head[0].length) + TAG + html.slice(head.index + head[0].length);
   const doctype = /<!doctype[^>]*>/i.exec(html);
@@ -967,6 +985,14 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
       return { at: `/${p}`, local: await localFile(local, root) };
     }),
   );
+  const same: Record<string, string> = {};
+  if (hostUrl !== null) {
+    for (const { at, local } of [{ at: "", local: dir }, ...extra]) {
+      if (local === root || !inside(root, local)) continue;
+      const end = (await stat(local)).isDirectory() ? "/" : "";
+      same[ROOT_PATH + urlPath(root, local) + end] = at + end;
+    }
+  }
   const loadWorld = options.world ?? worldFile;
   const send = (res: ServerResponse, status: number, type: string, body: string | Uint8Array): void => {
     res.writeHead(status, { "content-type": type, "cache-control": "no-store", "content-security-policy": OWN_FILES });
@@ -1008,7 +1034,7 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     const ext = extname(file).toLowerCase();
     const type = TYPES[ext] ?? "application/octet-stream";
     const body = await readFile(file);
-    if (ext === ".html" || ext === ".htm") return send(res, 200, type, injectRuntime(body.toString("utf8")));
+    if (ext === ".html" || ext === ".htm") return send(res, 200, type, injectRuntime(body.toString("utf8"), same));
     return send(res, 200, type, body);
   };
   const server = createServer((req, res) => {
