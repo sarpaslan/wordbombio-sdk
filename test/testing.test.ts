@@ -973,4 +973,20 @@ describe("createTestGame with a world", () => {
     assert.equal(Object.hasOwn(Math, "random"), true);
     second.close();
   });
+
+  it("warns once when a player sends more than a real page would", (test) => {
+    const warned: string[] = [];
+    test.mock.method(console, "warn", (text: string) => void warned.push(text));
+    let heard = 0;
+    const t = createTestGame((game) => void game.on("input", () => void heard++), { players: [{ name: "Ann" }] });
+    for (let i = 0; i < 3; i++) {
+      for (let n = 0; n < 60; n++) t.input("s1", "tap", n);
+      t.advance(1000);
+    }
+    assert.deepEqual(warned, []);
+    for (let n = 0; n < 100; n++) t.input("s1", "tap", n);
+    assert.equal(heard, 280);
+    assert.equal(warned.length, 1);
+    assert.match(warned[0] ?? "", /wb\.send\("tap"\)/);
+  });
 });

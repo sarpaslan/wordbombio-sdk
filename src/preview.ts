@@ -544,6 +544,42 @@ const makeGame = (world, half) => {
     },
   };
 };
+const SEND_MAX = 60;
+const sentAt = [];
+const line = [];
+const overTold = new Set();
+let lineFrom = 0;
+let lineTimer = null;
+const sendRoom = (ms, now) => {
+  while (sentAt.length && now - sentAt[0] >= 1100) sentAt.shift();
+  return sentAt.length < SEND_MAX || now - sentAt[sentAt.length - SEND_MAX] >= ms;
+};
+const drainLine = () => {
+  const now = performance.now();
+  while (line.length && sendRoom(1100, now)) {
+    sentAt.push(now);
+    line.shift()();
+  }
+  lineTimer = line.length ? setTimeout(drainLine, Math.max(1, sentAt[sentAt.length - SEND_MAX] + 1100 - now)) : null;
+};
+const inLine = (name, go) => {
+  const now = performance.now();
+  const fits = sendRoom(980, now);
+  if (!fits && !overTold.has(name)) {
+    overTold.add(name);
+    console.warn("wb: " + name + " went over " + SEND_MAX + " messages a second, words included, and a room drops what's over. Only a burst waits its turn, up to " + SEND_MAX + " messages, and past that nothing is sent and the call returns false. Send what belongs together in one message.");
+  }
+  if (!line.length && (fits || sendRoom(300, now))) {
+    sentAt.push(now);
+    go();
+    return true;
+  }
+  if (line.length >= SEND_MAX || (line.length && now - lineFrom > 3000)) return false;
+  if (!line.length) lineFrom = now;
+  line.push(go);
+  lineTimer ??= setTimeout(drainLine, Math.max(1, sentAt[sentAt.length - SEND_MAX] + 1100 - now));
+  return true;
+};
 const bytesOf = (data) => {
   const tag = Object.prototype.toString.call(data);
   if (tag !== "[object ArrayBuffer]" && tag !== "[object Uint8Array]") throw new TypeError("wb.sendBytes takes an ArrayBuffer or a Uint8Array");
@@ -605,25 +641,25 @@ const wb = {
   send(name, data) {
     if (typeof name !== "string" || !NAME.test(name)) throw new TypeError("input names are a-z, 0-9 and -, starting with a letter, up to 24 characters");
     checkData(data);
-    if (tell) {
-      tell({ t: "in", n: name, d: data });
-      return;
-    }
-    console.info("[preview] wb.send", name, data);
-    if (hostGame) hostGame.receive("input", { name, data: copyOf(data) });
+    const copy = copyOf(data);
+    return inLine('wb.send("' + name + '")', () => {
+      if (tell) return tell({ t: "in", n: name, d: copy });
+      console.info("[preview] wb.send", name, copy);
+      if (hostGame) hostGame.receive("input", { name, data: copy });
+    });
   },
   submit(raw, data) {
     const word = String(raw ?? "").trim();
-    if (!word) return;
+    if (!word) return false;
     if (word.length > 64) throw new RangeError("words are at most 64 characters");
     if (UNSENDABLE.test(word)) throw new TypeError("words can't hold control, bidi or unpaired surrogate characters");
     checkData(data);
-    if (tell) {
-      tell({ t: "submit", w: word, d: data });
-      return;
-    }
-    console.info("[preview] wb.submit", word, data);
-    if (hostGame) hostGame.receive("submit", { word: word.toLocaleUpperCase(wb.language), typed: word, valid: true, folded: false, categories: [], data: copyOf(data) });
+    const copy = copyOf(data);
+    return inLine("wb.submit", () => {
+      if (tell) return tell({ t: "submit", w: word, d: copy });
+      console.info("[preview] wb.submit", word, copy);
+      if (hostGame) hostGame.receive("submit", { word: word.toLocaleUpperCase(wb.language), typed: word, valid: true, folded: false, categories: [], data: copy });
+    });
   },
   sendBytes(data) {
     bytesOf(data);

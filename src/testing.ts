@@ -277,6 +277,8 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   private players = 0;
   private match: number;
   private readonly def: WorldDef<D> | null;
+  private readonly inputsAt = new Map<string, number[]>();
+  private readonly overTold = new Set<string>();
   private readonly clients = new Map<string, TestWorldClient<D>>();
   private readonly trips = new Map<string, Trip>();
   private readonly inbound = new Map<string, Window>();
@@ -434,10 +436,21 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.handle.receive("options", { k: KEY, o: this.options.merge(this.game.options, values) });
   }
 
+  private count(sid: string, what: string): void {
+    const now = this.now();
+    const at = (this.inputsAt.get(sid) ?? []).filter((t) => now - t < 1000);
+    at.push(now);
+    this.inputsAt.set(sid, at);
+    if (at.length <= INPUTS || this.overTold.has(what)) return;
+    this.overTold.add(what);
+    console.warn(`${what} went over ${INPUTS} messages from ${sid} in a second. The test room takes them all, but a real one drops what's over, and only a burst waits its turn, up to ${INPUTS} messages`);
+  }
+
   input(sid: string, name: string, data?: unknown): void {
     this.answer();
     this.player(sid);
     if (typeof name !== "string" || !NAME.test(name)) throw invalid("input name", "is 1 to 24 characters of a-z, 0-9 and -, starting with a letter");
+    this.count(sid, `wb.send("${name}")`);
     this.handle.receive("in", { k: KEY, s: sid, n: name, d: inputData(data) });
   }
 
@@ -447,6 +460,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     if (typeof typed !== "string" || !typed.trim()) throw invalid("typed", "is a word, and the runtime sends nothing for an empty one");
     if (typed.trim().length > WORD_MAX || UNSENDABLE.test(typed.trim())) throw invalid("typed", `is at most ${WORD_MAX} characters with no control characters, as wb.submit takes`);
     const word = verdict.word ?? upperFor(typed.trim(), player.language);
+    this.count(sid, "wb.submit");
     this.handle.receive("submit", { k: KEY, s: sid, w: typed.trim(), rw: word, ok: verdict.valid ?? true, fo: verdict.folded ?? false, cat: verdict.categories ?? [], d: inputData(verdict.data) });
   }
 

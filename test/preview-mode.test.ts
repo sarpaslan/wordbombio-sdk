@@ -414,6 +414,46 @@ describe("the page of preview --mode", () => {
     assert.deepEqual(sent, [{ t: "tab", tab: "" }, { t: "in", n: "tap", d: { n: 1 } }, { t: "submit", w: "kedi" }]);
   });
 
+  it("keeps a burst of inputs in line, and says when it's too much", () => {
+    const { wb, sent, context } = page();
+    let now = 0;
+    const timers: { at: number; fn: () => void }[] = [];
+    const warned: string[] = [];
+    context.performance = { now: () => now };
+    context.console = { ...console, info() {}, warn: (text: string) => void warned.push(text) };
+    context.setTimeout = (fn: () => void, ms: number) => timers.push({ at: now + ms, fn });
+    const run = (ms: number) => {
+      for (const end = now + ms; now < end; now++) for (const t of timers.splice(0)) if (t.at <= now) t.fn(); else timers.push(t);
+    };
+    const inputs = () => sent.filter((m) => (m as { t?: string }).t !== "tab").map((m) => { const { d, w } = m as { d?: number; w?: string }; return w ?? d; });
+    const went = Array.from({ length: 130 }, (_, i) => (i === 70 ? wb.submit("WORD") : wb.send("ask", i)));
+    assert.deepEqual([went.filter(Boolean).length, went.indexOf(false)], [120, 120]);
+    assert.equal(inputs().length, 60);
+    assert.deepEqual(warned.map((text) => text.split(" went")[0]), ['wb: wb.send("ask")', "wb: wb.submit"]);
+    run(1000);
+    assert.equal(inputs().length, 60);
+    run(200);
+    assert.deepEqual(inputs(), Array.from({ length: 120 }, (_, i) => (i === 70 ? "WORD" : i)));
+    run(2000);
+    sent.length = 0;
+    let lost = 0;
+    for (let i = 0; i < 600; i++) {
+      if (!wb.send("aim", i)) lost++;
+      run(i % 3 ? 17 : 16);
+    }
+    assert.deepEqual([lost, inputs().length], [0, 600]);
+    assert.equal(warned.length, 2);
+    run(2000);
+    sent.length = 0;
+    for (let i = 0; i < 1440; i++) {
+      if (!wb.send("fast", i)) lost++;
+      assert.equal(inputs().at(-1), i, "a steady stream never waits");
+      run(7);
+    }
+    assert.equal(lost, 0);
+    assert.equal(warned.length, 3);
+  });
+
   it("says why the mode isn't running only until the room is there", () => {
     const { hear, context } = page();
     const shown = new Set<string>();
