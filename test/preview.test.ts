@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
 import { basename, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createContext, runInContext } from "node:vm";
@@ -401,6 +402,15 @@ describe("preview", () => {
     await assert.rejects(() => startPreview({ dir, port: 0, host: join(dir, "main.js") }), /outside/);
     await assert.rejects(() => startPreview({ dir, port: 0, lag: -1 }), { code: "INVALID" });
     await assert.rejects(() => startPreview({ dir, port: Number(new URL(preview.url).port) }), /--port \d+ is taken/);
+    const other = createServer((_req, res) => res.end("other"));
+    const open = await new Promise<boolean>((done) => {
+      other.once("error", () => done(false));
+      other.listen(0, "::1", () => done(true));
+    });
+    if (!open) return;
+    const { port } = other.address() as AddressInfo;
+    await assert.rejects(() => startPreview({ dir, port }), new RegExp(`--port ${port} is taken`));
+    await new Promise((done) => other.close(done));
   });
 
   it("serves a --file that names a package's folder from node_modules, from the current folder up", async () => {

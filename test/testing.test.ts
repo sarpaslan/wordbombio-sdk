@@ -79,6 +79,15 @@ describe("@wordbombio/sdk/testing", () => {
     assert.deepEqual(got, [{ text: "hi" }]);
   });
 
+  it("seats a player under the user id given, who can leave and come back", () => {
+    const joined: string[] = [];
+    const t = createTestGame((game) => void game.on("join", ({ player }) => joined.push(`${player.userId}:${player.sid}`)), { players: [{ name: "Ann", userId: "ann" }, { name: "Bob" }] });
+    assert.throws(() => t.join({ name: "Ann", userId: "ann" }), { code: "INVALID" });
+    t.leave("s1");
+    assert.equal(t.join({ name: "Ann", userId: "ann" }).userId, "ann");
+    assert.deepEqual(joined.slice(-1), ["ann:s3"]);
+  });
+
   it("stops the match when the last seated player leaves, and ranks only who played, like the server", async () => {
     let stops = 0;
     const t = createTestGame((game) => void game.on("stop", () => stops++), { players: [{ name: "Ann" }, { name: "Bob" }, { name: "Cid", spectating: true }] });

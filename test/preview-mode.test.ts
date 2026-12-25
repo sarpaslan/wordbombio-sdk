@@ -96,8 +96,9 @@ describe("preview --mode", () => {
     await mkdir(file("client/story"), { recursive: true });
     await writeFile(file("client/index.html"), "<!doctype html><html><head></head><body></body></html>");
     await writeFile(file("mode.mjs"), MODE);
+    await mkdir(file("built"));
     await writeFile(file("en.txt"), "apple\tfoods,fruit\nbanana\n");
-    preview = await startPreview({ dir: file("client"), port: 0, mode: file("mode.mjs"), words: { "en-US": file("en.txt") }, seats: "1-3", watched: [file("client/story")] });
+    preview = await startPreview({ dir: file("client"), port: 0, mode: file("mode.mjs"), words: { "en-US": file("en.txt") }, seats: "1-3", watched: [file("client/story")], built: file("built") });
   });
 
   after(async () => {
@@ -131,6 +132,47 @@ describe("preview --mode", () => {
     const seen: string[] = (await back.sees("state", (m) => m.v.seen.includes("u2:s5"))).v.seen;
     assert.deepEqual(seen.filter((s) => s.startsWith("u2") || s.startsWith("-")), ["u2:s2", "-s2", "u2:s5"]);
     assert.equal(spectating(back), false);
+  });
+
+  it("takes a tab as a spectator from its address, until it asks for a seat", async () => {
+    const watcher = await Tab.open(preview, "room=watch&spectate");
+    const spectating = (m: Message) => m.players.find((p: Message) => p.sid === watcher.sid).spectating;
+    assert.equal(watcher.last("room").started, false);
+    assert.equal(spectating(watcher.last("players")), true);
+    const a = await Tab.open(preview, "room=watch");
+    await watcher.sees("room", (m) => m.started);
+    a.say("stop");
+    await a.sees("room", (m) => !m.started);
+    a.say("start");
+    await watcher.sees("room", (m) => m.started);
+    assert.equal(spectating(watcher.last("players")), true);
+    watcher.say("watch", { on: false });
+    await watcher.sees("players", (m) => !spectating(m));
+  });
+
+  it("tells the page when a room would refuse the client, and when it's fine again", async () => {
+    const a = await Tab.open(preview, "room=refused");
+    await mkdir(file("client/tiles"));
+    await Promise.all(Array.from({ length: 310 }, (_, i) => writeFile(file(`client/tiles/t${i}.txt`), "x")));
+    const { refusal } = await a.sees("room", (m) => m.refusal);
+    assert.match(refusal, /\d{3} files in .*limit is 300\. Most are in tiles \(\d+\)/);
+    const { tab } = await a.sees("reload", () => true);
+    a.close();
+    const again = await Tab.open(preview, "room=refused", tab);
+    assert.match((await again.sees("room", (m) => m.refusal.includes("tiles (310)"))).refusal, /311 files|312 files/);
+    await rm(file("client/tiles"), { recursive: true });
+    await again.sees("room", (m) => m.refusal === "");
+  });
+
+  it("starts the mode again with a package that was built again", async () => {
+    const a = await Tab.open(preview, "room=built");
+    a.say("in", { n: "tap" });
+    await a.sees("state", (m) => m.v.taps === 1);
+    await writeFile(file("built/previewapp.js"), "1");
+    const { tab } = await a.sees("reload", () => true);
+    a.close();
+    const again = await Tab.open(preview, "room=built", tab);
+    assert.equal((await again.sees("state", (m) => m.v.resumed)).v.taps, 1);
   });
 
   it("judges words by the list, with their categories", async () => {

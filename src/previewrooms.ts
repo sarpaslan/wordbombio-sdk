@@ -37,6 +37,7 @@ export interface PreviewModeOptions {
   watched: readonly string[];
   words: Readonly<Record<string, string>>;
   seats: { min: number; max: number };
+  built: string | null;
 }
 
 const SEATS_MAX = 32;
@@ -48,6 +49,7 @@ const REPLY_MS = 900;
 const SAVE_MS = 120;
 const KILL_MS = 1500;
 const RELOAD_MS = 10_000;
+const REBUILT_MS = 3000;
 const SECOND_MS = 1000;
 const WARN_MS = 5000;
 const INPUTS = 60;
@@ -113,6 +115,7 @@ interface Tab {
 interface TabHello {
   language: string;
   guest: boolean;
+  watching: boolean;
 }
 
 interface Shown {
@@ -149,8 +152,8 @@ class PreviewRoom {
   enter(tab: Tab, hello: TabHello): void {
     const first = !this.tabs.size;
     this.tabs.set(tab.id, tab);
-    tab.seat = this.sit(tab, hello.language, hello.guest);
-    if (first) for (let i = 1; i < this.options.players; i++) this.sit(null, "", false);
+    tab.seat = this.sit(tab, hello.language, hello.guest, hello.watching);
+    if (first) for (let i = 1; i < this.options.players; i++) this.sit(null, "", false, false);
     if (this.app.up) this.begin();
     this.back();
   }
@@ -311,7 +314,7 @@ class PreviewRoom {
     this.tellRoom();
   }
 
-  private sit(tab: Tab | null, language: string, guest: boolean): Seat {
+  private sit(tab: Tab | null, language: string, guest: boolean, watching: boolean): Seat {
     const users = new Set([...this.seats.values()].map((seat) => seat.user));
     let user = 1;
     while (users.has(user)) user++;
@@ -324,8 +327,8 @@ class PreviewRoom {
       language: language || (tab ? DEFAULT_LANGUAGE : (one?.language ?? DEFAULT_LANGUAGE)),
       guest,
       tab,
-      spectating: this.started || this.seated() >= this.limits().max,
-      watching: false,
+      spectating: watching || this.started || this.seated() >= this.limits().max,
+      watching,
       look: "",
     };
     this.seats.set(seat.sid, seat);
@@ -462,9 +465,9 @@ class PreviewRoom {
     this.tell({ t: "players", players: this.players() });
   }
 
-  private tellRoom(): void {
+  tellRoom(): void {
     const { min, max } = this.limits();
-    this.tell({ t: "room", defs: this.app.hello?.options ?? [], started: this.started, result: this.last, seated: this.seated(), min, max });
+    this.tell({ t: "room", defs: this.app.hello?.options ?? [], started: this.started, result: this.last, seated: this.seated(), min, max, refusal: this.app.refusal });
   }
 
   private toApp(frame: Record<string, unknown>): void {
@@ -529,6 +532,8 @@ export class PreviewApp {
   private readonly tabs = new Map<string, Tab>();
   private readonly watchers = new Map<string, FSWatcher>();
   private readonly deep: string[] = [];
+  refusal = "";
+  private rebuilding: ReturnType<typeof setTimeout> | null = null;
   private readonly uses = new Set<string>();
   private readonly saves = new Saves();
   private readonly touched = new Set<string>();
@@ -547,6 +552,7 @@ export class PreviewApp {
     });
     if (options.watch) {
       this.watch(options.dir, true);
+      if (options.built) this.watch(options.built, true);
       for (const path of options.watched) this.watch(statSync(path).isDirectory() ? path : dirname(path), statSync(path).isDirectory());
     }
     this.run();
@@ -598,6 +604,7 @@ export class PreviewApp {
   async close(): Promise<void> {
     this.closed = true;
     if (this.saving) clearTimeout(this.saving);
+    if (this.rebuilding) clearTimeout(this.rebuilding);
     for (const watcher of this.watchers.values()) watcher.close();
     for (const tab of this.tabs.values()) {
       if (tab.away) clearTimeout(tab.away);
@@ -685,6 +692,11 @@ export class PreviewApp {
       case "ask":
         this.post({ t: "reply", id: message.id, reply: this.rooms.get(str(message.body.k))?.asked(message.what, message.body) ?? { ok: false, reason: "room" } });
         return;
+      case "client":
+        if (this.refusal === message.why) return;
+        this.refusal = message.why;
+        for (const room of this.rooms.values()) room.tellRoom();
+        return;
       case "uses":
         if (message.file.includes(`${sep}node_modules${sep}`)) return;
         this.uses.add(message.file);
@@ -727,7 +739,7 @@ export class PreviewApp {
     if (back) mine.back();
     else {
       const language = address.get("language") ?? "";
-      mine.enter(tab, { language: LANGUAGE.test(language) ? language : "", guest: address.has("guest") });
+      mine.enter(tab, { language: LANGUAGE.test(language) ? language : "", guest: address.has("guest"), watching: address.has("spectate") });
     }
   }
 
@@ -767,7 +779,22 @@ export class PreviewApp {
     }
   }
 
+  private rebuilt(folder: string): void {
+    if (this.rebuilding) clearTimeout(this.rebuilding);
+    this.rebuilding = setTimeout(() => {
+      this.rebuilding = null;
+      if (!existsSync(join(folder, "previewapp.js"))) return;
+      console.log("[preview] @wordbombio/sdk was built again, so your mode starts again with it. Restart the preview for changes to the preview itself");
+      this.reload();
+      this.restart();
+    }, REBUILT_MS);
+  }
+
   private touch(path: string): void {
+    if (this.options.built && inside(this.options.built, path)) {
+      if (path.endsWith(".js")) this.rebuilt(this.options.built);
+      return;
+    }
     this.touched.add(path);
     if (this.saving) clearTimeout(this.saving);
     this.saving = setTimeout(() => {

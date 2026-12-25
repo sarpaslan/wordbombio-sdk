@@ -1,6 +1,8 @@
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { Duplex } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { wireFile, worldFile, worldLibrary } from "./bundle.js";
 import { WordBombError } from "./errors.js";
 import { ROOM_PAGE, SOCKET_PATH } from "./previewpage.js";
@@ -23,6 +25,7 @@ export interface PreviewOptions {
   seats?: string;
   watch?: boolean;
   watched?: readonly string[];
+  built?: string;
 }
 
 export interface Preview {
@@ -1067,6 +1070,11 @@ async function fileAt(path: string): Promise<string | null> {
   return null;
 }
 
+function builtFolder(): string | null {
+  const file = fileURLToPath(import.meta.url);
+  return file.endsWith(".js") && !file.includes(`${sep}node_modules${sep}`) ? dirname(file) : null;
+}
+
 export async function startPreview(options: PreviewOptions): Promise<Preview> {
   const dir = resolve(options.dir);
   if (!(await fileAt(join(dir, "index.html")))) throw invalid("dir", `is ${dir}, which has no index.html`);
@@ -1107,7 +1115,7 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
   const app =
     options.mode === undefined
       ? null
-      : new PreviewApp({ file: resolve(options.mode), dir, lag, players, still: options.still === true, avatars: options.avatars === true, watch: options.watch !== false, watched: (options.watched ?? []).map((path) => resolve(path)), words: options.words ?? {}, seats: seatRange(options.seats) });
+      : new PreviewApp({ file: resolve(options.mode), dir, lag, players, still: options.still === true, avatars: options.avatars === true, watch: options.watch !== false, watched: (options.watched ?? []).map((path) => resolve(path)), words: options.words ?? {}, seats: seatRange(options.seats), built: options.built ?? builtFolder() });
   const loadWorld = options.world ?? worldFile;
   const loadLibrary = options.library ?? worldLibrary;
   const send = (res: ServerResponse, status: number, type: string, body: string | Uint8Array): void => {
@@ -1157,10 +1165,10 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     if (ext === ".html" || ext === ".htm") return send(res, 200, type, injectRuntime(body.toString("utf8"), same));
     return send(res, 200, type, body);
   };
-  const server = createServer((req, res) => {
+  const answer = (req: IncomingMessage, res: ServerResponse): void => {
     handle(req, res).catch((e: unknown) => send(res, 500, "text/plain", e instanceof Error ? e.message : String(e)));
-  });
-  server.on("upgrade", (req, stream, head) => {
+  };
+  const upgrade = (req: IncomingMessage, stream: Duplex, head: Buffer): void => {
     stream.on("error", () => stream.destroy());
     const url = URL.parse(req.url ?? "/", "http://preview");
     const from = req.headers.origin === undefined ? req.headers.host : req.headers.origin.replace(/^https?:\/\//, "");
@@ -1170,24 +1178,40 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     }
     const socket = PageSocket.accept(req, stream, head);
     if (socket) app.connect(socket, url.searchParams);
-  });
-  await new Promise<void>((done, fail) => {
-    server.once("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? invalid("--port", `${port} is taken by another program, maybe another preview: close it or pick another with --port`) : e));
-    server.listen(port, "127.0.0.1", () => {
-      server.removeAllListeners("error");
-      done();
+  };
+  const open = async (host: string, at: number): Promise<Server> => {
+    const server = createServer(answer);
+    server.on("upgrade", upgrade);
+    await new Promise<void>((done, fail) => {
+      server.once("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? invalid("--port", `${at} is taken by another program, maybe another preview: close it or pick another with --port`) : e));
+      server.listen(at, host, () => {
+        server.removeAllListeners("error");
+        done();
+      });
     });
-  }).catch(async (e: unknown) => {
-    await app?.close();
+    return server;
+  };
+  const shut = (server: Server): Promise<void> => new Promise((done) => server.close(() => done()));
+  const servers: Server[] = [];
+  try {
+    const server = await open("127.0.0.1", port);
+    servers.push(server);
+    const address = server.address();
+    actual = typeof address === "object" && address !== null ? address.port : port;
+    const six = await open("::1", actual).catch((e: unknown) => {
+      if (e instanceof WordBombError && port !== 0) throw e;
+      return null;
+    });
+    if (six) servers.push(six);
+  } catch (e) {
+    await Promise.all([app?.close(), ...servers.map(shut)]);
     throw e;
-  });
-  const address = server.address();
-  actual = typeof address === "object" && address !== null ? address.port : port;
+  }
   return {
     url: `http://127.0.0.1:${actual}/`,
     close: async () => {
       await app?.close();
-      await new Promise<void>((done) => server.close(() => done()));
+      await Promise.all(servers.map(shut));
     },
   };
 }

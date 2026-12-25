@@ -7,6 +7,10 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 ### Added
 
 - `game.wire` and `createWire` from `_sdk/wire.js`: messages up to 1 MB that arrive whole, in order and once, both ways, with or without a world. They wait until the page is ready, carry on after a reconnect, never hold up state or movement, tell you when a player is gone and how much still waits. The `wire` event says when a page is ready for them, and `page(sid)` plays a player's page in tests.
+- The preview's page shows why a room would refuse your client. A client over 300 files is told how many it has and which folders hold the most.
+- `?spectate` in the preview's address opens a tab as a spectator.
+- The preview starts your mode again when a linked `@wordbombio/sdk` is built again, and refuses to start when another program has its port on `localhost`.
+- `createTestGame` players take a `userId`, so a test can have someone leave and come back.
 
 ## 5.18.1 - 2026-12-26
 

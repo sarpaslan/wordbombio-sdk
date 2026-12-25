@@ -35,6 +35,7 @@ export type FromApp =
   | { t: "frame"; frame: string | Uint8Array }
   | { t: "ask"; id: number; what: string; body: Record<string, unknown> }
   | { t: "uses"; file: string }
+  | { t: "client"; why: string }
   | { t: "error"; text: string };
 
 type Handler = (game: HostedGame, query: URLSearchParams) => unknown;
@@ -230,13 +231,16 @@ async function run(config: PreviewAppConfig): Promise<void> {
   let options: ModeOptions | null = null;
   const publish = async (dir: string, world: boolean, files: ModeDef["files"] | null): Promise<string> => {
     let text = "";
+    let why = "";
     try {
       const extra = await extraFiles(files);
       await packBundle(dir, [...(await sdkFiles(dir, extra, world ? worldFile : null)), ...extra]);
     } catch (e) {
       text = textOf(e);
-      if (text !== told) failed(invalid("a room would refuse this client, because", e instanceof Error ? e.message : String(e)));
+      why = e instanceof Error ? e.message : String(e);
+      if (text !== told) failed(invalid("a room would refuse this client, because", why));
     }
+    post({ t: "client", why });
     told = text;
     return "preview";
   };

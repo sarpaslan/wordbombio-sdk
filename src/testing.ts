@@ -57,6 +57,7 @@ const INPUTS = 60;
 
 export interface TestPlayer {
   name: string;
+  userId?: string;
   language?: string;
   spectating?: boolean;
   guest?: boolean;
@@ -383,6 +384,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
 
   join(player: TestPlayer): HostedPlayer {
     this.answer();
+    if (player.userId !== undefined && [...this.game.players.values()].some((p) => p.userId === player.userId)) throw invalid("player userId", `is ${player.userId}, who is in the room already`);
     const raw = this.seat(player);
     this.handle.receive("join", { k: KEY, p: raw });
     this.connect(raw.s);
@@ -609,8 +611,9 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   private seat(player: TestPlayer): { s: string; u: string; n: string; l: string; sp: number; g: number; lk: string } {
     if (typeof player?.name !== "string" || !player.name.trim()) throw invalid("player name", "is a name");
     if (player.look !== undefined && typeof player.look !== "string") throw invalid("player look", "is a look code like 5.2.0.1");
+    if (player.userId !== undefined && (typeof player.userId !== "string" || !player.userId)) throw invalid("player userId", "is a user id, like u7");
     this.players++;
-    return { s: `s${this.players}`, u: `u${this.players}`, n: player.name, l: player.language ?? this.language, sp: player.spectating === true ? 1 : 0, g: player.guest === true ? 1 : 0, lk: player.look ?? "" };
+    return { s: `s${this.players}`, u: player.userId ?? `u${this.players}`, n: player.name, l: player.language ?? this.language, sp: player.spectating === true ? 1 : 0, g: player.guest === true ? 1 : 0, lk: player.look ?? "" };
   }
 
   private player(sid: string): HostedPlayer {

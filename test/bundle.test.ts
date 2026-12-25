@@ -13,10 +13,12 @@ import { FakeNet, fakeSession } from "./fakes.js";
 async function folder(t: TestContext, files: Record<string, string>): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "wb-bundle-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  for (const [path, text] of Object.entries(files)) {
-    await mkdir(join(dir, path, ".."), { recursive: true });
-    await writeFile(join(dir, path), text);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, text]) => {
+      await mkdir(join(dir, path, ".."), { recursive: true });
+      await writeFile(join(dir, path), text);
+    }),
+  );
   return dir;
 }
 
@@ -79,6 +81,13 @@ describe("client bundles", () => {
     assert.equal((await packBundle(await folder(t, { "index.html": "", "wordbomb.json": "{}", "my-wordbomb.js": "1" }))).files, 3);
     await assert.rejects(packBundle(await folder(t, { "index.html": "", "my file.js": "x" })), /paths are letters/);
     await assert.rejects(packBundle(join(tmpdir(), "wb-bundle-missing-folder")), /could not read/);
+  });
+
+  it("counts the files of a client over the limit and names its biggest folders", async (t) => {
+    const files: Record<string, string> = { "index.html": "" };
+    for (let i = 0; i < 200; i++) files[`img/blocks/b${i}.txt`] = "x";
+    for (let i = 0; i < 120; i++) files[`sounds/s${i}.txt`] = "x";
+    await assert.rejects(packBundle(await folder(t, files)), /321 files in .*limit is 300\. Most are in img\/blocks \(200\), sounds \(120\), the top folder \(1\)$/);
   });
 
   it("adds _sdk/wire.js only when a page's code names it", async (t) => {

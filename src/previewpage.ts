@@ -20,6 +20,7 @@ let sid = "";
 let room = null;
 let note = "";
 let down = "";
+let read = "";
 let offset = 0;
 let arrived;
 let card = null;
@@ -73,6 +74,13 @@ const draw = () => {
     badge = panel("left:50%;transform:translateX(-50%);top:8px;background:#111;color:#fff;border-radius:8px;max-width:90vw");
     badge.setAttribute("data-wb-preview-down", "");
     badge.append(make("span", down));
+  } else if (room && room.refusal && room.refusal !== read) {
+    badge = panel("left:50%;transform:translateX(-50%);top:8px;background:#a22;color:#fff;border-radius:8px;max-width:90vw");
+    badge.setAttribute("data-wb-preview-refusal", "");
+    badge.append(make("span", "A room would refuse this client. " + room.refusal), make("button", "Hide", { onclick: () => {
+      read = room.refusal;
+      draw();
+    } }));
   }
   if (!room || room.started) {
     if (card) card.remove();

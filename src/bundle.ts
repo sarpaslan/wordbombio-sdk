@@ -8,6 +8,7 @@ import type { Session } from "./session.js";
 import { httpError, readBody } from "./util.js";
 
 const BUNDLE_FILES = 300;
+const COUNT_MAX = 5000;
 const BUNDLE_BYTES = 20 * 1024 * 1024;
 const BUNDLE_FILE_BYTES = 4 * 1024 * 1024;
 
@@ -57,8 +58,19 @@ async function collect(root: string, dir: string, prefix: string, out: Array<{ p
     const abs = join(dir, entry.name);
     if (entry.isDirectory()) await collect(root, abs, p, out);
     else if (entry.isFile()) out.push({ p, abs });
-    if (out.length > BUNDLE_FILES) throw refuse(`more than ${BUNDLE_FILES} files in ${root}`);
+    if (out.length >= COUNT_MAX) return;
   }
+}
+
+function countFiles(found: ReadonlyArray<{ p: string }>, where: string): void {
+  if (found.length <= BUNDLE_FILES) return;
+  const folders = new Map<string, number>();
+  for (const { p } of found) {
+    const folder = p.slice(0, Math.max(0, p.lastIndexOf("/"))) || "the top folder";
+    folders.set(folder, (folders.get(folder) ?? 0) + 1);
+  }
+  const most = [...folders].sort((a, b) => b[1] - a[1]).slice(0, 3);
+  throw refuse(`${found.length >= COUNT_MAX ? `${COUNT_MAX} or more` : found.length} files in ${where}, and the limit is ${BUNDLE_FILES}. Most are in ${most.map(([folder, n]) => `${folder} (${n})`).join(", ")}`);
 }
 
 export async function packBundle(dir: string, added: readonly BundleFile[] = []): Promise<Bundle> {
@@ -66,7 +78,6 @@ export async function packBundle(dir: string, added: readonly BundleFile[] = [])
   try {
     await collect(dir, dir, "", found);
   } catch (e) {
-    if (e instanceof WordBombError) throw e;
     throw refuse(`could not read ${dir}: ${e instanceof Error ? e.message : String(e)}`);
   }
   if (added.length) {
@@ -78,8 +89,8 @@ export async function packBundle(dir: string, added: readonly BundleFile[] = [])
       mine.add(p);
       found.push({ p, abs: "", data });
     }
-    if (found.length > BUNDLE_FILES) throw refuse(`more than ${BUNDLE_FILES} files in ${dir} with the files the package adds`);
   }
+  countFiles(found, added.length ? `${dir} with the files added to it` : dir);
   found.sort((a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : 0));
   if (!found.some((f) => f.p === "index.html")) throw refuse(`${dir} has no index.html`);
   const files: Entry[] = [];
@@ -149,7 +160,7 @@ async function mentions(dir: string, text: string): Promise<boolean> {
   } catch {
     return false;
   }
-  if (found.some((f) => f.p === text)) return false;
+  if (found.length > BUNDLE_FILES || found.some((f) => f.p === text)) return false;
   for (const { p, abs } of found) if (CODE.test(p) && (await readFile(abs)).includes(text)) return true;
   return false;
 }
@@ -186,6 +197,7 @@ export async function extraFiles(files: ExtraFiles | null | undefined): Promise<
     if (!info.isDirectory()) throw refuse(`files: ${p} maps to ${abs}, which isn't a file or a folder`);
     const found: Array<{ p: string; abs: string }> = [];
     await collect(abs, abs, p, found);
+    countFiles(found, abs);
     for (const f of found) out.push({ p: f.p, data: new Uint8Array(await readFile(f.abs)) });
   }
   return out;
