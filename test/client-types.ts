@@ -70,6 +70,8 @@ export async function typedClient(): Promise<number> {
   wb.submit("WORD", { aim: 2 });
   wb.playSound("explosion");
   wb.playSound("valley_step_a", { volume: 0.5, rate: 1.05 });
+  wb.playSound("sounds/fuse.mp3", { pan: -0.4 });
+  wb.stopSound("sounds/fuse.mp3");
   wb.playLoop("CLOCK");
   wb.stopLoop("clock");
   wb.setButtons([

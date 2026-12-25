@@ -10,6 +10,7 @@ interface WbPlayer {
 interface WbSoundOptions {
   readonly volume?: number;
   readonly rate?: number;
+  readonly pan?: number;
 }
 
 interface WbLoopOptions {
@@ -198,6 +199,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   asset(name: string): Promise<ArrayBuffer>;
   avatar(sid: string): Promise<string | null>;
   playSound(name: string, options?: WbSoundOptions): void;
+  stopSound(path: string): void;
   playLoop(name: string, options?: WbLoopOptions): void;
   stopLoop(name: string): void;
   loadSound(path: string): Promise<void>;

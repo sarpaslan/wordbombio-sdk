@@ -109,6 +109,44 @@ describe("preview", () => {
     assert.equal(await wb.ask("Trade your \u{1f408}?"), null);
   });
 
+  it("pans a sound file and cuts it short, playing or still loading", async () => {
+    const param = (value: number) => ({ value, setValueAtTime() {}, linearRampToValueAtTime(to: number, at: number) { Object.assign(this, { to, at }); } });
+    const nodes: { kind: string; stopped?: number; started?: boolean; gain?: { value: number; to?: number }; pan?: { value: number } }[] = [];
+    const node = (kind: string, fields: object = {}) => {
+      const made = { kind, connect: (to: unknown) => to, ...fields };
+      nodes.push(made);
+      return made;
+    };
+    class AudioContext {
+      currentTime = 5;
+      destination = {};
+      createGain = () => node("gain", { gain: param(1) });
+      createStereoPanner = () => node("pan", { pan: param(0) });
+      createBufferSource = () => node("source", { playbackRate: param(1), start() { Object.assign(this, { started: true }); }, stop(at: number) { Object.assign(this, { stopped: at }); } });
+      decodeAudioData = async () => ({ numberOfChannels: 1, duration: 3 });
+    }
+    const context = createContext({ console, performance, queueMicrotask, TextEncoder, URL, AudioContext, addEventListener() {}, location: { origin: "http://game.test" }, fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) }) });
+    context.window = context;
+    runInContext(previewRuntime({ host: null, lag: 0 }), context);
+    context.document = { baseURI: "http://game.test/" };
+    const wb = context.wb;
+    const sources = () => nodes.filter((n) => n.kind === "source");
+    wb.playSound("sounds/fuse.mp3", { pan: -3 });
+    wb.playSound("sounds/door.mp3");
+    await wb.loadSound("sounds/fuse.mp3");
+    await wb.loadSound("sounds/door.mp3");
+    assert.deepEqual(nodes.filter((n) => n.kind === "pan").map((n) => n.pan?.value), [-1]);
+    assert.deepEqual(nodes.flatMap((n) => n.gain?.value ?? []).map((v) => v.toFixed(2)), ["1.00", "1.41", "1.00"], "a mono file is as loud on one side as in the middle");
+    wb.stopSound("sounds/fuse.mp3");
+    assert.deepEqual(sources().map((n) => n.stopped), [5.02, undefined], "only the named file stops");
+    wb.playSound("sounds/late.mp3");
+    wb.stopSound("sounds/late.mp3");
+    await wb.loadSound("sounds/late.mp3");
+    assert.equal(sources().length, 2, "one still loading never starts");
+    assert.throws(() => wb.stopSound("fuse"), { name: "TypeError" });
+    assert.throws(() => wb.playSound("sounds/door.mp3", { pan: "left" }), { name: "TypeError" });
+  });
+
   it("refuses the inputs, words, bytes, buttons and picks a room refuses", async () => {
     const context = createContext({ console, performance, queueMicrotask, TextEncoder });
     context.window = context;

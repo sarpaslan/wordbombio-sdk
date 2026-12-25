@@ -356,6 +356,7 @@ let audio = null;
 const soundFiles = new Map();
 const loops = new Map();
 const voices = [];
+const soundAsks = new Set();
 const isFile = (name) => {
   if (typeof name !== "string" || !name || name.length > 2048) throw new TypeError('a sound is a Word Bomb sound name, or the path of a file of your client like "sounds/door.mp3"');
   return !/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(name);
@@ -397,14 +398,19 @@ const soundBuffer = (url) => {
   return load;
 };
 const soundFailed = (name) => (e) => console.error("wb: the sound " + name.slice(0, 200) + " didn't load", e);
-const voiceOf = (buffer, volume, rate) => {
+const voiceOf = (buffer, volume, rate, pan) => {
   audio.gain.gain.value = wb.volume;
   const node = audio.ctx.createBufferSource();
   const level = audio.ctx.createGain();
   node.buffer = buffer;
   node.playbackRate.value = rate;
   level.gain.value = volume;
-  node.connect(level).connect(audio.gain);
+  if (pan && audio.ctx.createStereoPanner) {
+    const side = audio.ctx.createStereoPanner();
+    side.pan.value = pan;
+    if (buffer.numberOfChannels === 1) level.gain.value = volume * Math.SQRT2;
+    node.connect(level).connect(side).connect(audio.gain);
+  } else node.connect(level).connect(audio.gain);
   return { node, level };
 };
 const refusal = (field, rule, code = "INVALID") => Object.assign(new Error(field + " " + rule), { name: "WordBombError", code });
@@ -701,18 +707,35 @@ const wb = {
   async avatar() { return null; },
   playSound(name, options) {
     const file = isFile(name);
-    const o = soundLevels("wb.playSound", options, { volume: [0, 2], rate: [0.5, 2] });
+    const o = soundLevels("wb.playSound", options, { volume: [0, 2], rate: [0.5, 2], ...(file ? { pan: [-1, 1] } : {}) });
     if (!file) return;
     const url = soundUrl(name);
+    const ask = { url };
+    soundAsks.add(ask);
     soundBuffer(url).then((buffer) => {
+      if (!soundAsks.delete(ask)) return;
       const same = voices.filter((v) => v.url === url);
       if (same.length >= 8) same[0].node.stop();
-      const { node } = voiceOf(buffer, o.volume ?? 1, o.rate ?? 1);
-      const voice = { url, node };
+      const { node, level } = voiceOf(buffer, o.volume ?? 1, o.rate ?? 1, o.pan);
+      const voice = { url, node, level };
       voices.push(voice);
       node.onended = () => voices.splice(voices.indexOf(voice), 1);
       node.start();
-    }).catch(soundFailed(name));
+    }).catch((e) => {
+      soundAsks.delete(ask);
+      soundFailed(name)(e);
+    });
+  },
+  stopSound(name) {
+    if (!isFile(name)) throw new TypeError('wb.stopSound takes the path of a sound file of your client, like "sounds/door.mp3"');
+    const url = soundUrl(name);
+    for (const ask of soundAsks) if (ask.url === url) soundAsks.delete(ask);
+    for (const { node, level } of voices.filter((v) => v.url === url)) {
+      const now = audio.ctx.currentTime;
+      level.gain.setValueAtTime(level.gain.value, now);
+      level.gain.linearRampToValueAtTime(0, now + 0.02);
+      node.stop(now + 0.02);
+    }
   },
   playLoop(name, options) {
     const file = isFile(name);
