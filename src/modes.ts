@@ -33,6 +33,7 @@ const PUBLISH_RETRY_MAX = 60000;
 const MODE_OFF_MS = 60000;
 const KEEP_GAP_MS = 2200;
 const KEPT_WAIT_MS = 500;
+const KEPT_LATE_MS = 100;
 const DETAILS_MS = 1000;
 const LATE_RETRY_MS = 2000;
 const END_RETRY_MS = 3000;
@@ -1553,7 +1554,16 @@ export class HostedGames {
 
   private hold(key: string, frame: Record<string, unknown>): void {
     this.release();
-    this.held = { key, frame, timer: setTimeout(() => this.release(), KEPT_WAIT_MS) };
+    this.wait(key, frame);
+  }
+
+  private wait(key: string, frame: Record<string, unknown>, again = false): void {
+    const until = REAL_CLOCK.now() + KEPT_WAIT_MS;
+    const timer = setTimeout(() => {
+      if (!again && REAL_CLOCK.now() - until > KEPT_LATE_MS) this.wait(key, frame, true);
+      else this.release();
+    }, KEPT_WAIT_MS);
+    this.held = { key, frame, timer };
   }
 
   private release(kept: Uint8Array | null = null): void {
@@ -1693,6 +1703,7 @@ export class HostedGames {
       this.hold(key, frame);
       return;
     }
+    if (!this.ticker) this.tickAt = REAL_CLOCK.now();
     const { handle, start } = opener(key, frame, {
       link: this.ctx.link,
       clock: REAL_CLOCK,
@@ -1702,7 +1713,7 @@ export class HostedGames {
       failed: (e) => this.ctx.failed(e),
       lost: () => this.drop(key, "lost"),
       eventWait: () => WINDOW_MS + 2 * this.syncMs,
-      ticked: () => this.ticked,
+      ticked: () => this.aged(),
     });
     this.games.set(key, handle);
     this.ticker ??= setInterval(() => this.tick(), this.syncMs);
@@ -1723,9 +1734,13 @@ export class HostedGames {
     handle.close(reason);
   }
 
+  private aged(): number {
+    return this.ticked + Math.min(REAL_CLOCK.now() - this.tickAt, 2 * this.syncMs);
+  }
+
   private tick(): void {
     const now = REAL_CLOCK.now();
-    this.ticked += Math.min(now - this.tickAt, 2 * this.syncMs);
+    this.ticked = this.aged();
     this.tickAt = now;
     const handles = [...this.games.values()];
     const n = handles.length;

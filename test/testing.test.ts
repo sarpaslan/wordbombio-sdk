@@ -93,6 +93,15 @@ describe("@wordbombio/sdk/testing", () => {
     assert.equal(t.result, "aborted");
     assert.equal(stops, 2);
   });
+
+  it("drops events that wait too long for the limits, like a live room", () => {
+    const t = createTestGame(() => {}, { players: [{ name: "Ann" }] });
+    for (let i = 0; i < 40; i++) t.game.emit("piece", "x".repeat(8000), { to: "s1" });
+    t.advance(5000);
+    assert.ok(t.events.length < 40, `sent ${t.events.length}`);
+    assert.ok(t.errors.some((e) => /waited over 1300 ms/.test(e.message)));
+  });
+
   it("plays a whole match of a mode on a manual clock", async () => {
     const pool = createTestWords().pool({ difficulty: [0.5, 0.75], size: 8 });
     await pool.ready("en-US");
