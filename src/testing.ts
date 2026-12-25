@@ -1,14 +1,14 @@
 import { invalid, WordBombError } from "./errors.js";
 import { upperFor } from "./feed.js";
 import { fitsText, rulesOf, shapeText, type LanguageDef, type Rules } from "./language.js";
-import type { AppLimits } from "./link.js";
 import { attempt, HostedGame, type GameLink, type HostedHandle, type HostedPlayer, type ModeHandler } from "./modes.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
 import { AppBudget, Window, WINDOW_MS } from "./pace.js";
-import { applyPatch, Differ, type Patch } from "./patch.js";
+import { Differ } from "./patch.js";
 import { MATCHES, type FedPrompt, type FeedMatch, type PromptFeeder } from "./prompts.js";
+import { byteRecord, inputData, outcomeOf, RoomLog, SERVER_LIMITS, UNSENDABLE, type MatchOutcome } from "./roomside.js";
 import { strictWorld } from "./strict.js";
-import { list, REAL_CLOCK, record, str, wholeNumber, type GameClock } from "./util.js";
+import { list, REAL_CLOCK, str, wholeNumber, type GameClock } from "./util.js";
 import { joinWorld, type ClientPort, type ClientWorld, type WorldDef } from "./world/index.js";
 import {
   anchorArgs,
@@ -44,10 +44,6 @@ const START = 1_000_000;
 const SETTLE_TURNS = 3;
 const nextTurn = globalThis.setImmediate;
 const NAME = /^[a-z][a-z0-9-]{0,23}$/;
-const UNSENDABLE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u;
-const DATA_BYTES = 2048;
-const DATA_DEPTH = 8;
-const DATA_KEY_MAX = 64;
 const WORD_MAX = 64;
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const RANKS = 100;
@@ -55,7 +51,6 @@ const RANK_WORDS = 100;
 const POOL_SEED = 1;
 const FRAME_MS = 16;
 const SECOND_MS = 1000;
-const LIMITS: AppLimits = { details: 4, frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
 
 export interface TestPlayer {
   name: string;
@@ -87,11 +82,7 @@ export interface TestEvent {
   to: string[] | null;
 }
 
-export interface TestResult {
-  ranking: string[];
-  outcome?: "win" | "loss";
-  scores?: Record<string, number>;
-}
+export type TestResult = MatchOutcome;
 
 export interface TestSubmit {
   word?: string;
@@ -186,36 +177,12 @@ class ManualClock implements GameClock {
   }
 }
 
-function received(value: unknown, left: number): unknown {
-  if (typeof value === "string") {
-    if (UNSENDABLE.test(value)) throw invalid("data", "holds a control (newlines included), bidi or unpaired surrogate character, which wb.send refuses");
-    return value.trim();
-  }
-  if (typeof value !== "object" || value === null) return value;
-  if (left <= 0) throw invalid("data", `nests more than ${DATA_DEPTH} deep, which wb.send refuses`);
-  if (Array.isArray(value)) return value.map((item) => received(item, left - 1));
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => {
-      if (key.length > DATA_KEY_MAX || key === "__proto__" || UNSENDABLE.test(key)) throw invalid("data", `has a key wb.send refuses: up to ${DATA_KEY_MAX} characters, not __proto__, no control characters`);
-      return [key, received(item, left - 1)];
-    }),
-  );
-}
-
-function inputData(data: unknown): unknown {
-  if (data === undefined) return undefined;
-  const text = JSON.stringify(data);
-  if (text === undefined || Buffer.byteLength(text) > DATA_BYTES) throw invalid("data", `is JSON of at most ${DATA_BYTES} bytes, as wb.send takes`);
-  return received(JSON.parse(text), DATA_DEPTH);
-}
-
 class TestHost<S extends object, V extends object, O extends OptionDefs, D> implements TestGame<S, V, O, D> {
   readonly game: HostedGame<S, V, O, D>;
   private readonly clock: ManualClock;
   private readonly options: ModeOptions;
   private readonly handle: HostedHandle;
   private readonly sent: TestEvent[] = [];
-  private readonly seen = new Map<string, unknown>();
   private readonly failures: Error[] = [];
   private readonly language: string;
   private readonly stopTicking: () => void;
@@ -229,8 +196,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   private readonly inbound = new Map<string, Window>();
   private readonly played: Set<string>;
   private lateJoin: boolean;
-  private kept: Uint8Array | null = null;
-  private shown: unknown;
+  private readonly log: RoomLog;
 
   constructor(
     private readonly handler: ModeHandler<S, V, O, D>,
@@ -251,9 +217,10 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     const started = from ? from.game.started : this.match > 0;
     this.players = from?.players ?? 0;
     this.played = new Set(from?.played);
-    const again = from ? { resume: true, state: { f: from.shown }, views: Object.fromEntries([...from.seen].map(([sid, f]) => [sid, { f }])) } : {};
+    this.log = from ? RoomLog.after(from.log) : new RoomLog();
+    const again = from ? from.log.resume() : {};
     const link: GameLink = {
-      limits: LIMITS,
+      limits: SERVER_LIMITS,
       budget: new AppBudget(),
       now: () => this.clock.now(),
       send: (frame) => this.capture(frame),
@@ -277,10 +244,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.game = opened.game;
     this.handle = opened.handle;
     if (started) this.seated();
-    if (from?.kept) this.handle.kept(from.kept);
-    this.kept = from?.kept ?? null;
-    this.shown = from?.shown;
-    if (from) for (const [sid, view] of from.seen) this.seen.set(sid, view);
+    if (from?.log.kept) this.handle.kept(from.log.kept);
     if (opts.words instanceof FakeWords) opts.words.follow(this.clock);
     attempt(
       () => {
@@ -337,7 +301,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     this.answer();
     this.player(sid);
     this.handle.receive("leave", { k: KEY, s: sid });
-    this.seen.delete(sid);
+    this.log.views.delete(sid);
     this.disconnect(sid);
     this.stopEmpty();
   }
@@ -393,7 +357,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
 
   view(sid: string): V | null {
     this.game.flush();
-    const view = this.seen.get(sid);
+    const view = this.log.views.get(sid);
     return view === undefined ? null : (view as V);
   }
 
@@ -438,12 +402,12 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     const def = this.def;
     if (!def || this.clients.has(sid)) return;
     this.trips.set(sid, { ms: 0, jitter: 0, up: 0, down: 0, random: seeded(this.trips.size + 1) });
-    this.inbound.set(sid, new Window(LIMITS.inFrames, SECOND_MS));
+    this.inbound.set(sid, new Window(SERVER_LIMITS.inFrames, SECOND_MS));
     const port: ClientPort = {
       now: () => this.clock.now(),
       send: (data) => this.up(sid, data),
       me: () => sid,
-      limits: () => ({ frames: LIMITS.inFrames, bytes: LIMITS.inMax }),
+      limits: () => ({ frames: SERVER_LIMITS.inFrames, bytes: SERVER_LIMITS.inMax }),
     };
     const trips = this.trips;
     const world = joinWorld(def, port);
@@ -475,17 +439,12 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   }
 
   private up(sid: string, data: Uint8Array): boolean {
-    if (data.length < 1 || data.length > LIMITS.inMax) throw new RangeError(`a byte frame is 1 to ${LIMITS.inMax} bytes, this one is ${data.length}`);
+    if (data.length < 1 || data.length > SERVER_LIMITS.inMax) throw new RangeError(`a byte frame is 1 to ${SERVER_LIMITS.inMax} bytes, this one is ${data.length}`);
     const window = this.inbound.get(sid);
     const now = this.clock.now();
     if (!window || !window.fits(1, now)) return false;
     window.take(1, now);
-    const sidBytes = Buffer.from(sid, "latin1");
-    const record = new Uint8Array(2 + sidBytes.length + data.length);
-    record[0] = sidBytes.length;
-    record.set(sidBytes, 1);
-    record[1 + sidBytes.length] = data.length;
-    record.set(data, 2 + sidBytes.length);
+    const record = byteRecord(sid, data);
     this.clock.after(this.delay(sid, "up"), () => {
       if (this.inbound.get(sid) === window) this.handle.bytes(record);
     });
@@ -501,11 +460,8 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     return at - now;
   }
 
-  private down(header: string, body: Uint8Array): void {
-    const [kind = "", , to = ""] = header.split(" ");
-    if (kind === "k") this.kept = new Uint8Array(body);
-    if (kind !== "b") return;
-    for (const sid of to ? to.split(",") : [...this.clients.keys()]) {
+  private down(body: Uint8Array, to: readonly string[] | null): void {
+    for (const sid of to ?? [...this.clients.keys()]) {
       const client = this.clients.get(sid);
       if (!client) continue;
       const data = new Uint8Array(body);
@@ -552,40 +508,16 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
 
   private stopped(body: Record<string, unknown>): Record<string, unknown> {
     if (!this.game.isOpen || !this.game.started) return { ok: false, reason: "stopped" };
-    const sent = list(body.r).map((sid) => str(sid));
-    const ranking = sent.filter((sid) => this.played.has(sid));
-    const outcome = body.out === "win" || body.out === "loss" ? body.out : undefined;
-    const scores = body.sc === undefined ? undefined : (Object.fromEntries(Object.entries(record(body.sc)).filter(([sid]) => ranking.includes(sid))) as Record<string, number>);
-    this.ended = !sent.length && !outcome ? "aborted" : { ranking, ...(outcome ? { outcome } : {}), ...(scores ? { scores } : {}) };
+    this.ended = outcomeOf(body, this.played);
     this.handle.receive("stop", { k: KEY, match: this.match });
     return { ok: true };
   }
 
   private capture(frame: string | Uint8Array): boolean {
-    const bytes = Buffer.from(frame);
-    const end = bytes.indexOf(10);
-    if (typeof frame !== "string") {
-      this.down(bytes.subarray(0, end).toString("latin1"), bytes.subarray(end + 1));
-      return true;
-    }
-    const [kind = "", , name = "", to = ""] = bytes.subarray(0, end).toString().split(" ");
-    const body = bytes.subarray(end + 1);
-    if (kind === "e") this.sent.push({ name, data: body.length ? JSON.parse(body.toString()) : undefined, to: to ? to.split(",") : null });
-    if (kind === "v") this.views(body);
-    if (kind === "f") this.shown = JSON.parse(body.toString());
-    if (kind === "p") this.shown = applyPatch(this.shown, list(JSON.parse(body.toString())) as Patch[]);
+    const took = this.log.take(frame);
+    if (took?.kind === "event") this.sent.push({ name: took.name, data: took.data, to: took.to });
+    if (took?.kind === "bytes") this.down(took.body, took.to);
     return true;
-  }
-
-  private views(body: Buffer): void {
-    for (let at = 0; at < body.length; ) {
-      const end = body.indexOf(10, at);
-      const [sid = "", kind = "", size = "0"] = body.subarray(at, end).toString().split(" ");
-      const from = end + 1;
-      const value = JSON.parse(body.subarray(from, from + Number(size)).toString());
-      this.seen.set(sid, kind === "f" ? value : applyPatch(this.seen.get(sid), list(value) as Patch[]));
-      at = from + Number(size);
-    }
   }
 }
 

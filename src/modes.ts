@@ -1285,8 +1285,10 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   }
 }
 
+export interface ModeLink extends GameLink, Pick<AppLink, "on" | "greet" | "use" | "hello" | "recheck" | "allowed"> {}
+
 interface HostedGamesContext {
-  link: AppLink;
+  link: ModeLink;
   failed(e: unknown): void;
   publish(dir: string, world: boolean, files: Readonly<Record<string, string | URL>> | null): Promise<string>;
   watch(dir: string, changed: () => void, failed: (e: unknown) => void): () => void;

@@ -1,0 +1,353 @@
+import assert from "node:assert/strict";
+import { request } from "node:http";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Duplex } from "node:stream";
+import { after, before, describe, it } from "node:test";
+import { createContext, runInContext } from "node:vm";
+import { previewRuntime, startPreview, type Preview } from "../src/preview.js";
+import { PageSocket } from "../src/socket.js";
+import { joinWorld } from "../src/world/index.js";
+
+type Message = Record<string, any>;
+
+const MODE = `
+export const def = {
+  avatars: true,
+  options: {
+    goal: { type: "number", label: "Goal", default: 3, min: 1, max: 9 },
+    table: { type: "choice", label: "Table", choices: ["any", { value: "pairs", seats: { min: 2, max: 2 } }], default: "any" },
+  },
+};
+export default (game, query) => {
+  game.state = game.resumed ? { ...game.state, resumed: true } : { taps: 0, level: query.get("level"), seen: [] };
+  game.on("join", ({ player }) => {
+    game.view(player.sid).card = "for " + player.name;
+    game.state.seen.push(player.userId + ":" + player.sid);
+  });
+  game.on("leave", ({ player }) => game.state.seen.push("-" + player.sid));
+  game.on("input", ({ player, name, data }) => {
+    if (name === "tap") game.state.taps++;
+    if (name === "whisper") game.emit("psst", data, { to: player.sid });
+    if (name === "win") game.end({ ranking: [player.sid], scores: { [player.sid]: game.state.taps } });
+  });
+  game.on("submit", ({ word, valid, categories }) => {
+    game.state.word = { word, valid, categories };
+  });
+};
+`;
+
+const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+class Tab {
+  readonly heard: Message[] = [];
+  bytes: (data: ArrayBuffer) => void = () => {};
+  private constructor(readonly socket: WebSocket) {}
+
+  static async open(preview: Preview, search: string, token = ""): Promise<Tab> {
+    const socket = new WebSocket(`${preview.url.replace("http", "ws")}_preview/room?${search}`);
+    const tab = new Tab(socket);
+    socket.binaryType = "arraybuffer";
+    socket.onmessage = (e) => {
+      if (typeof e.data === "string") tab.heard.push(JSON.parse(e.data));
+      else tab.bytes(e.data);
+    };
+    await new Promise((resolve) => (socket.onopen = resolve));
+    socket.send(JSON.stringify({ t: "tab", tab: token }));
+    await tab.sees("room", () => true);
+    return tab;
+  }
+
+  get sid(): string {
+    return this.last("init").sid;
+  }
+
+  last(t: string): Message {
+    return this.heard.filter((m) => m.t === t).at(-1) ?? {};
+  }
+
+  say(t: string, more: Message = {}): void {
+    this.socket.send(JSON.stringify({ t, ...more }));
+  }
+
+  close(): void {
+    this.socket.close();
+  }
+
+  async sees(t: string, fits: (m: Message) => unknown): Promise<Message> {
+    for (let i = 0; i < 400; i++) {
+      const last = this.last(t);
+      if (last.t && fits(last)) return last;
+      await settle(10);
+    }
+    throw new Error(`no such ${t}: ${JSON.stringify(this.last(t))}`);
+  }
+}
+
+describe("preview --mode", () => {
+  let dir = "";
+  let preview: Preview;
+  const file = (name: string) => join(dir, name);
+
+  before(async () => {
+    dir = await mkdtemp(join(tmpdir(), "wb-preview-mode-"));
+    await mkdir(file("client/story"), { recursive: true });
+    await writeFile(file("client/index.html"), "<!doctype html><html><head></head><body></body></html>");
+    await writeFile(file("mode.mjs"), MODE);
+    await writeFile(file("en.txt"), "apple\tfoods,fruit\nbanana\n");
+    preview = await startPreview({ dir: file("client"), port: 0, mode: file("mode.mjs"), words: { "en-US": file("en.txt") }, seats: "1-3", watched: [file("client/story")] });
+  });
+
+  after(async () => {
+    await preview.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("runs the handler for the tabs of an address, each a player of its own", async () => {
+    const a = await Tab.open(preview, "room=own&level=7");
+    const b = await Tab.open(preview, "room=own");
+    const other = await Tab.open(preview, "room=other&level=2");
+    a.say("in", { n: "tap" });
+    b.say("in", { n: "whisper", d: { text: " hi " } });
+    assert.deepEqual((await a.sees("state", (m) => m.v.taps === 1)).v.level, "7");
+    assert.deepEqual((await b.sees("event", () => true)).d, { text: "hi" });
+    assert.equal((await b.sees("view", () => true)).v.card, "for Ay\u015fe");
+    assert.equal(a.last("event").t, undefined);
+    assert.deepEqual((await a.sees("players", (m) => m.players.every((p: Message) => p.look))).players.map((p: Message) => p.name), ["You", "Ay\u015fe"]);
+    assert.equal((await other.sees("state", () => true)).v.level, "2");
+    assert.equal(other.last("state").v.taps, 0);
+  });
+
+  it("seats players up to the limit, and one who comes back is the same user with a new session", async () => {
+    const tabs = [await Tab.open(preview, "room=seats"), await Tab.open(preview, "room=seats"), await Tab.open(preview, "room=seats")];
+    const watcher = await Tab.open(preview, "room=seats");
+    const spectating = (tab: Tab) => tab.last("players").players.find((p: Message) => p.sid === tab.sid).spectating;
+    assert.deepEqual([...tabs, watcher].map(spectating), [false, false, false, true]);
+    tabs[1]?.close();
+    await watcher.sees("players", (m) => m.players.length === 3);
+    const back = await Tab.open(preview, "room=seats");
+    const seen: string[] = (await back.sees("state", (m) => m.v.seen.includes("u2:s5"))).v.seen;
+    assert.deepEqual(seen.filter((s) => s.startsWith("u2") || s.startsWith("-")), ["u2:s2", "-s2", "u2:s5"]);
+    assert.equal(spectating(back), false);
+  });
+
+  it("judges words by the list, with their categories", async () => {
+    const a = await Tab.open(preview, "room=words");
+    a.say("submit", { w: "Apple" });
+    assert.deepEqual(await a.sees("verdict", () => true), { t: "verdict", typed: "Apple", word: "APPLE", valid: true, categories: ["foods", "fruit"] });
+    await a.sees("state", (m) => m.v.word?.valid);
+    assert.deepEqual(a.last("state").v.word, { word: "APPLE", valid: true, categories: ["foods", "fruit"] });
+    a.say("submit", { w: "zzz" });
+    assert.equal((await a.sees("state", (m) => m.v.word.word === "ZZZ")).v.word.valid, false);
+  });
+
+  it("shows the result of a match, takes options between matches and starts the next one", async () => {
+    const a = await Tab.open(preview, "room=match");
+    a.say("options", { o: { goal: 5 } });
+    assert.match((await a.sees("note", () => true)).text, /only between matches/);
+    a.say("in", { n: "tap" });
+    a.say("in", { n: "win" });
+    const { result } = await a.sees("room", (m) => !m.started);
+    assert.deepEqual(result.ranking, [{ sid: a.sid, name: "You", score: 1 }]);
+    a.say("options", { o: { goal: 50 } });
+    assert.match((await a.sees("note", (m) => /goal/.test(m.text))).text, /1 to 9/);
+    a.say("options", { o: { goal: 5, table: "pairs" } });
+    assert.deepEqual((await a.sees("options", () => true)).options, { goal: 5, table: "pairs" });
+    a.say("start");
+    assert.match((await a.sees("note", (m) => /at least/.test(m.text))).text, /at least 2 players/);
+    const b = await Tab.open(preview, "room=match");
+    b.say("start");
+    assert.equal((await b.sees("room", (m) => m.started)).max, 2);
+    b.say("stop");
+    assert.equal((await a.sees("room", (m) => !m.started)).result, "aborted");
+  });
+
+  it("restarts the handler when its file is saved, with the room resumed", async () => {
+    const a = await Tab.open(preview, "room=save");
+    a.say("in", { n: "tap" });
+    await a.sees("state", (m) => m.v.taps === 1);
+    await writeFile(file("mode.mjs"), `${MODE}\n`);
+    await a.sees("down", () => true);
+    assert.equal((await a.sees("state", (m) => m.v.resumed)).v.taps, 1);
+    a.say("in", { n: "tap" });
+    await a.sees("state", (m) => m.v.taps === 2);
+  });
+
+  it("reloads the tabs when the client is saved, and each keeps its seat", async () => {
+    const a = await Tab.open(preview, "room=reload");
+    await a.sees("state", (m) => m.v.seen.length);
+    await writeFile(file("client/more.js"), "export {};");
+    await a.sees("reload", () => true);
+    a.close();
+    const again = await Tab.open(preview, "room=reload", a.last("init").tab);
+    assert.equal(again.sid, a.sid);
+    assert.deepEqual(again.last("init").state.seen, [`u1:${a.sid}`]);
+  });
+
+  it("restarts the handler for a watched folder, and a tab that reloads meanwhile finds the room again", async () => {
+    const a = await Tab.open(preview, "room=story");
+    await a.sees("state", (m) => m.v.seen.length);
+    await writeFile(file("client/story/one.txt"), "Once");
+    await a.sees("reload", () => true);
+    a.close();
+    const again = await Tab.open(preview, "room=story", a.last("init").tab);
+    assert.equal(again.sid, a.sid);
+    assert.equal(again.last("room").started, true);
+    if (!again.last("init").state.resumed) await again.sees("state", (m) => m.v.resumed);
+  });
+
+  it("runs a mode's world with players who wander, and keeps late tabs out when late join is off", async () => {
+    const step = "(me, input, w) => { me.x += input.move.x * 5 * w.dt; me.z += input.move.y * 5 * w.dt; }";
+    await writeFile(
+      file("world.mjs"),
+      `export const def = { lateJoin: false, world: { input: { move: "stick" }, kinds: { runner: { step: ${step} } } } };
+      export default (game) => { game.on("join", ({ player }) => game.world.spawn("runner", { owner: player.sid })); };`,
+    );
+    const around = await startPreview({ dir: file("client"), port: 0, mode: file("world.mjs"), players: 2 });
+    try {
+      const a = await Tab.open(around, "");
+      const def = { input: { move: "stick" as const }, kinds: { runner: { step: runInContext(step, createContext({})) } } };
+      const world = joinWorld(def, { now: () => performance.now(), send: (data) => (a.socket.send(data), true), me: () => a.sid, limits: () => ({ frames: 30, bytes: 128 }) });
+      a.bytes = (data) => world.receive(new Uint8Array(data));
+      const far = () => Math.max(0, ...world.entities.filter((e) => e.owner === "s2").map((e) => Math.hypot(e.x, e.z)));
+      for (let i = 0; i < 300 && far() < 1; i++) {
+        world.update();
+        await settle(10);
+      }
+      assert.deepEqual(world.entities.map((e) => e.owner).sort(), ["s1", "s2"]);
+      assert.ok(far() >= 1);
+      world.dispose();
+      const late = await Tab.open(around, "");
+      assert.equal(late.last("players").players.at(-1).spectating, true);
+      late.say("stop");
+      await late.sees("room", (m) => !m.started);
+      late.say("start");
+      await late.sees("players", (m) => !m.players.at(-1).spectating);
+    } finally {
+      await around.close();
+    }
+  });
+
+  it("lets only its own pages into a room", async () => {
+    const { port } = new URL(preview.url);
+    const status = (headers: Record<string, string>) =>
+      new Promise<number>((done) => {
+        const req = request({ hostname: "127.0.0.1", port, path: "/_preview/room", agent: false, headers: { connection: "upgrade", upgrade: "websocket", "sec-websocket-key": "a", ...headers } });
+        req.on("upgrade", (_res, socket) => {
+          socket.destroy();
+          done(101);
+        });
+        req.on("response", (res) => done(res.statusCode ?? 0));
+        req.end();
+      });
+    assert.equal(await status({ origin: `http://localhost:${port}` }), 101);
+    assert.equal(await status({ origin: "https://attacker.example" }), 403);
+    assert.equal(await status({ host: `attacker.example:${port}` }), 403);
+  });
+
+  it("refuses options that don't go together", async () => {
+    const dirOf = file("client");
+    await assert.rejects(startPreview({ dir: dirOf, port: 0, mode: file("mode.mjs"), host: "scripts/type-exports.mjs" }), /only one of them/);
+    await assert.rejects(startPreview({ dir: dirOf, port: 0, seats: "2-4" }), /--seats works with --mode/);
+    await assert.rejects(startPreview({ dir: dirOf, port: 0, mode: file("mode.mjs"), seats: "4-2" }), /like 2-8/);
+    await assert.rejects(startPreview({ dir: dirOf, port: 0, mode: file("missing.mjs") }), /doesn't exist/);
+    await assert.rejects(startPreview({ dir: dirOf, port: 0, mode: file("mode.mjs"), words: { "en-US": file("missing.txt") } }), /doesn't exist/);
+  });
+});
+
+describe("the page of preview --mode", () => {
+  const page = () => {
+    const sent: unknown[] = [];
+    class Socket {
+      static last: Socket;
+      readyState = 1;
+      onopen = (): void => {};
+      onclose = (): void => {};
+      onmessage = (_e: { data: unknown }): void => {};
+      constructor(readonly url: string) {
+        Socket.last = this;
+      }
+      send(data: unknown): void {
+        sent.push(typeof data === "string" ? JSON.parse(data) : data);
+      }
+    }
+    const context = createContext({ console: { ...console, info() {} }, performance, queueMicrotask, setTimeout, TextEncoder, WebSocket: Socket, location: { protocol: "http:", host: "127.0.0.1:8790", search: "?room=a" } });
+    context.window = context;
+    runInContext(previewRuntime({ host: null, lag: 0, room: true }), context);
+    const hear = (message: Message) => Socket.last.onmessage({ data: JSON.stringify(message) });
+    Socket.last.onopen();
+    hear({ t: "init", tab: "t1", sid: "s1", now: Date.now() + 5000, started: false, players: [{ sid: "s1", id: "u1", name: "You", language: "tr-TR", spectating: false, look: "" }], state: null, view: null, options: { goal: 3 } });
+    return { wb: context.wb, sent, hear, socket: Socket.last };
+  };
+
+  it("gives the client the room as wb, and unchanged parts of the state stay the same objects", async () => {
+    const { wb, sent, hear } = page();
+    await wb.ready;
+    assert.equal(wb.me.name, "You");
+    assert.equal(wb.language, "tr-TR");
+    assert.equal(wb.options.goal, 3);
+    assert.ok(Math.abs(wb.now() - Date.now() - 5000) < 50);
+    const events: unknown[] = [];
+    for (const name of ["start", "stop", "host"]) wb.on(name, (v: unknown) => events.push([name, v]));
+    wb.event("boom", (data: unknown) => events.push(["boom", data]));
+    hear({ t: "state", v: { board: { cells: [1, 2] }, turn: "s1" } });
+    const { board } = wb.state;
+    let previous: unknown;
+    wb.on("state", (_next: unknown, before: unknown) => (previous = before));
+    const was = wb.state;
+    hear({ t: "state", v: { board: { cells: [1, 2] }, turn: "s2" } });
+    assert.equal(wb.state.board, board);
+    assert.equal(wb.state.turn, "s2");
+    assert.equal(previous, was);
+    hear({ t: "room", defs: [], started: true, result: null, seated: 1, min: 1, max: 32 });
+    hear({ t: "event", n: "boom", d: { at: 1 } });
+    hear({ t: "down", why: "saving" });
+    assert.equal(wb.online, false);
+    hear({ t: "host", online: true });
+    assert.equal(JSON.stringify(events), '[["start",null],["boom",{"at":1}],["host",false],["host",true]]');
+    wb.send("tap", { n: 1 });
+    wb.submit(" kedi ");
+    assert.deepEqual(sent, [{ t: "tab", tab: "" }, { t: "in", n: "tap", d: { n: 1 } }, { t: "submit", w: "kedi" }]);
+  });
+
+  it("sends at most 30 byte frames a second and hands over the ones it gets", async () => {
+    const { wb, sent, socket } = page();
+    await wb.ready;
+    const went = Array.from({ length: 31 }, () => wb.sendBytes(new Uint8Array([1])));
+    assert.deepEqual([went.filter(Boolean).length, went[30]], [30, false]);
+    assert.equal(sent.length, 31);
+    const got: unknown[] = [];
+    wb.on("bytes", (data: ArrayBuffer) => got.push([...new Uint8Array(data)]));
+    socket.onmessage({ data: new Uint8Array([7, 8]).buffer });
+    assert.deepEqual(got, [[7, 8]]);
+  });
+});
+
+describe("the preview's socket", () => {
+  it("puts split messages together, answers pings and closes on a frame a browser never sends", () => {
+    const out: Buffer[] = [];
+    const stream = new Duplex({
+      read() {},
+      write(chunk, _encoding, done) {
+        out.push(chunk);
+        done();
+      },
+    });
+    const masked = (first: number, text: string) => Buffer.concat([Buffer.from([first, 0x80 | text.length, 1, 2, 3, 4]), Buffer.from(text).map((byte, i) => byte ^ ((i & 3) + 1))]);
+    const socket = PageSocket.accept({ headers: { upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } } as never, stream, Buffer.alloc(0));
+    assert.ok(socket);
+    assert.match(String(out.shift()), /Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK\+xOo=/);
+    const heard: unknown[] = [];
+    socket.heard = (data) => heard.push(data);
+    const bytes = Buffer.concat([masked(0x01, "hel"), masked(0x89, "yo"), masked(0x80, "lo")]);
+    for (const byte of bytes) stream.emit("data", Buffer.from([byte]));
+    assert.deepEqual(heard, ["hello"]);
+    assert.deepEqual(out.shift(), Buffer.from([0x8a, 2, ...Buffer.from("yo")]));
+    socket.send("x".repeat(300));
+    assert.deepEqual([...(out.shift()?.subarray(0, 4) ?? [])], [0x81, 126, 1, 44]);
+    stream.emit("data", Buffer.from([0x81, 1, 65]));
+    assert.equal(stream.writableEnded, true);
+    assert.deepEqual(out.shift(), Buffer.from([0x88, 0]));
+  });
+});

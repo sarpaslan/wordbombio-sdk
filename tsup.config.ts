@@ -5,7 +5,7 @@ const define = { __SDK_VERSION__: JSON.stringify(pkg.version) };
 
 export default defineConfig([
   {
-    entry: ["src/index.ts", "src/testing.ts", "src/cli.ts"],
+    entry: ["src/index.ts", "src/testing.ts", "src/cli.ts", "src/previewapp.ts"],
     format: "esm",
     target: "node22",
     splitting: true,

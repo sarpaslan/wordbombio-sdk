@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
 import { WordBomb } from "./bot.js";
-import { ENV, readEnv } from "./env.js";
+import { DEFAULT_LANGUAGE, ENV, readEnv } from "./env.js";
 import { WordBombError } from "./errors.js";
 import { init } from "./init.js";
 import { runMcp } from "./mcp.js";
@@ -20,6 +20,9 @@ usage: npx @wordbombio/sdk <command>
                   --players n (1 to 8: you and simulated players who wander), --still (they stand still),
                   --avatars (everyone has an avatar look, like in a mode with avatars: true),
                   --file path=local (serve a file or folder at path, like bot.mode's files; local may start with a package name from node_modules; repeat it for more)
+                  --mode file.js runs your mode's real handler, its default export, with every tab of the address as a player:
+                  --seats min-max (default 1-32), --words en-US=./en.txt (a word per line, others are wrong; repeat it for more languages),
+                  --watch path (restart the handler when this file or folder is saved too; repeat it for more), --no-watch (saves change nothing)
 
 environment (read from .env in the current folder too):
   ${ENV.key}          your application key from the Applications tab at https://wordbomb.io/bots
@@ -53,6 +56,11 @@ async function main(): Promise<void> {
         still: args.still,
         avatars: args.avatars,
         files: args.files,
+        mode: args.mode,
+        words: args.words,
+        seats: args.seats,
+        watch: !args["no-watch"],
+        watched: args.watched,
       });
       console.log(`previewing ${args.positional[0] ?? "client"} at ${preview.url} (Ctrl+C stops it)`);
       return;
@@ -83,10 +91,15 @@ interface Flags {
   still?: boolean;
   avatars?: boolean;
   files: Record<string, string>;
+  mode?: string;
+  words: Record<string, string>;
+  seats?: string;
+  "no-watch"?: boolean;
+  watched: string[];
 }
 
 function flags(args: readonly string[]): Flags {
-  const out: Flags = { positional: [], files: {} };
+  const out: Flags = { positional: [], files: {}, words: {}, watched: [] };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
     const eq = arg.indexOf("=");
@@ -95,18 +108,27 @@ function flags(args: readonly string[]): Flags {
       out.positional.push(arg);
       continue;
     }
-    if (name === "still" || name === "avatars") {
+    if (name === "still" || name === "avatars" || name === "no-watch") {
       if (inline !== undefined) throw new WordBombError("INVALID", `preview: --${name} takes no value`);
       out[name] = true;
       continue;
     }
-    if (name !== "port" && name !== "host" && name !== "lag" && name !== "players" && name !== "file") throw new WordBombError("INVALID", `preview: unknown option --${name}`);
+    if (name !== "port" && name !== "host" && name !== "lag" && name !== "players" && name !== "file" && name !== "mode" && name !== "seats" && name !== "words" && name !== "watch") throw new WordBombError("INVALID", `preview: unknown option --${name}`);
     const value = inline ?? args[++i];
     if (value === undefined) throw new WordBombError("INVALID", `preview: --${name} needs a value`);
     if (name === "file") {
       const at = value.indexOf("=");
       if (at < 1 || at === value.length - 1) throw new WordBombError("INVALID", "preview: --file is path=local, like avatar-toolkit=node_modules/@wordbombio/avatar-toolkit/dist/client");
       out.files[value.slice(0, at)] = value.slice(at + 1);
+      continue;
+    }
+    if (name === "words") {
+      const m = /^([a-z]{2,3}-[A-Z]{2})=(.+)$/.exec(value);
+      out.words[m?.[1] ?? DEFAULT_LANGUAGE] = m?.[2] ?? value;
+      continue;
+    }
+    if (name === "watch") {
+      out.watched.push(value);
       continue;
     }
     out[name] = value;

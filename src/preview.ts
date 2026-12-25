@@ -3,6 +3,9 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { worldFile } from "./bundle.js";
 import { WordBombError } from "./errors.js";
+import { ROOM_PAGE, SOCKET_PATH } from "./previewpage.js";
+import { PREVIEW_PLAYERS, PREVIEW_REPLIES, PreviewApp, seatRange } from "./previewrooms.js";
+import { PageSocket } from "./socket.js";
 
 export interface PreviewOptions {
   dir: string;
@@ -14,6 +17,11 @@ export interface PreviewOptions {
   avatars?: boolean;
   world?: () => Promise<Uint8Array>;
   files?: Readonly<Record<string, string>>;
+  mode?: string;
+  words?: Readonly<Record<string, string>>;
+  seats?: string;
+  watch?: boolean;
+  watched?: readonly string[];
 }
 
 export interface Preview {
@@ -115,24 +123,29 @@ export function injectRuntime(page: string, imports: Readonly<Record<string, str
   return TAG + html;
 }
 
-export const PREVIEW_PLAYERS: readonly { name: string; language: string; look: string }[] = [
-  { name: "You", language: "en-US", look: "5.2.0.1" },
-  { name: "Ay\u015fe", language: "tr-TR", look: "1.3.0.0" },
-  { name: "Jos\u00e9", language: "es-ES", look: "2.0.1.2" },
-  { name: "\u0110\u1ee9c", language: "vi-VN", look: "7.5.0.3" },
-  { name: "\u3055\u304f\u3089", language: "ja-JP", look: "3.1.2.0" },
-  { name: "\u041e\u043b\u044c\u0433\u0430", language: "ru-RU", look: "0.4.0.1" },
-  { name: "\u0645\u062d\u0645\u062f", language: "ar-SA", look: "6.0.3.2" },
-  { name: "Zo\u00eb", language: "fr-FR", look: "4.6.1.0" },
-];
+const ALONE = `wb.ready = Promise.resolve().then(() => {
+  isReady = true;
+  emit("ready", wb);
+  emit("players", wb.players);
+  if (config.looks) setTimeout(() => {
+    wb.players = Object.freeze(wb.players.map((p, i) => Object.freeze({ ...p, look: config.looks[i] })));
+    wb.me = wb.players[0];
+    emit("players", wb.players);
+    if (hostGame) hostGame.dress();
+  }, 300);
+  return wb;
+});
+`;
 
-export function previewRuntime(config: { host: string | null; lag: number; players?: number; still?: boolean; avatars?: boolean }): string {
+export function previewRuntime(config: { host: string | null; lag: number; players?: number; still?: boolean; avatars?: boolean; room?: boolean }): string {
   const seats = PREVIEW_PLAYERS.slice(0, Math.max(1, Math.min(PREVIEW_PLAYERS.length, config.players ?? 1)));
   const looks = config.avatars ? seats.map((p) => p.look) : null;
   const roster = seats.map((p, i) => ({ sid: `s${i + 1}`, id: `u${i + 1}`, name: p.name, language: p.language, spectating: false, look: "" }));
   return `(() => {
 "use strict";
-const config = ${JSON.stringify({ host: config.host, lag: config.lag, still: config.still === true, looks })};
+const config = ${JSON.stringify({ host: config.host, lag: config.lag, still: config.still === true, looks, world: WORLD_PATH })};
+const storage = ${config.room === true} ? window.sessionStorage : null;
+let tell = null;
 const roster = ${JSON.stringify(roster)}.map((p) => Object.freeze(p));
 let hostGame = null;
 const listeners = new Map();
@@ -239,7 +252,7 @@ const updateSafe = () => {
   emit("safe", safe);
 };
 const typing = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
-const REPLIES = ["on my way", "wait for me", "nice one", "😂", "this way, up the stairs on the left"];
+const REPLIES = ${JSON.stringify(PREVIEW_REPLIES)};
 let chatKey = "";
 let chatKeysOff = false;
 let chatPress = null;
@@ -272,6 +285,10 @@ const chatFocus = (on) => {
 };
 const chatLine = (raw) => raw.replace(/https?:\\/\\/\\S+/gi, "\u{1f517}").replace(/\\s+/g, " ").trim();
 const say = (text) => {
+  if (tell) {
+    tell({ t: "chat", m: text });
+    return;
+  }
   heard(wb.me, text);
   if (roster.length > 1) setTimeout(() => heard(wb.players[1 + (replies % (roster.length - 1))], REPLIES[replies++ % REPLIES.length]), 900);
 };
@@ -515,6 +532,12 @@ const makeGame = (world, half) => {
     },
   };
 };
+const bytesOf = (data) => {
+  const tag = Object.prototype.toString.call(data);
+  if (tag !== "[object ArrayBuffer]" && tag !== "[object Uint8Array]") throw new TypeError("wb.sendBytes takes an ArrayBuffer or a Uint8Array");
+  if (data.byteLength < 1 || data.byteLength > 128) throw new RangeError("byte frames are 1 to 128 bytes");
+  return tag === "[object ArrayBuffer]" ? new Uint8Array(data) : data;
+};
 const wb = {
   version: 1,
   focused: typeof document === "undefined" || document.hasFocus(),
@@ -570,6 +593,10 @@ const wb = {
   send(name, data) {
     if (typeof name !== "string" || !NAME.test(name)) throw new TypeError("input names are a-z, 0-9 and -, starting with a letter, up to 24 characters");
     checkData(data);
+    if (tell) {
+      tell({ t: "in", n: name, d: data });
+      return;
+    }
     console.info("[preview] wb.send", name, data);
     if (hostGame) hostGame.receive("input", { name, data: copyOf(data) });
   },
@@ -579,19 +606,21 @@ const wb = {
     if (word.length > 64) throw new RangeError("words are at most 64 characters");
     if (UNSENDABLE.test(word)) throw new TypeError("words can't hold control, bidi or unpaired surrogate characters");
     checkData(data);
+    if (tell) {
+      tell({ t: "submit", w: word, d: data });
+      return;
+    }
     console.info("[preview] wb.submit", word, data);
     if (hostGame) hostGame.receive("submit", { word: word.toLocaleUpperCase(wb.language), typed: word, valid: true, folded: false, categories: [], data: copyOf(data) });
   },
   sendBytes(data) {
-    const tag = Object.prototype.toString.call(data);
-    if (tag !== "[object ArrayBuffer]" && tag !== "[object Uint8Array]") throw new TypeError("wb.sendBytes takes an ArrayBuffer or a Uint8Array");
-    if (data.byteLength < 1 || data.byteLength > 128) throw new RangeError("byte frames are 1 to 128 bytes");
+    bytesOf(data);
     return false;
   },
   async world(def, opts) {
     if (!def || typeof def !== "object") throw new TypeError("wb.world takes your world definition, the default export of your world file");
     await wb.ready;
-    const mod = await import(${JSON.stringify(WORLD_PATH)});
+    const mod = await import(config.world);
     const half = Math.max(0, Number(config.lag) || 0) / 2;
     const clients = new Map();
     const host = mod.hostWorld(def, {
@@ -960,7 +989,10 @@ if (typeof document !== "undefined") {
   const root = document.documentElement;
   setSafeStyles();
   for (const side of SIDES) root.style.setProperty("--wb-preview-" + side, "env(safe-area-inset-" + side + ", 0px)");
-  const asked = new URLSearchParams(location.search).get("safe") ?? "0,0,0,0";
+  const address = new URLSearchParams(location.search);
+  const volume = address.get("volume");
+  if (volume !== null && Number(volume) >= 0 && Number(volume) <= 1) wb.volume = Number(volume);
+  const asked = address.get("safe") ?? "0,0,0,0";
   const given = /^\\d{1,3}(,\\d{1,3}){3}$/.test(asked);
   if (!given) console.warn("[preview] ?safe is top,right,bottom,left in CSS pixels, like ?safe=17,69,0,29");
   const added = given ? asked.split(",").map(Number) : [0, 0, 0, 0];
@@ -970,19 +1002,7 @@ if (typeof document !== "undefined") {
   };
   addEventListener("resize", updateSafe);
 }
-wb.ready = Promise.resolve().then(() => {
-  isReady = true;
-  emit("ready", wb);
-  emit("players", wb.players);
-  if (config.looks) setTimeout(() => {
-    wb.players = Object.freeze(wb.players.map((p, i) => Object.freeze({ ...p, look: config.looks[i] })));
-    wb.me = wb.players[0];
-    emit("players", wb.players);
-    if (hostGame) hostGame.dress();
-  }, 300);
-  return wb;
-});
-window.wb = wb;
+${config.room ? ROOM_PAGE : ALONE}window.wb = wb;
 })();
 `;
 }
@@ -1038,13 +1058,18 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     if (!(await fileAt(host)) || !/\.m?js$/.test(host)) throw invalid("--host", `is ${host}, which isn't a .js or .mjs file`);
     hostUrl = ROOT_PATH + urlPath(root, host);
   }
-  const runtime = previewRuntime({ host: hostUrl, lag, players, still: options.still, avatars: options.avatars });
-  const extra = await Promise.all(
-    Object.entries(options.files ?? {}).map(async ([p, local]) => {
-      if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(p)) throw invalid("--file", `${p} isn't a bundle path: letters, digits, _ . - and /`);
-      return { at: `/${p}`, local: await localFile(local, root) };
-    }),
-  );
+  if (options.mode === undefined) {
+    for (const [flag, given] of [["--words", Object.keys(options.words ?? {}).length], ["--seats", options.seats !== undefined], ["--watch", options.watched?.length], ["--no-watch", options.watch === false]] as const) if (given) throw invalid(flag, "works with --mode, which runs your game mode's handler");
+  } else if (hostUrl !== null) throw invalid("--mode", "runs your game mode's real handler and --host runs a stand-in for one, so give only one of them");
+  const runtime = previewRuntime({ host: hostUrl, lag, players, still: options.still, avatars: options.avatars, room: options.mode !== undefined });
+  const extraOf = (files: Readonly<Record<string, string>>): Promise<Array<{ at: string; local: string }>> =>
+    Promise.all(
+      Object.entries(files).map(async ([p, local]) => {
+        if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(p)) throw invalid("--file", `${p} isn't a bundle path: letters, digits, _ . - and /`);
+        return { at: `/${p}`, local: await localFile(local, root) };
+      }),
+    );
+  const extra = await extraOf(options.files ?? {});
   const same: Record<string, string> = {};
   if (hostUrl !== null) {
     for (const { at, local } of [{ at: "", local: dir }, ...extra]) {
@@ -1053,6 +1078,10 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
       same[ROOT_PATH + urlPath(root, local) + end] = at + end;
     }
   }
+  const app =
+    options.mode === undefined
+      ? null
+      : new PreviewApp({ file: resolve(options.mode), dir, lag, players, still: options.still === true, avatars: options.avatars === true, watch: options.watch !== false, watched: (options.watched ?? []).map((path) => resolve(path)), words: options.words ?? {}, seats: seatRange(options.seats) });
   const loadWorld = options.world ?? worldFile;
   const send = (res: ServerResponse, status: number, type: string, body: string | Uint8Array): void => {
     res.writeHead(status, { "content-type": type, "cache-control": "no-store", "content-security-policy": OWN_FILES });
@@ -1074,7 +1103,9 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     }
     if (path === RUNTIME_PATH) return send(res, 200, TYPES[".js"] ?? "", runtime);
     if (path === WORLD_PATH) return send(res, 200, TYPES[".js"] ?? "", await loadWorld());
-    for (const { at, local } of extra) {
+    if (path === SOCKET_PATH) return send(res, 200, "text/plain", "ok");
+    await app?.ready;
+    for (const { at, local } of app ? [...extra, ...(await extraOf(app.files))] : extra) {
       if (path !== at && !path.startsWith(`${at}/`)) continue;
       const target = resolve(local, `.${path.slice(at.length) || ""}`);
       if (!inside(local, target)) return send(res, 403, "text/plain", "outside the preview");
@@ -1100,17 +1131,33 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
   const server = createServer((req, res) => {
     handle(req, res).catch((e: unknown) => send(res, 500, "text/plain", e instanceof Error ? e.message : String(e)));
   });
+  server.on("upgrade", (req, stream, head) => {
+    const url = new URL(req.url ?? "/", "http://preview");
+    const from = req.headers.origin === undefined ? req.headers.host : req.headers.origin.replace(/^https?:\/\//, "");
+    if (!app || url.pathname !== SOCKET_PATH || !local(req.headers.host) || !local(from)) {
+      stream.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    const socket = PageSocket.accept(req, stream, head);
+    if (socket) app.connect(socket, url.searchParams);
+  });
   await new Promise<void>((done, fail) => {
     server.once("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? invalid("--port", `${port} is taken by another program, maybe another preview: close it or pick another with --port`) : e));
     server.listen(port, "127.0.0.1", () => {
       server.removeAllListeners("error");
       done();
     });
+  }).catch(async (e: unknown) => {
+    await app?.close();
+    throw e;
   });
   const address = server.address();
   actual = typeof address === "object" && address !== null ? address.port : port;
   return {
     url: `http://127.0.0.1:${actual}/`,
-    close: () => new Promise<void>((done) => server.close(() => done())),
+    close: async () => {
+      await app?.close();
+      await new Promise<void>((done) => server.close(() => done()));
+    },
   };
 }
