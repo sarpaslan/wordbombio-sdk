@@ -121,14 +121,18 @@ async function call(session: Session, url: string, init: RequestInit): Promise<R
   }
 }
 
-export async function worldFile(): Promise<Uint8Array> {
-  for (const url of [new URL("./world.js", import.meta.url), new URL("../dist/world.js", import.meta.url)]) {
+async function built(name: string): Promise<Uint8Array> {
+  for (const url of [new URL(`./${name}`, import.meta.url), new URL(`../dist/${name}`, import.meta.url)]) {
     try {
       return new Uint8Array(await readFile(url));
     } catch {}
   }
-  throw refuse("the package's dist/world.js is missing, so the world library can't go up with your client. Reinstall @wordbombio/sdk, or build it when you run it from source");
+  throw refuse(`the package's dist/${name} is missing, so your client's page can't get the world library. Reinstall @wordbombio/sdk, or build it when you run it from source`);
 }
+
+export const worldFile = (): Promise<Uint8Array> => built("worldpage.js");
+
+export const worldLibrary = (): Promise<Uint8Array> => built("world.js");
 
 export type ExtraFiles = Readonly<Record<string, string | URL>>;
 

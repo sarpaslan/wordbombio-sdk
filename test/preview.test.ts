@@ -8,6 +8,7 @@ import { createContext, runInContext } from "node:vm";
 import type { HostedGame } from "@wordbombio/sdk";
 import { injectRuntime, previewRuntime, startPreview, type Preview } from "../src/preview.js";
 import * as worldLib from "../src/world/index.js";
+import * as worldPage from "../src/world/page.js";
 
 describe("preview", () => {
   let dir = "";
@@ -20,7 +21,7 @@ describe("preview", () => {
     await writeFile(join(dir, ".secret"), "no");
     await mkdir(join(dir, "levels"));
     await writeFile(join(dir, "levels", "one.json"), "{}");
-    preview = await startPreview({ dir, port: 0, host: "scripts/type-exports.mjs", lag: 120, world: async () => new TextEncoder().encode("export const hostWorld = 1;") });
+    preview = await startPreview({ dir, port: 0, host: "scripts/type-exports.mjs", lag: 120, world: async () => new TextEncoder().encode("export const joinWorld = 1;"), library: async () => new TextEncoder().encode("export const hostWorld = 1;") });
   });
 
   after(async () => {
@@ -38,7 +39,8 @@ describe("preview", () => {
     assert.match(await page.text(), /^<!doctype html><html><head><script src="\/_preview\/wb\.js"><\/script><meta/);
     assert.equal(await (await get("/main.js")).text(), "export {};");
     assert.equal((await get("/levels/one.json")).headers.get("content-type"), "application/json; charset=utf-8");
-    assert.equal(await (await get("/_sdk/world.js")).text(), "export const hostWorld = 1;");
+    assert.equal(await (await get("/_sdk/world.js")).text(), "export const joinWorld = 1;");
+    assert.equal(await (await get("/_preview/world.js")).text(), "export const hostWorld = 1;");
     assert.equal((await get("/.secret")).status, 404);
     assert.equal((await get("/..%2fpackage.json")).status, 404);
     assert.equal((await get("/missing.js")).status, 404);
@@ -268,8 +270,9 @@ describe("preview", () => {
       clearInterval: stop,
     });
     context.window = context;
-    context.load = async (specifier: string) => (specifier === "/_sdk/world.js" ? worldLib : { default: setup });
-    runInContext(code.replaceAll("await import(", "await load("), context);
+    const files: Record<string, unknown> = { "/_sdk/world.js": worldPage, "/_preview/world.js": worldLib };
+    context.load = async (specifier: string) => files[specifier] ?? { default: setup };
+    runInContext(code.replace(/\bimport\(/g, "load("), context);
     const run = (world: worldLib.ClientWorld, ms: number) => {
       for (let at = 0; at < ms; at += 16) {
         advance(16);

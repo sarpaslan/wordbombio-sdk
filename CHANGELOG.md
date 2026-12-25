@@ -2,6 +2,19 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Changed
+
+- The world library a page downloads as `_sdk/world.js` is half the size, about 24 KB instead of 48 KB compressed. It is minified and holds only the page's half, what `wb.world` uses. The whole library is still `@wordbombio/sdk/world`.
+- A world costs your process about a third less time per tick, most with many entities that read each other through `all` and `each`.
+- A page spends a little less time per frame drawing a world.
+
+### Fixed
+
+- An input with two keys, like W and the up arrow, let go when either came up while the other was still held. It stays held until the last one is up.
+- On a Mac, a key let go while Cmd was down stayed held.
+
 ## 5.18.0 - 2026-12-25
 
 ### Added

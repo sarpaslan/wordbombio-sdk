@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { worldFile } from "./bundle.js";
+import { worldFile, worldLibrary } from "./bundle.js";
 import { WordBombError } from "./errors.js";
 import { ROOM_PAGE, SOCKET_PATH } from "./previewpage.js";
 import { PREVIEW_PLAYERS, PREVIEW_REPLIES, PreviewApp, seatRange } from "./previewrooms.js";
@@ -16,6 +16,7 @@ export interface PreviewOptions {
   still?: boolean;
   avatars?: boolean;
   world?: () => Promise<Uint8Array>;
+  library?: () => Promise<Uint8Array>;
   files?: Readonly<Record<string, string>>;
   mode?: string;
   words?: Readonly<Record<string, string>>;
@@ -82,6 +83,7 @@ const OWN_FILES = [
 const RUNTIME_PATH = "/_preview/wb.js";
 const ROOT_PATH = "/_preview/root/";
 const WORLD_PATH = "/_sdk/world.js";
+const LIBRARY_PATH = "/_preview/world.js";
 
 function invalid(field: string, rule: string): WordBombError {
   return new WordBombError("INVALID", `preview: ${field} ${rule}`);
@@ -143,7 +145,7 @@ export function previewRuntime(config: { host: string | null; lag: number; playe
   const roster = seats.map((p, i) => ({ sid: `s${i + 1}`, id: `u${i + 1}`, name: p.name, language: p.language, spectating: false, look: "" }));
   return `(() => {
 "use strict";
-const config = ${JSON.stringify({ host: config.host, lag: config.lag, still: config.still === true, looks, world: WORLD_PATH })};
+const config = ${JSON.stringify({ host: config.host, lag: config.lag, still: config.still === true, looks, world: WORLD_PATH, library: LIBRARY_PATH })};
 const storage = ${config.room === true} ? window.sessionStorage : null;
 let tell = null;
 const roster = ${JSON.stringify(roster)}.map((p) => Object.freeze(p));
@@ -626,10 +628,10 @@ const wb = {
   async world(def, opts) {
     if (!def || typeof def !== "object") throw new TypeError("wb.world takes your world definition, the default export of your world file");
     await wb.ready;
-    const mod = await import(config.world);
+    const [{ joinWorld }, { hostWorld }] = await Promise.all([import(config.world), import(config.library)]);
     const half = Math.max(0, Number(config.lag) || 0) / 2;
     const clients = new Map();
-    const host = mod.hostWorld(def, {
+    const host = hostWorld(def, {
       now: () => performance.now(),
       send: (data, to) => {
         for (const [sid, c] of clients) {
@@ -647,7 +649,7 @@ const wb = {
     host.on("error", (e) => console.error("[preview] world:", e));
     const join = (sid, o) => {
       host.join(sid);
-      const c = mod.joinWorld(def, {
+      const c = joinWorld(def, {
         now: () => performance.now(),
         send: (data) => {
           const copy = data.slice();
@@ -1106,6 +1108,7 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
       ? null
       : new PreviewApp({ file: resolve(options.mode), dir, lag, players, still: options.still === true, avatars: options.avatars === true, watch: options.watch !== false, watched: (options.watched ?? []).map((path) => resolve(path)), words: options.words ?? {}, seats: seatRange(options.seats) });
   const loadWorld = options.world ?? worldFile;
+  const loadLibrary = options.library ?? worldLibrary;
   const send = (res: ServerResponse, status: number, type: string, body: string | Uint8Array): void => {
     res.writeHead(status, { "content-type": type, "cache-control": "no-store", "content-security-policy": OWN_FILES });
     res.end(body);
@@ -1126,6 +1129,7 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     }
     if (path === RUNTIME_PATH) return send(res, 200, TYPES[".js"] ?? "", runtime);
     if (path === WORLD_PATH) return send(res, 200, TYPES[".js"] ?? "", await loadWorld());
+    if (path === LIBRARY_PATH) return send(res, 200, TYPES[".js"] ?? "", await loadLibrary());
     if (path === SOCKET_PATH) return send(res, 200, "text/plain", "ok");
     await app?.ready;
     for (const { at, local } of app ? [...extra, ...(await extraOf(app.files))] : extra) {
