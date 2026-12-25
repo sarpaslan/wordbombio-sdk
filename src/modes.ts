@@ -219,6 +219,7 @@ export interface HostedContext {
   failed(e: unknown): void;
   lost(): void;
   eventWait(): number;
+  ticked(): number;
 }
 
 export interface HostedHandle {
@@ -560,15 +561,14 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (!this.open || !this.live || !limits) return false;
     const targets = to ? this.present(to) : null;
     if (targets && !targets.length) return false;
-    const now = this.ctx.clock.now();
-    this.prune(now);
+    this.prune();
     if (this.queue.length >= limits.events) {
       const crowd = this.crowd(name);
       this.report("RATE_LIMITED", `more than ${limits.events} events were waiting for the rate limits, so the newest ${crowd} events were dropped`);
       if (crowd === name) return false;
       this.queue.splice(this.queue.map((e) => e.name).lastIndexOf(crowd), 1);
     }
-    this.queue.push({ name, json, to: targets, at: now });
+    this.queue.push({ name, json, to: targets, at: this.ctx.ticked() });
     return true;
   }
 
@@ -904,7 +904,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     const limits = this.ctx.link.limits;
     if (!limits) return "idle";
     const room = this.roomBudget(limits);
-    this.prune(now);
+    this.prune();
     this.flushKept(now);
     let step = this.syncState(now, limits, room);
     if (step === "room" || step === "app") return step;
@@ -1049,7 +1049,8 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     return crowd;
   }
 
-  private prune(now: number): void {
+  private prune(): void {
+    const now = this.ctx.ticked();
     const wait = this.ctx.eventWait();
     let n = 0;
     while (n < this.queue.length && now - (this.queue[n]?.at ?? now) > wait) n++;
@@ -1330,6 +1331,8 @@ export class HostedGames {
   private resuming = false;
   private byteless = false;
   private turn = 0;
+  private tickAt = 0;
+  private ticked = 0;
   private stopped = false;
   private readonly differ = new Differ();
   private readonly games = new Map<string, HostedHandle>();
@@ -1572,6 +1575,7 @@ export class HostedGames {
       failed: (e) => this.ctx.failed(e),
       lost: () => this.drop(key, "lost"),
       eventWait: () => WINDOW_MS + 2 * this.syncMs,
+      ticked: () => this.ticked,
     });
     this.games.set(key, handle);
     this.ticker ??= setInterval(() => this.tick(), this.syncMs);
@@ -1593,10 +1597,12 @@ export class HostedGames {
   }
 
   private tick(): void {
+    const now = REAL_CLOCK.now();
+    this.ticked += Math.min(now - this.tickAt, 2 * this.syncMs);
+    this.tickAt = now;
     const handles = [...this.games.values()];
     const n = handles.length;
     if (!n || !this.ctx.link.limits) return;
-    const now = REAL_CLOCK.now();
     const first = this.turn % n;
     for (let i = 0; i < n; i++) {
       const at = (first + i) % n;

@@ -966,6 +966,18 @@ describe("HostedGame", () => {
     assert.ok(windows(net.sent.filter((f) => f.e === "event"), 1000, () => 1) <= 10);
   });
 
+  it("still sends the events that waited while the process was stuck", async (t) => {
+    const { net, errors, open } = await setup(t);
+    const game = open();
+    t.mock.timers.tick(TICK);
+    game.emit("before", 1);
+    t.mock.timers.setTime(Date.now() + 5000);
+    game.emit("after", 2);
+    t.mock.timers.tick(TICK);
+    assert.deepEqual(net.frames("event").map((f) => f.n), ["before", "after"]);
+    assert.deepEqual(errors, []);
+  });
+
   it("gets a rare event out while another name floods the queue", async (t) => {
     const { net, errors, open } = await setup(t);
     const game = open();
