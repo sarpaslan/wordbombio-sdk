@@ -18,6 +18,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 - A `step` that runs again after a correction no longer sees changes it made to other entities later on, which made a player's own counter drop for a moment.
 - In the preview, the host file and the page share one copy of the client's modules. A hook the host file put on the shared world module, like a monster's brain, did nothing there.
 - `createTestGame` no longer reports `Math.sin` and the like in a `tick`, which only your process runs.
+- `world.get`, `world.all` and `world.position` in your process give the current place of an entity whose kind has `at`, and so does its own `tick`. They used to give the place it was created at, so a bomb went off in the thrower's hand.
 
 ## 5.15.1 - 2026-12-23
 

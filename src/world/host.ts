@@ -488,7 +488,18 @@ class Host<D> implements HostWorld<D> {
   }
 
   get(id: number): Ent | null {
-    return this.ent(id)?.me ?? null;
+    const e = this.ent(id);
+    return e ? this.current(e) : null;
+  }
+
+  private current(e: HEnt): Ent {
+    if (!e.kind.computed) return e.me;
+    const tick = this.call?.tick ?? this.tick;
+    const inside = this.call !== null;
+    if (!inside) this.beginCall(e.me, e, null, tick, tick, 0, this.dataAt(tick));
+    this.compute(e.me, e.kind, tick);
+    if (!inside) this.call = null;
+    return e.me;
   }
 
   private pool(kind: string | null | undefined): Iterable<HEnt> {
@@ -498,12 +509,12 @@ class Host<D> implements HostWorld<D> {
   position(target: Ent | number, out?: Point): Point | null {
     const e = this.ent(target);
     if (!e) return null;
-    return positionOf(e.me, out ?? { x: 0, y: 0, z: 0 }, (id) => this.get(id));
+    return positionOf(this.current(e), out ?? { x: 0, y: 0, z: 0 }, (id) => this.get(id));
   }
 
   all(kind?: string): Ent[] {
     const out: Ent[] = [];
-    for (const e of this.pool(kind)) if (!e.removed) out.push(e.me);
+    for (const e of this.pool(kind)) if (!e.removed) out.push(this.current(e));
     return out;
   }
 
@@ -636,9 +647,10 @@ class Host<D> implements HostWorld<D> {
   }
 
   private unparent(child: HEnt, parent: HEnt): void {
-    child.me.x = Math.fround(child.me.x + parent.me.x);
-    child.me.y = Math.fround(child.me.y + parent.me.y);
-    child.me.z = Math.fround(child.me.z + parent.me.z);
+    const { x, y, z } = this.current(parent);
+    child.me.x = Math.fround(child.me.x + x);
+    child.me.y = Math.fround(child.me.y + y);
+    child.me.z = Math.fround(child.me.z + z);
     const up = parent.me.parent;
     const grand = up !== null && up !== child.id ? this.ent(up) : null;
     child.me.parent = grand ? grand.id : null;
@@ -1160,7 +1172,6 @@ class Host<D> implements HostWorld<D> {
   }
 
   private endCall(call: StepCall): void {
-    this.call = null;
     for (let i = 0; i < call.count; i++) {
       const v = call.list[i];
       if (!v) continue;
@@ -1194,6 +1205,7 @@ class Host<D> implements HostWorld<D> {
       this.touch(h, sid === null || h.me.owner !== sid);
       if (sid) hold(h, sid, place, bits);
     }
+    this.call = null;
   }
 
   private cues(self: HEnt, call: StepCall, sid: string | null, tick: number): void {
@@ -1213,7 +1225,7 @@ class Host<D> implements HostWorld<D> {
   private tell(e: HEnt, cues: number, sid: string | null, tick: number): void {
     if (!cues) return;
     for (let i = 0; i < this.spec.cues.length; i++) {
-      if (cues & (1 << i)) this.bus.emit("cue", { entity: e.me, name: this.spec.cues[i] ?? "", sid, tick });
+      if (cues & (1 << i)) this.bus.emit("cue", { entity: this.current(e), name: this.spec.cues[i] ?? "", sid, tick });
     }
   }
 
@@ -1390,6 +1402,7 @@ class Host<D> implements HostWorld<D> {
     const at = k.def.at;
     if (typeof at !== "function") return;
     const saved = this.call;
+    view.x = view.y = view.z = 0;
     try {
       at.call(k.def, view, tick, this.sw);
     } catch (err) {
@@ -1406,9 +1419,10 @@ class Host<D> implements HostWorld<D> {
       e.awake = false;
       return;
     }
+    const call = this.beginCall(e.me, e, null, tick, tick, 0, this.dataAt(tick));
+    if (k.computed) this.compute(e.me, k, tick);
     readValues(e.me, k, this.before);
     const parentBefore = e.me.parent;
-    const call = this.beginCall(e.me, e, null, tick, tick, 0, this.dataAt(tick));
     try {
       fn.call(k.def, e.me, this.sw);
     } catch (err) {

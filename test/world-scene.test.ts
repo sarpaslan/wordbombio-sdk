@@ -162,6 +162,119 @@ describe("world scene", () => {
     assert.ok(ma && pa && near(ma.parent ?? 0, plat.id, 0));
   });
 
+  it("tells your process where a computed entity is now", () => {
+    let ticked = 0;
+    const def: WorldDef = {
+      kinds: {
+        rocket: {
+          fields: { sx: "num", vx: "num", born: "int" },
+          at(me, tick) {
+            me.x = Number(me.sx) + (Number(me.vx) * (tick - Number(me.born))) / 30;
+          },
+          tick(me) {
+            ticked = me.x;
+            me.vx = Number(me.vx);
+          },
+        },
+        rider: { fields: { hp: "u8" } },
+      },
+    };
+    const r = rig(def, [{ sid: "a" }], 61);
+    const { host } = r;
+    const rocket = host.spawn("rocket", { x: 2, sx: 2, vx: 6, born: host.tick });
+    const rider = host.spawn("rider", { parent: rocket.id, x: 0.5 });
+    const from = host.tick;
+    r.run(1000);
+    host.wake(rocket);
+    r.run(100);
+    const x = 2 + (6 * (host.tick - from)) / 30;
+    assert.ok(x > 7);
+    assert.ok(near(host.get(rocket.id)?.x ?? 0, x, 1e-4), `get says ${host.get(rocket.id)?.x}, not ${x}`);
+    assert.ok(near(host.all("rocket")[0]?.x ?? 0, x, 1e-4));
+    assert.ok(near(host.position(rider)?.x ?? 0, x + 0.5, 1e-4));
+    assert.ok(ticked > 7, `its own tick saw ${ticked}`);
+    host.remove(rocket);
+    assert.ok(near(host.get(rider.id)?.x ?? 0, x + 0.5, 1e-4), `the rider fell off at ${host.get(rider.id)?.x}`);
+  });
+
+  it("starts every at from 0 and tells cue listeners where a computed entity is", () => {
+    const def: WorldDef = {
+      input: { set: "button" },
+      cues: ["boom"],
+      kinds: {
+        bomb: {
+          fields: { sx: "num", hp: "u8" },
+          awake: true,
+          at(me, tick, w) {
+            me.x += Number(me.sx) + 5 * w.kit.sin(tick / 20);
+          },
+          tick(me, w) {
+            if (w.tick % 7 === 0) me.hp = (Number(me.hp) + 1) % 200;
+          },
+        },
+        runner: {
+          own: { read: "num" },
+          step(me, input, w) {
+            const bomb = w.all("bomb")[0];
+            if (!bomb) return;
+            me.read = bomb.x;
+            if (!input.set) return;
+            w.cue("boom", bomb);
+            w.remove(bomb);
+          },
+        },
+      },
+    };
+    const r = rig(def, [{ sid: "a", lag: 120 }], 62);
+    r.host.spawn("runner", { owner: "a" });
+    r.host.spawn("bomb", { x: 2, sx: 20 });
+    let heard = Number.NaN;
+    r.host.on("cue", ({ entity }) => (heard = entity.x));
+    for (let i = 0; i < 30; i++) {
+      r.run(100);
+      const x = r.host.all("bomb")[0]?.x ?? 0;
+      assert.ok(x >= 15 && x <= 25, `the bomb ran off to ${x}`);
+    }
+    assert.equal(r.client("a").stats.fixes, 0);
+    r.client("a").input.set("set", true);
+    r.run(600);
+    assert.ok(heard >= 15 && heard <= 25, `the boom was heard at ${heard}`);
+  });
+
+  it("keeps what a tick changed when an error listener reads the world", () => {
+    const def: WorldDef = {
+      cues: ["done"],
+      kinds: {
+        mob: { fields: { hp: "num" } },
+        rocket: { fields: { v: "num" }, at: (me, tick) => void (me.x = tick) },
+        boss: {
+          fields: { did: "u8" },
+          tick(me, w) {
+            if (me.did) return;
+            me.did = 1;
+            w.all("mob").forEach((m, i) => (m.hp = i ? 7 : Number.NaN));
+            w.cue("done");
+          },
+        },
+      },
+    };
+    const r = rig(def, [{ sid: "a" }], 63);
+    let errors = 0;
+    let cues = 0;
+    r.host.on("error", () => {
+      errors++;
+      r.host.all();
+    });
+    r.host.on("cue", () => cues++);
+    for (let i = 0; i < 3; i++) r.host.spawn("mob", { hp: 100 });
+    r.host.spawn("rocket");
+    r.host.spawn("boss");
+    r.run(400);
+    assert.ok(errors > 0);
+    assert.deepEqual(r.host.all("mob").map((m) => m.hp), [0, 7, 7]);
+    assert.equal(cues, 1);
+  });
+
   it("lets a player the app stops go quiet, without the whole world again", () => {
     const def: WorldDef = {
       kinds: {

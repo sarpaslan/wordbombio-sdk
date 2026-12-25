@@ -1720,6 +1720,7 @@ class Client<D> implements ClientWorld<D> {
     const at = k.def.at;
     if (typeof at !== "function") return;
     const saved = this.call;
+    view.x = view.y = view.z = 0;
     try {
       at.call(k.def, view, tick, this.sw);
     } catch (err) {
