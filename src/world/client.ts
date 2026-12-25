@@ -58,6 +58,7 @@ import {
   sameBytes,
   sameValues,
   settle,
+  showValues,
   turnTo,
   untouched,
   writeExact as writeKey,
@@ -69,7 +70,7 @@ import {
 } from "./def.js";
 import { InputState } from "./input.js";
 import { atan2, KitState } from "./kit.js";
-import { Clock, Draw, GAP_MS, hopped, REACH, SPAN_MS, Trail } from "./trail.js";
+import { Clock, Draw, GAP_MS, hopped, REACH, SPAN_MS, span3, Trail } from "./trail.js";
 import type { ClientEvents, ClientPort, ClientStats, ClientWorld, Ent, Input, Point, SpawnInit, StepWorld, WorldDef, WorldEntity } from "./types.js";
 
 const MISMATCH = "this world's definition differs from the one the app runs: the game was updated, so reload it";
@@ -1709,12 +1710,8 @@ class Client<D> implements ClientWorld<D> {
       }
       if (c.held.length > 0) call.moving = true;
     }
-    const { keys, ints } = k;
     const { orig } = entry;
-    for (let i = 0; i < keys.length; i++) {
-      const v = i < n ? (vals[i] ?? 0) : 0;
-      view[keys[i] ?? ""] = orig[i] = ints[i] ? int32(v) : Math.fround(v);
-    }
+    showValues(view, k, vals, n, orig);
     if (k.computed) {
       this.compute(view, k, call.tick);
       settle(view, k);
@@ -2153,7 +2150,7 @@ class Client<D> implements ClientWorld<D> {
         const gx = (c.shown[0] ?? 0) - tx;
         const gy = (c.shown[1] ?? 0) - ty;
         const gz = (c.shown[2] ?? 0) - tz;
-        if (Math.hypot(gx, gy, gz) <= GLIDE_FAR) {
+        if (span3(gx, gy, gz) <= GLIDE_FAR) {
           c.glide[0] = gx;
           c.glide[1] = gy;
           c.glide[2] = gz;
@@ -2181,10 +2178,10 @@ class Client<D> implements ClientWorld<D> {
         const ex = sx - px;
         const ey = sy - py;
         const ez = sz - pz;
-        const left = Math.hypot(ex, ey, ez);
+        const left = span3(ex, ey, ez);
         if (left <= REMOTE_SNAP || (c.chase && (k.hop !== null || c.walked))) {
           let f = this.smooth;
-          const pace = drawAt < c.until ? c.top : Math.max(c.top, Math.hypot(vx, vy, vz) / 1000);
+          const pace = drawAt < c.until ? c.top : Math.max(c.top, span3(vx, vy, vz) / 1000);
           const most = dt * (pace * CHASE + left / CHASE_MS);
           if (c.chase && left * f > most) f = most / left;
           else if (drawAt >= c.until) c.chase = false;

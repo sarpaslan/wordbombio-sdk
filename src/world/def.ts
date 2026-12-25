@@ -425,7 +425,10 @@ export function makeEnt(kind: KindSpec, id: number, owner: string | null, parent
 
 export function readValues(e: Ent, kind: KindSpec, out: Float64Array): void {
   const keys = kind.keys;
-  for (let i = 0; i < keys.length; i++) out[i] = numOf(e[keys[i] ?? ""]);
+  out[0] = numOf(e.x);
+  out[1] = numOf(e.y);
+  out[2] = numOf(e.z);
+  for (let i = 3; i < keys.length; i++) out[i] = numOf(e[keys[i] ?? ""]);
 }
 
 export function writeValues(e: Ent, kind: KindSpec, values: Float64Array, upto = kind.size): void {
@@ -459,6 +462,17 @@ export function settle(e: Ent, kind: KindSpec): string {
   return bad;
 }
 
+export function showValues(view: Ent, k: KindSpec, vals: Float64Array, upto: number, orig: Float64Array): void {
+  const { keys, ints } = k;
+  view.x = orig[0] = Math.fround(vals[0] ?? 0);
+  view.y = orig[1] = Math.fround(vals[1] ?? 0);
+  view.z = orig[2] = Math.fround(vals[2] ?? 0);
+  for (let i = 3; i < keys.length; i++) {
+    const v = i < upto ? (vals[i] ?? 0) : 0;
+    view[keys[i] ?? ""] = orig[i] = ints[i] ? int32(v) : Math.fround(v);
+  }
+}
+
 export function sameValues(a: Float64Array, b: Float64Array, size: number): boolean {
   for (let i = 0; i < size; i++) if (a[i] !== b[i]) return false;
   return true;
@@ -466,7 +480,8 @@ export function sameValues(a: Float64Array, b: Float64Array, size: number): bool
 
 export function untouched(view: Ent, k: KindSpec, orig: Float64Array): boolean {
   const { keys } = k;
-  for (let i = 0; i < keys.length; i++) if (view[keys[i] ?? ""] !== orig[i]) return false;
+  if (view.x !== orig[0] || view.y !== orig[1] || view.z !== orig[2]) return false;
+  for (let i = 3; i < keys.length; i++) if (view[keys[i] ?? ""] !== orig[i]) return false;
   return true;
 }
 

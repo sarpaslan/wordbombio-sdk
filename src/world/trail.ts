@@ -3,6 +3,10 @@ export const READ_WINDOW = 8;
 const HOP_MS = 300;
 const HOP_ROOM = 1.25;
 
+export function span3(x: number, y: number, z: number): number {
+  return Math.sqrt(x * x + y * y + z * z);
+}
+
 export interface Hop {
   tick: number;
   ms: number;
@@ -234,7 +238,7 @@ export class Draw {
 
   far(x: number, y: number, z: number): number {
     const o = (this.n - 1) * 3;
-    return this.n > 0 ? Math.hypot((this.d[o] ?? 0) - x, (this.d[o + 1] ?? 0) - y, (this.d[o + 2] ?? 0) - z) : 0;
+    return this.n > 0 ? span3((this.d[o] ?? 0) - x, (this.d[o + 1] ?? 0) - y, (this.d[o + 2] ?? 0) - z) : 0;
   }
 
   ran(pace: number, x: number, y: number, z: number, onward: boolean): boolean {
@@ -248,7 +252,7 @@ export class Draw {
     const dx = px - (d[o] ?? 0);
     const dy = py - (d[o + 1] ?? 0);
     const dz = pz - (d[o + 2] ?? 0);
-    return Math.hypot(dx, dy, dz) > pace * ((this.t[a + 1] ?? 0) - (this.t[a] ?? 0)) && (!onward || dx * (x - px) + dy * (y - py) + dz * (z - pz) > 0);
+    return span3(dx, dy, dz) > pace * ((this.t[a + 1] ?? 0) - (this.t[a] ?? 0)) && (!onward || dx * (x - px) + dy * (y - py) + dz * (z - pz) > 0);
   }
 
   add(tMs: number, x: number, y: number, z: number, restX: number, restY: number, restZ: number, hasRest: boolean, hop: Hop | null, since: number, walked: boolean, idle: boolean): void {
@@ -279,12 +283,12 @@ export class Draw {
         const px = this.d[o] ?? 0;
         const py = this.d[o + 1] ?? 0;
         const pz = this.d[o + 2] ?? 0;
-        if (hop || walked || Math.hypot(px - x, py - y, pz - z) <= REACH * 4) {
+        if (hop || walked || span3(px - x, py - y, pz - z) <= REACH * 4) {
           hx = px;
           hy = py;
           hz = pz;
         }
-      } else if (hasRest && Math.hypot(restX - x, restY - y, restZ - z) <= REACH) {
+      } else if (hasRest && span3(restX - x, restY - y, restZ - z) <= REACH) {
         hx = restX;
         hy = restY;
         hz = restZ;

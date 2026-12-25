@@ -57,6 +57,7 @@ import {
   readValues,
   sameValues,
   settle,
+  showValues,
   STALL_MS,
   untouched,
   writeExact as writeKey,
@@ -1263,7 +1264,7 @@ class Host<D> implements HostWorld<D> {
         const out: Ent[] = [];
         for (const e of this.pool(kind)) {
           if (e.removed) continue;
-          const v = this.view(e.id);
+          const v = this.call && this.look(e, this.call);
           if (v) out.push(v);
         }
         return out;
@@ -1272,7 +1273,7 @@ class Host<D> implements HostWorld<D> {
         if (!this.call) return;
         for (const e of this.pool(kind)) {
           if (e.removed) continue;
-          const v = this.view(e.id);
+          const v = this.call && this.look(e, this.call);
           if (v && fn(v) === true) return;
         }
       },
@@ -1333,7 +1334,12 @@ class Host<D> implements HostWorld<D> {
     if (id === null || id === undefined || !call) return null;
     if (id === call.me.id) return call.me;
     const h = this.ents.get(id);
-    if (!h || h.removed) return null;
+    return h ? this.look(h, call) : null;
+  }
+
+  private look(h: HEnt, call: StepCall): Ent | null {
+    if (h.id === call.me.id) return call.me;
+    if (h.removed) return null;
     const p = call.p;
     if (p && !this.visible(h, p.aud)) return null;
     const cached = h.ve;
@@ -1382,12 +1388,8 @@ class Host<D> implements HostWorld<D> {
       if (!placed && !k.computed) entry.at = Math.min(call.tick, mark);
       view.parent = vals[n] || null;
     }
-    const { keys, ints } = k;
     const { orig } = entry;
-    for (let i = 0; i < keys.length; i++) {
-      const v = i < n ? (vals[i] ?? 0) : 0;
-      view[keys[i] ?? ""] = orig[i] = ints[i] ? int32(v) : Math.fround(v);
-    }
+    showValues(view, k, vals, n, orig);
     if (k.computed) {
       this.compute(view, k, call.tick);
       readValues(view, k, orig);
