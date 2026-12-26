@@ -2925,7 +2925,7 @@ class Host<D> implements HostWorld<D> {
       }
       let i = -1;
       if (stale >= 0) {
-        if (o.turn === turn || o.changed > stale) i = WHOLE;
+        if (unsent(t, stale, turn)) i = WHOLE;
         if (i === WHOLE || t.n !== 1 || t.told !== 1) turns.push(t);
       } else {
         const phase = turn + e.id;
@@ -3048,7 +3048,7 @@ class Host<D> implements HostWorld<D> {
       const n = stale >= 0 ? 1 : t.want;
       if (t.told !== n) tellPace(t, n, T);
       if (stale >= 0) t.want = 1;
-      crowd.changes.push({ t, n: t.n, from: this.sourceOf(t.e, t.n), upto: stale >= 0 ? sight.frame : T, sample: stale >= 0 && (t.e.out.turn === turn || t.e.out.changed > stale) });
+      crowd.changes.push({ t, n: t.n, from: this.sourceOf(t.e, t.n), upto: stale >= 0 ? sight.frame : T, sample: stale >= 0 && unsent(t, stale, turn) });
       if (n > 1) this.openTier(t.e, n, crowd);
       sight.switch(t, n);
     }
@@ -3477,6 +3477,10 @@ function nearest(from: readonly Point[], at: Point): number {
     d2 = Math.min(d2, dx * dx + dy * dy + dz * dz);
   }
   return d2;
+}
+
+function unsent({ e: { out }, n }: Track<HEnt, Face>, stale: number, turn: number): boolean {
+  return out.turn === turn || out.changed > stale - n + 1;
 }
 
 function differs({ q: nowQ, f: nowF, nf }: Sheet, row: number, q: Int32Array, f: Float64Array, placed: boolean): boolean {
