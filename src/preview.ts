@@ -240,6 +240,7 @@ const current = {
   chatopen: () => [chat.opened],
   insets: () => [wb.insets],
   safe: () => [wb.safe],
+  canstop: () => [wb.canStop],
 };
 const SIDES = ["top", "right", "bottom", "left"];
 const safeOf = (sides, top, bottom) => Object.freeze({ top: sides[0] + top, right: sides[1], bottom: sides[2] + bottom, left: sides[3], bars: Object.freeze({ top, bottom }) });
@@ -605,6 +606,7 @@ const wb = {
   state: null,
   view: null,
   started: true,
+  canStop: true,
   online: true,
   language: "en-US",
   locale: "en-US",
@@ -841,6 +843,10 @@ const wb = {
   profile(sid) {
     if (typeof sid !== "string") throw new TypeError("wb.profile takes a player's session id");
     console.info("[preview] wb.profile", sid);
+  },
+  stop() {
+    console.info("[preview] wb.stop");
+    return true;
   },
 };
 const iconOf = (owner, icon) => {

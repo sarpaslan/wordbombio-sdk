@@ -195,6 +195,13 @@ wb.setFullscreen();
 #hud button { pointer-events: auto; }
 ```
 
+**A Stop button of your own:** the room's host can end the match from your client. Word Bomb asks them to confirm first, and your handler gets `stop` as always.
+
+```js
+wb.on("canstop", (can) => { stopButton.hidden = !can; });
+stopButton.onclick = () => wb.stop();
+```
+
 **Trying it without a room:** keep your handler in a file of its own, and the preview runs it with your client, every browser tab as another player.
 
 ```ts

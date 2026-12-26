@@ -121,6 +121,16 @@ describe("preview --mode", () => {
     assert.equal(other.last("state").v.taps, 0);
   });
 
+  it("makes the first tab of a room its host, and the next one when that tab goes", async () => {
+    const a = await Tab.open(preview, "room=hosts");
+    const b = await Tab.open(preview, "room=hosts");
+    assert.equal((await b.sees("room", (m) => m.started && m.seated === 2)).leader, a.sid);
+    a.close();
+    await b.sees("room", (m) => m.leader === b.sid);
+    b.say("stop");
+    assert.equal((await b.sees("room", (m) => !m.started)).result, "aborted");
+  });
+
   it("gives every room name its own room, whatever it holds", async () => {
     const tabs = await Promise.all(["scene:zombie", "scene:dragon", "scene-zombie", encodeURIComponent("oda ğ ".repeat(20)), "scene:zombie"].map((name) => Tab.open(preview, `room=${name}`)));
     tabs[0]?.say("in", { n: "tap" });
@@ -702,6 +712,27 @@ describe("the page of preview --mode", () => {
     wb.send("tap", { n: 1 });
     wb.submit(" kedi ");
     assert.deepEqual(sent, [{ t: "tab", tab: "" }, { t: "in", n: "tap", d: { n: 1 } }, { t: "submit", w: "kedi" }]);
+  });
+
+  it("lets the room's host stop the match from the client, after asking them", async () => {
+    const { wb, sent, hear, context } = page();
+    await wb.ready;
+    const told: boolean[] = [];
+    wb.on("canstop", (can: boolean) => told.push(can));
+    await null;
+    assert.equal(wb.stop(), false);
+    const room = { t: "room", defs: [], started: true, leader: "s1", result: null, seated: 1, min: 1, max: 32 };
+    hear(room);
+    context.confirm = () => false;
+    assert.equal(wb.stop(), true);
+    assert.equal(sent.length, 1);
+    context.confirm = () => true;
+    assert.equal(wb.stop(), true);
+    assert.deepEqual(sent.slice(1), [{ t: "stop" }]);
+    hear({ ...room, started: false, result: "aborted" });
+    assert.equal(wb.stop(), false);
+    hear({ ...room, leader: "s2" });
+    assert.deepEqual([wb.canStop, told], [false, [false, true, false]]);
   });
 
   it("keeps a burst of inputs in line, and says when it's too much", () => {

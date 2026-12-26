@@ -180,9 +180,14 @@ const heardRoom = {
     Object.assign(room, m);
     if (m.started) note = "";
     draw();
-    if (wb.started === m.started) return;
-    wb.started = m.started;
-    emit(m.started ? "start" : "stop");
+    const can = m.started && m.leader === sid;
+    if (wb.started !== m.started) {
+      wb.started = m.started;
+      emit(m.started ? "start" : "stop");
+    }
+    if (wb.canStop === can) return;
+    wb.canStop = can;
+    emit("canstop", can);
   },
   host(m) {
     wb.online = m.online;
@@ -229,7 +234,7 @@ socket.onmessage = (e) => {
   const message = JSON.parse(e.data);
   heardRoom[message.t](message);
 };
-Object.assign(wb, { me: null, players: Object.freeze([]), started: false, ready: new Promise((resolve) => { arrived = resolve; }), now: () => Date.now() + offset });
+Object.assign(wb, { me: null, players: Object.freeze([]), started: false, canStop: false, ready: new Promise((resolve) => { arrived = resolve; }), now: () => Date.now() + offset });
 wb.sendBytes = (data) => {
   const bytes = bytesOf(data);
   const now = performance.now();
@@ -237,6 +242,11 @@ wb.sendBytes = (data) => {
   if (sends.length >= 30 || socket.readyState !== 1) return false;
   sends.push(now);
   socket.send(bytes.slice());
+  return true;
+};
+wb.stop = () => {
+  if (!wb.canStop) return false;
+  if (window.confirm("Stop the match for everyone?")) tell({ t: "stop" });
   return true;
 };
 wb.world = async (def, options) => {

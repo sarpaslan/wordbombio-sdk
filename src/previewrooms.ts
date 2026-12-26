@@ -536,7 +536,7 @@ class PreviewRoom {
 
   tellRoom(): void {
     const { min, max } = this.limits();
-    this.tell({ t: "room", defs: this.app.hello?.options ?? [], started: this.started, result: this.last, seated: this.seated(), min, max, refusal: this.app.refusal });
+    this.tell({ t: "room", defs: this.app.hello?.options ?? [], started: this.started, leader: this.tabs.values().next().value?.seat?.sid, result: this.last, seated: this.seated(), min, max, refusal: this.app.refusal });
   }
 
   private toApp(frame: Record<string, unknown>): void {

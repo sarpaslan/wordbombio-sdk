@@ -148,6 +148,7 @@ interface WbEvents<State, View, Options = WbOptionValues> {
   players: [players: readonly WbPlayer[]];
   start: [];
   stop: [];
+  canstop: [canStop: boolean];
   host: [online: boolean];
   volume: [volume: number];
   focus: [focused: boolean];
@@ -171,6 +172,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   readonly state: State | null;
   readonly view: View | null;
   readonly started: boolean;
+  readonly canStop: boolean;
   readonly online: boolean;
   readonly language: string;
   readonly locale: string;
@@ -213,6 +215,7 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   pick(options: WbPickOne | WbPickMany): Promise<string | string[] | null>;
   closePopup(): void;
   profile(sid: string): void;
+  stop(): boolean;
 }
 
 interface WbTypes {}
