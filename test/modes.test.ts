@@ -2240,6 +2240,41 @@ describe("languages, used words and solves", () => {
   });
 });
 
+describe("views a game touches", () => {
+  it("compares a view at every update until the game touches it, then only after a touch, a new object or a loss", async (t) => {
+    const { net, open, errors } = await setup(t);
+    const game = open({ started: true, match: 1 });
+    const [a, b] = [ANN.s, BOB.s];
+    const sent = () => {
+      t.mock.timers.tick(300);
+      const sids = net.frames("view").flatMap((f) => Object.keys(f.v as object));
+      net.clear();
+      return sids.sort();
+    };
+    game.view(a).n = 1;
+    game.view(b).n = 1;
+    assert.deepEqual(sent(), [a, b].sort());
+    game.view(a).n = 2;
+    game.touch(a);
+    game.view(b).n = 2;
+    assert.deepEqual(sent(), [a, b].sort());
+    game.view(a).n = 3;
+    game.view(b).n = 3;
+    assert.deepEqual(sent(), [b]);
+    game.touch(a);
+    assert.deepEqual(sent(), [a]);
+    game.touch(a);
+    assert.deepEqual(sent(), [], "nothing changed");
+    game.view(a, { n: 4 });
+    assert.deepEqual(sent(), [a]);
+    game.view(a).n = 5;
+    net.push("drop", { k: "K1", kind: "view", s: a, reason: "resync" });
+    assert.deepEqual(sent(), [a]);
+    assert.throws(() => game.touch("nobody"), isCode("NOT_FOUND", /^no player/));
+    assert.deepEqual(errors, []);
+  });
+});
+
 describe("late join", () => {
   it("says lj: 0 in the hello when bot.mode turns late join off, and opens games with the room's setting", async (t) => {
     const { net, games, link } = host(t);

@@ -242,6 +242,8 @@ interface ViewSlot extends Doc {
   sid: string;
   value: object;
   at: number;
+  asked: boolean;
+  touched: boolean;
 }
 
 interface Queued {
@@ -338,6 +340,10 @@ function samePlayer(a: HostedPlayer, b: HostedPlayer): boolean {
 
 function doc(): Doc {
   return { sent: undefined, full: true, hold: 0, drops: 0, droppedAt: 0, fullBytes: 0, patchBytes: 0, patches: 0 };
+}
+
+function viewSlot(sid: string, value: object): ViewSlot {
+  return { sid, value, at: 0, asked: false, touched: true, ...doc() };
 }
 
 function rebuild(log: unknown): Shape | null {
@@ -498,7 +504,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (!this.resumed) return;
     for (const [sid, log] of Object.entries(record(frame.views))) {
       const value = this.roster.has(sid) ? rebuild(log) : null;
-      if (value) this.views.set(sid, { sid, value, at: 0, ...doc() });
+      if (value) this.views.set(sid, viewSlot(sid, value));
     }
   }
 
@@ -628,12 +634,19 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (next !== undefined && !isObject(next)) throw invalid("view", "must be an object");
     let slot = this.views.get(sid);
     if (!slot) {
-      slot = { sid, value: next ?? {}, at: 0, ...doc() };
+      slot = viewSlot(sid, next ?? {});
       this.views.set(sid, slot);
     } else if (next !== undefined) {
       slot.value = next;
+      slot.touched = true;
     }
     return slot.value as V;
+  }
+
+  touch(sid: string): void {
+    this.view(sid);
+    const slot = this.views.get(sid);
+    if (slot) slot.asked = slot.touched = true;
   }
 
   after(ms: number, fn: () => unknown): () => void {
@@ -1179,7 +1192,10 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     const d = this.ctx.differ;
     const app = this.ctx.link.budget;
     const head = `v ${this.key}\n`;
-    const slots = [...this.views.values()].sort((a, b) => a.at - b.at);
+    const slots: ViewSlot[] = [];
+    for (const slot of this.views.values()) if (slot.touched || slot.full || !slot.asked) slots.push(slot);
+    if (!slots.length) return "idle";
+    slots.sort((a, b) => a.at - b.at);
     const taken: Array<{ slot: ViewSlot; next: unknown; kind: "f" | "p"; cost: number }> = [];
     const seats: Array<readonly [string, number]> = [];
     let body = "";
@@ -1189,7 +1205,10 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       if (now < slot.hold) continue;
       const seat = this.seat(room, slot.sid);
       if (!seat.frames.fits(1, now)) continue;
-      if (!this.changed(d, slot, slot.value, `view of ${slot.sid}`, limits.viewMax)) continue;
+      if (!this.changed(d, slot, slot.value, `view of ${slot.sid}`, limits.viewMax)) {
+        slot.touched = false;
+        continue;
+      }
       const { kind, json } = this.payload(d, slot, limits);
       const cost = Buffer.byteLength(json);
       const part = `${slot.sid} ${kind} ${cost}\n${json}`;
@@ -1208,6 +1227,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (step !== "sent") return step;
     for (const { slot, next, kind, cost } of taken) {
       this.logged(slot, next, kind, cost);
+      slot.touched = false;
       slot.at = now;
     }
     return "sent";
@@ -1651,6 +1671,12 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
     const room = this.home(sid);
     if (!room) throw new WordBombError("NOT_FOUND", `no player with session ${sid} in the shared game`);
     return room.view(sid, next);
+  }
+
+  override touch(sid: string): void {
+    const room = this.home(sid);
+    if (!room) throw new WordBombError("NOT_FOUND", `no player with session ${sid} in the shared game`);
+    room.touch(sid);
   }
 
   override flush(): void {
