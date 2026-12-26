@@ -24,7 +24,7 @@ export interface SdkPages {
 }
 
 export type ToApp =
-  | { t: "frame"; frame: Record<string, unknown>; query?: string; crowd?: string[] }
+  | { t: "frame"; frame: Record<string, unknown>; query?: string; crowd?: string[]; turn?: number }
   | { t: "bytes"; kind: "m" | "k"; k: string; body: Uint8Array }
   | { t: "reply"; id: number; reply: Record<string, unknown> }
   | { t: "options"; k: string; sid: string; changes: unknown }
@@ -33,6 +33,7 @@ export type ToApp =
 
 export type FromApp =
   | { t: "hello"; hello: Hello; files: Record<string, string>; sdk: SdkPages; shared: boolean }
+  | { t: "begun"; k: string; turn: number }
   | { t: "opened"; k: string; options: Record<string, unknown> }
   | { t: "broke"; k: string }
   | { t: "options"; k: string; options: Record<string, unknown> }
@@ -267,6 +268,7 @@ async function run(config: PreviewAppConfig): Promise<void> {
         const k = str(m.frame.k);
         if (m.query !== undefined) queries.set(k, m.query);
         if (m.frame.t === "open") first ??= k;
+        if (m.turn !== undefined) post({ t: "begun", k, turn: m.turn });
         link.push("frame", m.frame);
         if (m.frame.t === "open") crowds?.open(k, m.crowd ?? []);
         if (m.frame.t === "open" && shared) post({ t: "opened", k, options: { ...games.optionsOf(k) } });

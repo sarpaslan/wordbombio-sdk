@@ -53,6 +53,7 @@ Existing modes run as before.
 - The preview notices when hundreds of files change at once. Windows then doesn't say which ones, and it could miss them all.
 - The preview fires `leave` for the last player too, before `close`, as a real room does.
 - With `--no-watch` the preview says when the client's files on disk are newer than your process. When your process stopped there, saving its code or opening a page starts it again.
+- The preview no longer stops with "patch at [...] rejected" when a page opens a room again right after everybody left it. Updates of the room before are ignored, and one that doesn't fit makes your process send the whole state again.
 - The preview waits up to 2 seconds for its port, so one started right after another was closed no longer says that it's taken.
 - The preview says only once, and not on the page, that a client is too big when your `package.json` has a script that packs it.
 - The preview gives every `?room=` name its own room. One with a colon, a space or another such character opened the default room.

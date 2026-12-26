@@ -9,7 +9,7 @@ import { upperFor } from "./feed.js";
 import type { Hello } from "./link.js";
 import { Window } from "./pace.js";
 import type { FromApp, PreviewAppConfig, SdkPages, ToApp } from "./previewapp.js";
-import { byteRecord, inputData, keyOf, outcomeOf, RoomLog, SERVER_LIMITS, type AppFrame, type MatchOutcome } from "./roomside.js";
+import { byteRecord, inputData, keyOf, kindOf, outcomeOf, RoomLog, SERVER_LIMITS, type AppFrame, type MatchOutcome } from "./roomside.js";
 import { fnv } from "./world/codec.js";
 import type { PageSocket } from "./socket.js";
 import { list, REAL_CLOCK, record, str } from "./util.js";
@@ -160,6 +160,8 @@ class PreviewRoom {
   private open = false;
   private live = false;
   private lived = false;
+  private turn = 0;
+  private begun = false;
 
   constructor(
     readonly key: string,
@@ -212,8 +214,15 @@ class PreviewRoom {
     const again = this.lived ? this.log.resume() : {};
     const frame = { t: "open", k: this.key, locale: DEFAULT_LANGUAGE, started: this.started, match: this.match, players, o: this.values, ...(this.lateJoin ? {} : { lj: 0 }), ...again };
     for (const seat of this.seats.values()) this.dress(seat);
-    this.app.post({ t: "frame", frame, query: this.search, crowd: [...this.seats.values()].filter((seat) => !seat.tab).map((seat) => seat.sid) });
+    this.begun = false;
+    this.turn = this.app.nextTurn();
+    this.app.post({ t: "frame", frame, turn: this.turn, query: this.search, crowd: [...this.seats.values()].filter((seat) => !seat.tab).map((seat) => seat.sid) });
     if (this.lived && this.log.kept) this.app.post({ t: "bytes", kind: "k", k: this.key, body: this.log.kept });
+  }
+
+  answers(turn: number | null = null): boolean {
+    if (turn === this.turn) this.begun = true;
+    return this.begun;
   }
 
   opened(values: Record<string, unknown>): void {
@@ -302,7 +311,15 @@ class PreviewRoom {
   }
 
   read(frame: string | Uint8Array): void {
-    const took = this.log.take(frame);
+    let took: AppFrame | null;
+    try {
+      took = this.log.take(frame);
+    } catch (e) {
+      const view = kindOf(frame) === "v";
+      console.error(`[preview] an update of ${view ? "a view" : "game.state"} didn't fit what room ${this.key} has, so your process sends all of it again: ${e instanceof Error ? e.message : String(e)}`);
+      this.app.post({ t: "frame", frame: { t: "drop", k: this.key, kind: view ? "view" : "state", reason: "resync" } });
+      return;
+    }
     if (took) this.took(took);
   }
 
@@ -627,6 +644,7 @@ export class PreviewApp {
   private readonly missed = new Set<string>();
   private saving: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private turns = 0;
   private failed = false;
   private waiting: ReturnType<typeof setInterval> | null = null;
   private stopping = false;
@@ -683,6 +701,15 @@ export class PreviewApp {
   free(user: number, except: PreviewRoom | null): boolean {
     for (const room of this.rooms.values()) if (room !== except && room.has(user)) return false;
     return true;
+  }
+
+  nextTurn(): number {
+    return ++this.turns;
+  }
+
+  private answering(key: string): PreviewRoom | undefined {
+    const room = this.rooms.get(key);
+    return room?.answers() ? room : undefined;
   }
 
   empty(room: PreviewRoom): void {
@@ -844,24 +871,27 @@ export class PreviewApp {
         this.failed = false;
         for (const room of this.rooms.values()) room.begin();
         return;
+      case "begun":
+        this.rooms.get(message.k)?.answers(message.turn);
+        return;
       case "opened":
-        this.rooms.get(message.k)?.opened(message.options);
+        this.answering(message.k)?.opened(message.options);
         return;
       case "broke":
-        this.rooms.get(message.k)?.broke();
+        this.answering(message.k)?.broke();
         return;
       case "options":
-        this.rooms.get(message.k)?.changed(message.options);
+        this.answering(message.k)?.changed(message.options);
         return;
       case "refused":
-        this.rooms.get(message.k)?.refused(message.sid, message.why);
+        this.answering(message.k)?.refused(message.sid, message.why);
         return;
       case "frame": {
-        this.rooms.get(keyOf(message.frame))?.read(message.frame);
+        this.answering(keyOf(message.frame))?.read(message.frame);
         return;
       }
       case "ask":
-        this.post({ t: "reply", id: message.id, reply: this.rooms.get(str(message.body.k))?.asked(message.what, message.body) ?? { ok: false, reason: "room" } });
+        this.post({ t: "reply", id: message.id, reply: this.answering(str(message.body.k))?.asked(message.what, message.body) ?? { ok: false, reason: "room" } });
         return;
       case "client":
         if (this.refused === message.why) return;

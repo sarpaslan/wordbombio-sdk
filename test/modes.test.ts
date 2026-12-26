@@ -18,6 +18,13 @@ const PAD = "x".repeat(100);
 const HASH = "f".repeat(32);
 const TICK = 100;
 
+const seeded = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let n = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  n = (n + Math.imul(n ^ (n >>> 7), 61 | n)) ^ n;
+  return ((n ^ (n >>> 14)) >>> 0) / 4294967296;
+};
+
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 type Shape = Record<string, unknown>;
@@ -566,6 +573,85 @@ describe("HostedGame", () => {
     t.mock.timers.tick(TICK);
     assert.deepEqual(net.frames("state"), [{ k: "K1", f: { pad: PAD, a: 2 } }], "quota is answered with a whole state to compact");
     assert.deepEqual(errors, []);
+  });
+
+  it("never sends an update that doesn't fit, whatever a game does to its state between refusals, reconnects and rejoins", async (t) => {
+    const { net, errors, open } = await setup(t);
+    const random = seeded(20261226);
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)] as T;
+    const sids = ["s1", "s2", "s3"];
+    let held: unknown;
+    let gap = false;
+    let refusing = true;
+    let wrong = 0;
+    const hear = (): void => {
+      for (const { f, p } of net.frames("state")) {
+        const refused = refusing && random() < 0.15;
+        if (refused || (p && (held === undefined || gap))) {
+          gap = true;
+          net.push("drop", { k: "K1", kind: "state", reason: refused ? pick(["busy", "limited", "resync"]) : "resync" });
+          continue;
+        }
+        try {
+          held = f ?? applyPatch(held, p as Patch[]);
+          gap = false;
+        } catch {
+          wrong++;
+        }
+      }
+      net.clear();
+    };
+    let game = open({ started: true, match: 1 });
+    let party: Shape = {};
+    const acts: Array<() => void> = [
+      () => void (game.state = { phase: "title", world: null }),
+      () => void (game.state.party = party = {}),
+      () => void (party[pick(sids)] = { hp: 20, bag: [1, 2] }),
+      () => void (party[pick(sids)] = undefined),
+      () => void delete party[pick(sids)],
+      () => {
+        const card = party[pick(sids)] as { hp: number; bag: unknown } | undefined;
+        if (!card) return;
+        card.hp = Math.floor(random() * 20);
+        card.bag = pick<unknown>([[1], [1, 2, 3], null, { n: 1 }]);
+      },
+      () => void Object.assign(game.state, { phase: "play", world: pick<unknown>([null, undefined, { seed: random() }]), party: (party = { ...party }) }),
+      () => void delete game.state.party,
+      () => {
+        net.push("leave", { k: "K1", s: "s2" });
+        net.push("join", { k: "K1", p: BOB });
+      },
+    ];
+    const pass = (): void => {
+      t.mock.timers.tick(TICK);
+      hear();
+    };
+    for (let round = 0; round < 60; round++) {
+      for (let i = 0; i < 40; i++) {
+        for (let n = random() * 4; n > 0; n--) pick(acts)();
+        if (random() < 0.7) pass();
+      }
+      if (round % 3 === 0) {
+        await reconnect(t, net);
+        net.clear();
+        gap = false;
+        net.push("open", { k: "K1", locale: "en-US", started: true, match: 1, players: [ANN, BOB], resume: true, state: { f: held } });
+      } else if (round % 3 === 1) {
+        pass();
+        net.push("close", { k: "K1" });
+        net.clear();
+        held = undefined;
+        gap = false;
+        game = open({ started: true, match: 1 });
+        party = {};
+      }
+      refusing = false;
+      for (let i = 0; i < 60; i++) pass();
+      refusing = true;
+      assert.deepEqual(held ?? {}, JSON.parse(JSON.stringify(game.state)), `round ${round}`);
+      assert.equal(wrong, 0);
+    }
+    assert.ok(errors.every(isCode("RATE_LIMITED", /goes out whole/)), String(errors[0]));
   });
 
   it("warns when the storage quota keeps refusing a game's updates", async (t) => {

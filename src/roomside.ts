@@ -105,9 +105,16 @@ export function byteParts(body: Uint8Array): BytePart[] {
   return out;
 }
 
+function headOf(frame: string | Uint8Array): string[] {
+  return (typeof frame === "string" ? frame.slice(0, frame.indexOf("\n")) : Buffer.from(frame.subarray(0, frame.indexOf(LF))).toString()).split(" ");
+}
+
+export function kindOf(frame: string | Uint8Array): string {
+  return headOf(frame)[0] ?? "";
+}
+
 export function keyOf(frame: string | Uint8Array): string {
-  const head = typeof frame === "string" ? frame.slice(0, frame.indexOf("\n")) : Buffer.from(frame.subarray(0, frame.indexOf(LF))).toString();
-  return head.split(" ")[1] ?? "";
+  return headOf(frame)[1] ?? "";
 }
 
 export class RoomLog {

@@ -77,7 +77,7 @@ class Tab {
   }
 
   async sees(t: string, fits: (m: Message) => unknown): Promise<Message> {
-    for (let i = 0; i < 400; i++) {
+    for (let i = 0; i < 1500; i++) {
       const last = this.last(t);
       if (last.t && fits(last)) return last;
       await settle(10);
@@ -421,6 +421,34 @@ describe("preview --mode", () => {
       await b.sees("state", (m) => m.v.n === 3);
       a.close();
       b.close();
+    } finally {
+      await at.close();
+    }
+  });
+
+  it("keeps the updates of a room that was left out of the one opened under its name right after", async (t) => {
+    const errors = t.mock.method(console, "error", () => {});
+    await writeFile(
+      file("busy.mjs"),
+      `export default (game) => {
+        game.state = { phase: "title", world: null };
+        game.state.party = {};
+        let n = 0;
+        game.on("join", ({ player }) => { game.state.party[player.sid] = { hp: 20 }; game.view(player.sid).n = 1; });
+        const beat = () => { n++; for (const card of Object.values(game.state.party)) card.hp = n; for (const sid of game.players.keys()) game.view(sid).n = n; game.flush(); const until = performance.now() + 4; while (performance.now() < until); };
+        game.every(5, beat);
+      };`,
+    );
+    const at = await startPreview({ dir: file("client"), port: 0, mode: file("busy.mjs"), watch: false });
+    try {
+      for (let i = 0; i < 25; i++) {
+        const tab = await Tab.open(at, "", "", "init");
+        const { v } = await tab.sees("state", (m) => m.v?.party?.[tab.sid]);
+        assert.deepEqual(Object.keys(v.party), [tab.sid]);
+        assert.ok(v.party[tab.sid].hp <= 200, "the state is of the room before");
+        tab.close();
+      }
+      assert.deepEqual(errors.mock.calls.map((c) => c.arguments), []);
     } finally {
       await at.close();
     }
