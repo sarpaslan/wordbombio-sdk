@@ -16,7 +16,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ### Changed
 
-- A burst of more than 60 `wb.send` and `wb.submit` messages at once waits in line, up to 60 of them, instead of being lost, and both return false when nothing was sent. The console and `createTestGame` say once for each name when it goes over 60 a second. In real rooms it starts with the next version of Word Bomb's page runtime.
+- A burst of more than 60 `wb.send` and `wb.submit` messages at once waits in line, up to 60 of them, instead of being lost, and both return `false` when one is refused (nothing otherwise). The console and `createTestGame` say once for each name when it goes over 60 a second. In real rooms it starts with the next version of Word Bomb's page runtime.
 - A page that misses frames of the world gets only those again. Before, it asked for the whole world, at most every 2 seconds, and one lost piece of a big world meant starting over, so on a bad line players could wait many seconds or for ever.
 - `authority: "player"`: `world.set` sends the owner only the keys it names. Before, every `set` pulled the player back by their lag and reset their `own` fields, and a `set` every tick froze them for everyone. A world with such a kind that 5.18 or older kept for a restart starts fresh the first time, and players with its page still open are told to reload.
 - `limit` of a kind gets a fourth argument, the seconds since the last position your process took.

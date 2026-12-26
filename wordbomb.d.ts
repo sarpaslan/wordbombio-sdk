@@ -192,8 +192,8 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   languageName(code: string): string;
   direction(code?: string): "ltr" | "rtl";
   now(): number;
-  send(name: string, data?: unknown): boolean;
-  submit(word: string, data?: unknown): boolean;
+  send(name: string, data?: unknown): false | undefined;
+  submit(word: string, data?: unknown): false | undefined;
   sendBytes(data: ArrayBuffer | Uint8Array): boolean;
   world<D = unknown>(def: import("@wordbombio/sdk/world").WorldDef<D>, options?: { lag?: number }): Promise<import("@wordbombio/sdk/world").ClientWorld<D>>;
   asset(name: string): Promise<ArrayBuffer>;

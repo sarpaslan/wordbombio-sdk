@@ -549,6 +549,7 @@ const sentAt = [];
 const line = [];
 const overTold = new Set();
 let lineFrom = 0;
+let drainedAt = -Infinity;
 let lineTimer = null;
 const sendRoom = (ms, now) => {
   while (sentAt.length && now - sentAt[0] >= 1100) sentAt.shift();
@@ -560,25 +561,26 @@ const drainLine = () => {
     sentAt.push(now);
     line.shift()();
   }
+  drainedAt = now;
   lineTimer = line.length ? setTimeout(drainLine, Math.max(1, sentAt[sentAt.length - SEND_MAX] + 1100 - now)) : null;
 };
 const inLine = (name, go) => {
   const now = performance.now();
-  const fits = sendRoom(980, now);
+  if (!line.length && now - drainedAt >= 1100) lineFrom = 0;
+  const fits = sendRoom(lineFrom ? 1100 : 980, now);
   if (!fits && !overTold.has(name)) {
     overTold.add(name);
     console.warn("wb: " + name + " went over " + SEND_MAX + " messages a second, words included, and a room drops what's over. Only a burst waits its turn, up to " + SEND_MAX + " messages, and past that nothing is sent and the call returns false. Send what belongs together in one message.");
   }
-  if (!line.length && (fits || sendRoom(300, now))) {
+  if (!line.length && (fits || (!lineFrom && sendRoom(100, now)))) {
     sentAt.push(now);
     go();
-    return true;
+    return;
   }
-  if (line.length >= SEND_MAX || (line.length && now - lineFrom > 3000)) return false;
-  if (!line.length) lineFrom = now;
+  if (line.length >= SEND_MAX || (lineFrom && now - lineFrom > 3000)) return false;
+  if (!lineFrom) lineFrom = now;
   line.push(go);
-  lineTimer ??= setTimeout(drainLine, Math.max(1, sentAt[sentAt.length - SEND_MAX] + 1100 - now));
-  return true;
+  if (!lineTimer) lineTimer = setTimeout(drainLine, Math.max(1, sentAt[sentAt.length - SEND_MAX] + 1100 - now));
 };
 const bytesOf = (data) => {
   const tag = Object.prototype.toString.call(data);
@@ -650,7 +652,7 @@ const wb = {
   },
   submit(raw, data) {
     const word = String(raw ?? "").trim();
-    if (!word) return false;
+    if (!word) return;
     if (word.length > 64) throw new RangeError("words are at most 64 characters");
     if (UNSENDABLE.test(word)) throw new TypeError("words can't hold control, bidi or unpaired surrogate characters");
     checkData(data);
