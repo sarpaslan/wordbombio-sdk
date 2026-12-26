@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { request } from "node:http";
 import { connect } from "node:net";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex } from "node:stream";
@@ -382,6 +382,46 @@ describe("preview --mode", () => {
         await at.close();
       }
     }
+  });
+
+  it("fires leave for the last player before it closes the room", async (t) => {
+    const out = file("left.txt");
+    await writeFile(file("last.mjs"), `import { appendFileSync } from "node:fs"; export default (game) => { for (const name of ["leave", "close"]) game.on(name, (e) => appendFileSync(${JSON.stringify(out)}, name + (e.player?.sid ?? "") + " ")); };`);
+    const at = await startPreview({ dir: file("client"), port: 0, mode: file("last.mjs") });
+    t.after(() => at.close());
+    const a = await Tab.open(at, "");
+    const b = await Tab.open(at, "");
+    a.close();
+    b.close();
+    let said = "";
+    for (let i = 0; i < 300 && !said.includes("close"); i++) {
+      await settle(20);
+      said = await readFile(out, "utf8").catch(() => "");
+    }
+    assert.equal(said, "leaves1 leaves2 close ");
+  });
+
+  it("says once that a client has to be packed, and that a client is newer than its process", async (t) => {
+    const told: string[] = [];
+    for (const name of ["log", "error"] as const) t.mock.method(console, name, (...args: unknown[]) => void told.push(args.join(" ")));
+    await mkdir(file("loose/src/tiles"), { recursive: true });
+    await writeFile(file("loose/package.json"), JSON.stringify({ scripts: { pack: "x" } }));
+    await writeFile(file("loose/src/index.html"), "<body></body>");
+    await writeFile(file("loose/mode.mjs"), "export default () => {};");
+    await Promise.all(Array.from({ length: 310 }, (_, i) => writeFile(file(`loose/src/tiles/t${i}.txt`), "x")));
+    const at = await startPreview({ dir: file("loose/src"), port: 0, mode: file("loose/mode.mjs"), watch: false });
+    t.after(() => at.close());
+    const a = await Tab.open(at, "");
+    for (let i = 0; i < 300 && !told.length; i++) await settle(20);
+    assert.equal(a.last("room").refusal, "");
+    assert.equal(told.length, 1);
+    assert.match(told[0] ?? "", /"pack" script .* 311 files/);
+    await fetch(at.url);
+    assert.equal(told.length, 1);
+    await writeFile(file("loose/src/index.html"), "<body>2</body>");
+    for (let i = 0; i < 2; i++) await fetch(at.url);
+    assert.equal(told.length, 2);
+    assert.match(told[1] ?? "", /still runs the code from \d\d:\d\d/);
   });
 
   it("lets only its own pages into a room", async () => {

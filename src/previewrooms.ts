@@ -289,12 +289,12 @@ class PreviewRoom {
     if (!seat) return;
     this.seats.delete(seat.sid);
     this.log.views.delete(seat.sid);
+    this.toApp({ t: "leave", s: seat.sid });
     if (!this.tabs.size) {
       this.toApp({ t: "close" });
       this.app.empty(this);
       return;
     }
-    this.toApp({ t: "leave", s: seat.sid });
     this.tellPlayers();
     this.emptied();
     this.tellRoom();
@@ -508,6 +508,18 @@ const signOf = (path: string): string => {
   }
 };
 
+const TOO_MUCH = /limit is \d|over \d+ MB/;
+
+function packScript(dir: string): string {
+  for (let at = dir; ; at = dirname(at)) {
+    try {
+      const { scripts } = record(JSON.parse(readFileSync(join(at, "package.json"), "utf8")));
+      return Object.keys(record(scripts)).find((name) => /^(pack|bundle|build)(:|$)/.test(name)) ?? "";
+    } catch {}
+    if (dirname(at) === at) return "";
+  }
+}
+
 const sameBytes = (a: Uint8Array | null, b: Uint8Array | null): boolean => (a && b ? Buffer.compare(a, b) === 0 : a === b);
 
 class Saves {
@@ -553,6 +565,10 @@ export class PreviewApp {
   private readonly watchers = new Map<string, FSWatcher>();
   private readonly deep: string[] = [];
   refusal = "";
+  private refused = "";
+  private softly = false;
+  private aged = false;
+  private ranAt = 0;
   private rebuilding: ReturnType<typeof setTimeout> | null = null;
   private readonly uses = new Map<string, string>();
   private readonly saves = new Saves();
@@ -623,6 +639,23 @@ export class PreviewApp {
     this.reload([tab]);
   }
 
+  served(path: string): void {
+    if (this.options.watch || this.aged || (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0) <= this.ranAt) return;
+    this.aged = true;
+    console.log(`[preview] files of your client changed, and with --no-watch your mode's process still runs the code from ${new Date(this.ranAt).toTimeString().slice(0, 5)}. Start the preview again to change both`);
+  }
+
+  private refuses(why: string): string {
+    const script = why && TOO_MUCH.test(why) ? packScript(this.options.dir) : "";
+    if (!script) {
+      if (why) console.error(`[preview] INVALID: a room would refuse this client, because ${why}`);
+      return why;
+    }
+    if (!this.softly) console.log(`[preview] a room takes your client once your "${script}" script has packed it, not as it is here: ${why}`);
+    this.softly = true;
+    return "";
+  }
+
   private moved(): boolean {
     return [...this.uses].some(([path, sign]) => signOf(path) !== sign);
   }
@@ -683,6 +716,8 @@ export class PreviewApp {
     if (this.closed) return;
     this.turn();
     this.runs++;
+    this.ranAt = Date.now();
+    this.aged = false;
     this.uses.clear();
     this.uses.set(this.options.file, signOf(this.options.file));
     this.watch(dirname(this.options.file), false);
@@ -752,8 +787,9 @@ export class PreviewApp {
         this.post({ t: "reply", id: message.id, reply: this.rooms.get(str(message.body.k))?.asked(message.what, message.body) ?? { ok: false, reason: "room" } });
         return;
       case "client":
-        if (this.refusal === message.why) return;
-        this.refusal = message.why;
+        if (this.refused === message.why) return;
+        this.refused = message.why;
+        this.refusal = this.refuses(message.why);
         for (const room of this.rooms.values()) room.tellRoom();
         return;
       case "uses":
@@ -862,7 +898,7 @@ export class PreviewApp {
       const missed = [...this.missed];
       this.touched.clear();
       this.missed.clear();
-      const client = missed.some((p) => inside(this.options.dir, p) || inside(p, this.options.dir)) || saved.some((p) => inside(this.options.dir, p) && !hidden(relative(this.options.dir, p)));
+      const client = missed.some((p) => inside(this.options.dir, p)) || saved.some((p) => inside(this.options.dir, p) && !hidden(relative(this.options.dir, p)));
       const own = (missed.length > 0 && this.moved()) || missed.some((p) => this.options.watched.some((path) => inside(path, p))) || saved.some((p) => [...this.uses.keys(), ...this.options.watched].some((path) => inside(path, p)));
       if (client) this.reload();
       if (own) this.restart();

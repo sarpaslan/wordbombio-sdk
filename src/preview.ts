@@ -1212,6 +1212,7 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     const ext = extname(file).toLowerCase();
     const type = TYPES[ext] ?? "application/octet-stream";
     const body = await readFile(file);
+    app?.served(file);
     if (ext === ".html" || ext === ".htm") return send(res, 200, type, injectRuntime(body.toString("utf8"), same));
     return send(res, 200, type, body);
   };

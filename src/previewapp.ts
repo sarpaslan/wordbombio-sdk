@@ -234,22 +234,17 @@ async function run(config: PreviewAppConfig): Promise<void> {
   const link = new PreviewLink();
   const queries = new Map<string, string>();
   let changed = (): void => {};
-  let told = "";
   let crowds: Crowds | null = null;
   let options: ModeOptions | null = null;
   const publish = async (dir: string, world: boolean, files: ModeDef["files"] | null): Promise<string> => {
-    let text = "";
     let why = "";
     try {
       const extra = await extraFiles(files);
       await packBundle(dir, [...(await sdkFiles(dir, extra, world ? worldHalf : null, wireHalf)), ...extra]);
     } catch (e) {
-      text = textOf(e);
       why = e instanceof Error ? e.message : String(e);
-      if (text !== told) failed(invalid("a room would refuse this client, because", why));
     }
     post({ t: "client", why });
-    told = text;
     return "preview";
   };
   const games = new HostedGames({ link, failed, publish, watch: (_dir, fn) => ((changed = fn), () => {}) });
