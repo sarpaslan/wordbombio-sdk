@@ -425,10 +425,10 @@ describe("preview --mode", () => {
     }
   });
 
-  it("fires leave for the last player before it closes the room", async (t) => {
-    const out = file("left.txt");
-    await writeFile(file("last.mjs"), `import { appendFileSync } from "node:fs"; export default (game) => { for (const name of ["leave", "close"]) game.on(name, (e) => appendFileSync(${JSON.stringify(out)}, name + (e.player?.sid ?? "") + " ")); };`);
-    const at = await startPreview({ dir: file("client"), port: 0, mode: file("last.mjs") });
+  for (const players of [0, 3]) it(`fires leave for everybody before it closes the room, with ${players} simulated players`, async (t) => {
+    const out = file(`left${players}.txt`);
+    await writeFile(file("last.mjs"), `import { appendFileSync } from "node:fs"; export default (game) => { for (const p of game.players.keys()) appendFileSync(${JSON.stringify(out)}, "join" + p + " "); for (const name of ["join", "leave", "close"]) game.on(name, (e) => appendFileSync(${JSON.stringify(out)}, name + (e.player?.sid ?? "") + " ")); };`);
+    const at = await startPreview({ dir: file("client"), port: 0, mode: file("last.mjs"), ...(players && { players }) });
     t.after(() => at.close());
     const a = await Tab.open(at, "");
     const b = await Tab.open(at, "");
@@ -439,7 +439,11 @@ describe("preview --mode", () => {
       await settle(20);
       said = await readFile(out, "utf8").catch(() => "");
     }
-    assert.equal(said, "leaves1 leaves2 close ");
+    const told = said.trim().split(" ");
+    assert.equal(told.pop(), "close");
+    const names = (what: string) => told.filter((s) => s.startsWith(what)).map((s) => s.slice(what.length)).sort();
+    assert.deepEqual(names("leave"), [...new Set(names("join"))], said);
+    assert.ok(names("leave").length >= Math.max(2, players), said);
   });
 
   it("says once that a client has to be packed, and that a client is newer than its process", async (t) => {

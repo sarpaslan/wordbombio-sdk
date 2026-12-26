@@ -330,6 +330,7 @@ class PreviewRoom {
     this.log.views.delete(seat.sid);
     this.toApp({ t: "leave", s: seat.sid });
     if (!this.tabs.size && !this.standing) {
+      for (const sid of this.seats.keys()) this.toApp({ t: "leave", s: sid });
       this.toApp({ t: "close" });
       this.app.empty(this);
       return;
@@ -783,7 +784,7 @@ export class PreviewApp {
     const script = new URL(import.meta.url.endsWith(".ts") ? "./previewapp.ts" : "./previewapp.js", import.meta.url);
     const { file, dir, lag, still } = this.options;
     const config: PreviewAppConfig = { file, dir, lag, still };
-    const child = fork(fileURLToPath(script), [JSON.stringify(config)], { serialization: "advanced", windowsHide: true, execArgv: [...process.execArgv, ...this.typescript()] });
+    const child = fork(fileURLToPath(script), [JSON.stringify(config)], { serialization: "advanced", windowsHide: true, execArgv: [...process.execArgv.filter((arg) => !arg.startsWith("--test")), ...this.typescript()] });
     this.child = child;
     child.on("message", (message) => {
       if (this.child === child) this.hear(message as FromApp);
