@@ -27,6 +27,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 ### Fixed
 
 - A player who stood still could stay in the old place when the correction was lost twice.
+- A player put on something your process made at the same moment no longer flashes far away on the others' screens.
 - The preview: a page opened after `@wordbombio/sdk` or your world definition had changed under a running preview never got its world. It now gets the SDK files your process runs, and a definition that differs starts your process again or reloads the page, once.
 - A client uploaded while your process runs always holds the SDK files that process started with, also when the package on disk was updated since.
 - The preview notices when hundreds of files change at once. Windows then doesn't say which ones, and it could miss them all.

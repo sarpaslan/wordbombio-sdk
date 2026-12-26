@@ -847,4 +847,30 @@ describe("a player the app moves", () => {
       }
     }
   });
+
+  it("stays where it is on every screen when it's put on something made at the same moment", () => {
+    for (const authority of ["player", "app"] as const) {
+      const base = field(authority);
+      const ride: WorldDef = { ...base, kinds: { ...base.kinds, raft: { fields: {} } } };
+      for (const lag of [0, 60, 150]) {
+        for (let phase = 0; phase < 70; phase += 14) {
+          const net = new Net<unknown>(ride, { frames: 1000, seed: phase + 1 });
+          net.add("a", { lag, jitter: 6 });
+          net.add("b", { lag, jitter: 6 });
+          const hero = net.host?.spawn("hero", { owner: "a", x: 501, z: 302, hp: 9 });
+          assert.ok(hero);
+          net.advance(3000 + phase);
+          const raft = net.host?.spawn("raft", { x: 500, z: 300 });
+          net.host?.set(hero, { parent: raft?.id ?? null, x: 1, z: 2 });
+          for (let i = 0; i < 60; i++) {
+            net.advance(16);
+            for (const sid of ["a", "b"]) {
+              const e = net.peer(sid).world.get(hero.id);
+              assert.ok(e && near(e.x, 501, 0.1) && near(e.z, 302, 0.1), `${authority}, ${lag} ms: ${sid} sees ${e?.x}, ${e?.z}`);
+            }
+          }
+        }
+      }
+    }
+  });
 });

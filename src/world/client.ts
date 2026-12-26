@@ -761,6 +761,11 @@ class Client<D> implements ClientWorld<D> {
   private between(from: number | null, to: number | null): Point {
     const a = from !== null ? this.ents.get(from) : undefined;
     const b = to !== null ? this.ents.get(to) : undefined;
+    if (b && b.drawn === -1) {
+      const vals = this.vals.slice();
+      this.place(b, this.port.now(), 0, --this.placeId);
+      this.vals.set(vals);
+    }
     const d = this.gap;
     d.x = (a ? a.wx : 0) - (b ? b.wx : 0);
     d.y = (a ? a.wy : 0) - (b ? b.wy : 0);

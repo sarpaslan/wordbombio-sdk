@@ -2140,8 +2140,8 @@ class Host<D> implements HostWorld<D> {
     if (count) {
       w.u8(S_REC);
       w.varint(count);
-      for (const r of rec) this.writeRec(w, r, false, T);
       for (const r of full) this.writeRec(w, r, true, T);
+      for (const r of rec) this.writeRec(w, r, false, T);
       for (const e of about) this.writeAbout(w, e, T);
     }
     if (this.dataDirty) this.writeData(w);
