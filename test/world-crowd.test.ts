@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { createTestGame } from "../src/testing.js";
 import { hostWorld, joinWorld, type ClientWorld, type Ent, type HostPort, type HostWorld, type WorldDef } from "../src/world/index.js";
 
 const REACH = 40;
@@ -341,13 +342,70 @@ describe("crowds in a shared world", () => {
       },
     };
     const n = net(() => false, () => false, undefined, shape);
-    crowd(n, () => ({}));
+    const ids = crowd(n, (i) => ({ act: i % 3 ? 1 : 0 }));
     const page = n.pages.get("me");
     n.run(5000);
     const before = page?.stats.fixes ?? 0;
     let turn = 0;
-    n.run(12_000, () => page?.input.set("move", { x: Math.sin(turn++ / 40), y: Math.cos(turn / 40) }));
+    n.run(12_000, () => {
+      page?.input.set("move", { x: Math.sin(turn++ / 40), y: Math.cos(turn / 40) });
+      const id = ids[(turn * 7) % ids.length] ?? 0;
+      if (turn % 5 === 0) n.host.set(id, { act: n.host.get(id)?.act ? 0 : 1 });
+    });
     assert.equal((page?.stats.fixes ?? Infinity) - before, 0);
     n.host.dispose();
+  });
+
+  it("lets a step find and hit what stands still in a crowd, however long ago it slowed down", () => {
+    const shape: WorldDef = {
+      axes: "xz",
+      size: 5000,
+      rate: 15,
+      input: { move: "stick", shoot: "button" },
+      kinds: {
+        hero: {
+          near: REACH,
+          step(me, input, w) {
+            if (!input.shoot) return;
+            me.x += 0.5;
+            w.each("dummy", (dummy) => {
+              me.x += 0.5;
+              dummy.hp = Number(dummy.hp) - 1;
+            });
+          },
+        },
+        dummy: { near: REACH, fields: { hp: "int" } },
+        crab: {
+          near: REACH,
+          awake: true,
+          tick(me, w) {
+            const turn = (w.tick + me.id * 7) / 20;
+            me.x += w.kit.cos(turn) * 3 * w.dt;
+            me.z += w.kit.sin(turn) * 3 * w.dt;
+          },
+        },
+      },
+    };
+    const t = createTestGame(
+      (game) => {
+        game.world.spawn("dummy", { z: 30, hp: 1000 });
+        for (let i = 0; i < 200; i++) game.world.spawn("crab", { x: Math.cos(i * 2.4) * (3 + i / 6), z: Math.sin(i * 2.4) * (3 + i / 6) });
+        game.on("join", ({ player }) => game.world.spawn("hero", { owner: player.sid }));
+      },
+      { shared: true, started: true, world: shape, players: [{ name: "Ann" }] },
+    );
+    const page = t.client("s1").world;
+    t.advance(12_000);
+    for (let i = 0; i < 10; i++) {
+      page.input.set("shoot", true);
+      t.advance(100);
+      page.input.set("shoot", false);
+      t.advance(200);
+    }
+    t.advance(1000);
+    const hp = Number(t.game.world.all("dummy")[0]?.hp);
+    assert.ok(hp <= 990, `the dummy has ${hp} hp`);
+    assert.equal(page.stats.fixes, 0);
+    t.close();
   });
 });

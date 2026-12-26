@@ -3129,7 +3129,7 @@ class Host<D> implements HostWorld<D> {
         late ||= other;
         continue;
       }
-      if (tier.ready && (other || (o.urgent === crowd.turn && (e.force || e.cues || e.about)))) this.pushTrail(crowd, e, tier.trail, T);
+      if (!tier.ready || other || (o.urgent === crowd.turn && (e.force || e.cues || e.about))) this.pushTrail(crowd, e, tier.trail, T);
       keepBase(sheet, row, tier.q, tier.f);
       tier.parent = parent;
       tier.ready = true;
