@@ -117,6 +117,7 @@ const OWN_EXTRA = 4;
 const ECHO_MS = 1000;
 const ECHO_MAX = 16000;
 const FIX_MS = 1000;
+const dueIn = (tries: number): number => FIX_MS * 2 ** Math.min(tries + 1, 4);
 const REACH_MS = 5000;
 const CALM_MS = 10000;
 const PART = 1.5;
@@ -138,7 +139,7 @@ interface Sum {
 interface Unsure {
   gen: number;
   at: number;
-  again: boolean;
+  tries: number;
 }
 
 interface Owe {
@@ -1229,15 +1230,15 @@ class Host<D> implements HostWorld<D> {
 
   private remindAt(p: Player): number {
     let at = Infinity;
-    for (const due of p.unsure.values()) if (!due.again) at = Math.min(at, due.at + 2 * FIX_MS);
+    for (const due of p.unsure.values()) at = Math.min(at, due.at + dueIn(due.tries));
     for (const e of p.ents) if (e.owe?.sent.size) at = Math.min(at, e.owe.at + 2 * FIX_MS);
     return at;
   }
 
   private remind(p: Player, now: number): void {
     for (const [e, due] of p.unsure) {
-      if (due.again || now < due.at + 2 * FIX_MS) continue;
-      due.again = true;
+      if (now < due.at + dueIn(due.tries)) continue;
+      due.at = now;
       this.refix(p, e);
     }
     for (const e of p.ents) if (e.owe?.sent.size && now >= e.owe.at + 2 * FIX_MS) this.repeat(e, e.owe, now);
@@ -2375,7 +2376,7 @@ class Host<D> implements HostWorld<D> {
     }
     p.gen = gen;
     const due = e.again ? p.unsure.get(e) : undefined;
-    p.unsure.set(e, { gen: due ? due.gen : gen, at: this.port.now(), again: due !== undefined });
+    p.unsure.set(e, { gen: due ? due.gen : gen, at: this.port.now(), tries: due ? due.tries + 1 : 0 });
     e.again = false;
     e.fixDue = false;
   }
@@ -2443,11 +2444,11 @@ class Host<D> implements HostWorld<D> {
     p.syncTick = T;
     for (const due of p.unsure.values()) {
       due.at = p.syncAt;
-      due.again = true;
+      due.tries = Math.max(due.tries, 1);
     }
     for (const { e, owe, gen } of told) if (!regive.includes(e.id)) this.owed(e, owe, gen);
     for (const e of moved) {
-      p.unsure.set(e, { gen, at: p.syncAt, again: true });
+      p.unsure.set(e, { gen, at: p.syncAt, tries: 1 });
       e.fixDue = e.again = false;
     }
     p.heard = p.syncAt;

@@ -199,6 +199,7 @@ export interface ClientEvents {
   undo: ClientCue;
   add: WorldEntity;
   remove: WorldEntity;
+  moved: { entity: WorldEntity; x: number; y: number; z: number };
   bytes: Uint8Array;
   sync: { tick: number };
   mismatch: { reason: string };

@@ -264,6 +264,7 @@ class Client<D> implements ClientWorld<D> {
   private lastN = 0;
   private seen = -Infinity;
   private gen = 0;
+  private readonly carried = new Set<CEnt>();
   private ack = -Infinity;
   private ct = -Infinity;
   private acc = 0;
@@ -580,7 +581,8 @@ class Client<D> implements ClientWorld<D> {
     const n = data[1] ?? 0;
     for (const frame of late) {
       const gap = ((frame[1] ?? 0) - n) & 255;
-      if (gap > 0 && gap < 128) this.delta(frame);
+      const since = ((((frame[2] ?? 0) << 8) | (frame[3] ?? 0)) - this.syncTick) & 0xffff;
+      if (gap > 0 && gap < 128 && since < 0x8000) this.delta(frame);
     }
   }
 
@@ -1369,6 +1371,7 @@ class Client<D> implements ClientWorld<D> {
     const ez = (before[2] ?? 0) - (after[2] ?? 0);
     const gap = Math.max(Math.abs(ex), Math.abs(ey), Math.abs(ez));
     if (!quiet && gap > this.spec.unit) this.stats.corrections++;
+    if (ready && (me.parent !== was || gap > (k.authority === "player" ? this.spec.unit : k.snap))) this.carried.add(c);
     if (me.parent !== was) this.swapped(c);
     else if (ready && gap <= k.snap) {
       c.err[0] = ex;
@@ -1376,6 +1379,30 @@ class Client<D> implements ClientWorld<D> {
       c.err[2] = ez;
     }
   }
+
+  private tellMoved(): void {
+    const all = [...this.carried];
+    this.carried.clear();
+    for (const c of all) {
+      if (!c.me || this.ents.get(c.id) !== c) continue;
+      const at = positionOf(c.me, { x: 0, y: 0, z: 0 }, this.latest);
+      this.bus.emit("moved", { entity: c.out, x: at.x, y: at.y, z: at.z });
+    }
+  }
+
+  private readonly latest = (id: number): Ent | null => {
+    const c = this.ents.get(id);
+    if (!c || c.me) return c?.me ?? null;
+    const k = c.kind;
+    const e = makeEnt(k, c.id, c.owner, c.parent);
+    const i = c.raw.n - 1;
+    if (i >= 0) {
+      for (let j = 0; j < k.size && j < 3 + k.fields.length; j++) e[k.keys[j] ?? ""] = c.raw.value(i, j);
+      e.parent = c.raw.value(i, 3 + k.fields.length) || null;
+    }
+    if (k.computed) this.compute(e, k, this.ct);
+    return e;
+  };
 
   private hide(): void {
     if (!this.synced || this.own.length === 0) return;
@@ -1386,6 +1413,7 @@ class Client<D> implements ClientWorld<D> {
     if (this.disposed) return;
     const now = nowArg ?? this.port.now();
     if (this.lag > 0) this.pumpLag(now);
+    if (this.carried.size) this.tellMoved();
     const dt = this.lastNow < 0 ? 0 : Math.max(0, now - this.lastNow);
     this.lastNow = now;
     if (this.refused) return;

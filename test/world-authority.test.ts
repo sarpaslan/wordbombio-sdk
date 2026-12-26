@@ -736,3 +736,115 @@ describe("what a player's page runs", () => {
     }
   });
 });
+
+describe("a player the app moves", () => {
+  const field = (authority: "app" | "player"): WorldDef => ({
+    axes: "xz",
+    size: 70_000,
+    rate: 15,
+    input: { move: "stick" },
+    kinds: {
+      hero: {
+        authority,
+        awake: true,
+        speed: 40,
+        fields: { hp: "u8" },
+        step(me, input, w) {
+          if (typeof input.move === "object") me.x = Number(me.x) + input.move.x * 6 * w.dt;
+        },
+      },
+    },
+  });
+
+  it("stays moved whatever their page had already sent, hears of it, and goes on from there", () => {
+    for (const authority of ["player", "app"] as const) {
+      for (const lag of [0, 75, 200]) {
+        for (let seed = 1; seed <= 6; seed++) {
+          const net = new Net<unknown>(field(authority), { seed, frames: 1000 });
+          const a = net.add("a", { lag, jitter: lag / 5, lossDown: 0.15, lossUp: 0.15 });
+          const hero = net.host?.spawn("hero", { owner: "a", hp: 9 });
+          assert.ok(hero);
+          for (let ms = 0; ms < 20_000 && (ms < 3000 || !a.world.mine); ms += 100) net.advance(100);
+          a.world.input.set("move", { x: 1, y: 0 });
+          let heard = 0;
+          a.world.on("moved", (m) => {
+            assert.equal(m.entity, a.world.mine);
+            heard = m.x;
+          });
+          const where = `${authority}, ${lag} ms, seed ${seed}`;
+          for (let k = 1; k <= 4; k++) {
+            net.advance(600);
+            if (seed % 2) net.cut("a", 700);
+            if (seed % 2) net.advance(700);
+            net.host?.set(hero, { x: k * 1000 + 500 });
+            net.advance(16 * (seed % 5));
+            net.host?.set(hero, { x: k * 1000 });
+            for (let ms = 0; heard < k * 1000 || heard > k * 1000 + 400; ms += 16) {
+              assert.ok(ms < 20_000, `${where}: never heard of move ${k}`);
+              net.advance(16);
+              const x = net.host?.get(hero.id)?.x ?? 0;
+              assert.ok(x >= k * 1000 && x < k * 1000 + 400, `${where}: the app has ${x} after move ${k}`);
+            }
+            assert.ok((a.world.mine?.x ?? 0) >= k * 1000, where);
+          }
+          net.setFault("a", { lag });
+          a.world.input.set("move", { x: 0, y: 0 });
+          net.advance(5000);
+          assert.ok(near(a.world.mine?.x ?? 0, net.host?.get(hero.id)?.x ?? 1, 0.05), where);
+          assert.deepEqual([...net.hostErrors, ...net.clientErrors], []);
+        }
+      }
+    }
+  });
+
+  it("hears of a move once, before the next step, and arrives when what says so is lost twice", () => {
+    for (const authority of ["player", "app"] as const) {
+      for (const lose of [0, 2]) {
+        const net = new Net<unknown>(field(authority), { frames: 1000 });
+        const a = net.add("a", { lag: 60 });
+        const hero = net.host?.spawn("hero", { owner: "a", hp: 9 });
+        assert.ok(hero);
+        net.advance(4000);
+        const heard: number[][] = [];
+        a.world.on("moved", ({ entity, x }) => heard.push([entity.x, x]));
+        net.host?.set(hero, { x: 50 });
+        for (let i = 0; i < lose; i++) {
+          net.setFault("a", { lag: 60, lossDown: 1 });
+          net.advance(i ? 2500 : 200);
+          net.setFault("a", { lag: 60 });
+          net.advance(i ? 0 : 1000);
+        }
+        net.advance(12_000);
+        assert.deepEqual(heard, [[0, 50]], authority);
+        assert.ok(near(a.world.mine?.x ?? 0, 50, 0.01));
+        const before = net.host?.stats.fixes ?? 0;
+        net.advance(60_000);
+        assert.equal(net.host?.stats.fixes, before, "nothing repeats once it arrived");
+      }
+    }
+  });
+
+  it("hears where it is in the world when it's put on something, also on what came with the move", () => {
+    const boats = field("player");
+    const ride: WorldDef = { ...boats, kinds: { ...boats.kinds, boat: { fields: {} }, moon: { fields: { r: "u8" }, at: (me, tick) => void (me.x = 700 + Number(me.r) + tick * 0) } } };
+    for (const lag of [0, 200]) {
+      for (const [kind, x] of [["boat", 500], ["moon", 709]] as const) {
+        for (const wait of [0, 100, 2000]) {
+          const net = new Net<unknown>(ride, { frames: 1000 });
+          const a = net.add("a", { lag });
+          const hero = net.host?.spawn("hero", { owner: "a", hp: 9 });
+          assert.ok(hero);
+          net.advance(4000);
+          const heard: number[] = [];
+          a.world.on("moved", (m) => heard.push(m.x));
+          const boat = net.host?.spawn(kind, kind === "boat" ? { x: 500 } : { r: 9 });
+          assert.ok(boat);
+          net.advance(wait);
+          net.host?.set(hero, { parent: boat.id, x: 1 });
+          net.advance(2000);
+          assert.deepEqual(heard, [x + 1], `${kind}, ${lag} ms, spawned ${wait} ms before`);
+        }
+      }
+    }
+  });
+});

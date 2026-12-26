@@ -121,6 +121,45 @@ describe("a world that comes in pieces", () => {
     }
   });
 
+  it("never takes changes from before a late world for ones after it", () => {
+    for (const rate of [10, 20, 30]) {
+      for (let frames = 120; frames <= 260; frames += 20) {
+        const net = new Net<unknown>({ ...def, rate, tick: 30 }, {
+          frames: 1000,
+          setup: (host) => {
+            for (let i = 0; i < 30; i++) host.spawn("rock", { x: i, a: i });
+            for (let i = 0; i < 5; i++) host.spawn("mob", { x: i, hp: i });
+          },
+        });
+        const peer = net.add("a", { lag: 40 });
+        net.advance(3000);
+        const end = net.t + (frames * 1000) / rate;
+        let lost = false;
+        filter(peer, (data) => {
+          if (data[0] === DOWN_SYNC || data[0] === DOWN_PART) return net.t > end;
+          if (lost || data[0] === DOWN_FIX) return true;
+          lost = true;
+          return false;
+        });
+        net.setFault("a", { lag: 40, lossUp: 1 });
+        net.at(end, () => net.setFault("a", { lag: 40 }));
+        const label = `rate ${rate}, ${frames} frames late`;
+        const [first, second] = net.host?.all() ?? [];
+        assert.ok(first && second);
+        net.advance(300);
+        net.host?.remove(first);
+        net.host?.set(second, { x: 30 });
+        net.advance(200);
+        net.host?.set(second, { x: 60 });
+        net.advance(end - net.t + 2500);
+        for (let i = 0; i < 40; i++) {
+          net.advance(100);
+          same(net, "a", label);
+        }
+      }
+    }
+  });
+
   it("starts over when a page never asks for pieces, as 5.18 does", () => {
     const net = big(1500, 50);
     const { host } = net;

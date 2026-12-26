@@ -6,6 +6,8 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ### Added
 
+- `world.on("moved", { entity, x, y, z })` in the page: your process moved an entity of the player's own.
+- `?insets=top,bottom` in the preview's address stands in for a phone's keyboard.
 - `game.wire` and `createWire` from `_sdk/wire.js`: messages up to 1 MB that arrive whole, in order and once, both ways, with or without a world. They wait until the page is ready, carry on after a reconnect, never hold up state or movement, tell you when a player is gone and how much still waits. The `wire` event says when a page is ready for them, and `page(sid)` plays a player's page in tests.
 - The preview's page shows why a room would refuse your client. A client over 300 files is told how many it has and which folders hold the most.
 - `?spectate` in the preview's address opens a tab as a spectator.
@@ -24,6 +26,10 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ### Fixed
 
+- A player who stood still could stay in the old place when the correction was lost twice.
+- The preview: a page opened after `@wordbombio/sdk` or your world definition had changed under a running preview never got its world. It now gets the SDK files your process runs, and a definition that differs starts your process again or reloads the page, once.
+- A client uploaded while your process runs always holds the SDK files that process started with, also when the package on disk was updated since.
+- The preview notices when hundreds of files change at once. Windows then doesn't say which ones, and it could miss them all.
 - The preview gives every `?room=` name its own room. One with a colon, a space or another such character opened the default room.
 - A page that had half of a big world when your process restarted could put the old half and the new one together, with wrong entities and a clock ahead of yours, so your process refused what that player reported.
 - A player who came back, lost a frame or changed zone while much of a zoned world was moving could wait many seconds for the whole world, or for ever. It goes out within about a second now, also when your other rooms send nearly all your application may.
