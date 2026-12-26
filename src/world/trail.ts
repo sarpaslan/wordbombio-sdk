@@ -1,4 +1,5 @@
 export const READ_WINDOW = 8;
+const REST_TICKS = 127;
 
 const HOP_MS = 300;
 const HOP_ROOM = 1.25;
@@ -131,9 +132,9 @@ export class Trail {
       while (i < k && this.stamp(i + 1) <= m) i++;
       a = i;
       b = i + 1;
-      const sa = this.stamp(a);
       const sb = this.stamp(b);
-      f = sb > sa ? (m - sa) / (sb - sa) : 1;
+      const sa = Math.max(this.stamp(a), sb - REST_TICKS);
+      f = sb > sa ? Math.max(0, (m - sa) / (sb - sa)) : 1;
     }
     const pj = w - 1;
     const ao = this.row(a) + 2;

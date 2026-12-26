@@ -346,6 +346,91 @@ describe("crowds in a shared world", () => {
     n.host.dispose();
   });
 
+  it("shows what changed while nothing got through, also when the world goes quiet right after", () => {
+    for (let seed = 1; seed <= 8; seed++) {
+      let busy = false;
+      const n = net(() => false, () => busy, undefined);
+      const ids = crowd(n, () => ({}));
+      n.run(5000 + seed * 50);
+      for (const id of ids) n.host.set(id, { act: 0 });
+      n.run(3000);
+      busy = true;
+      for (const id of ids.slice(-10)) n.host.set(id, { hp: seed, x: seed });
+      n.run(900);
+      busy = false;
+      n.run(5000);
+      assert.deepEqual(compare(n, "me", 0.05), []);
+      n.host.dispose();
+    }
+  });
+
+  it("gets a crowd going again after a second in which nothing got through", () => {
+    const each = 2500;
+    const cap = (20 * each) / 0.75;
+    let blocked = false;
+    let refused = 0;
+    let turns: { at: number; all: number }[] = [];
+    const n: Net = net(() => false, () => {
+      if (blocked) return true;
+      const all = [...n.sent.values()].reduce((a, b) => a + b, 0);
+      turns = turns.filter((turn) => n.now - turn.at < 1000);
+      turns.push({ at: n.now, all });
+      if (all - (turns[0]?.all ?? 0) < cap) return false;
+      refused++;
+      return true;
+    }, each);
+    crowd(n, () => ({}));
+    for (let i = 0; i < 19; i++) {
+      n.join(`p${i}`);
+      n.host.spawn("hero", { owner: `p${i}`, x: i / 10, hp: 9 });
+    }
+    n.run(12_000);
+    blocked = true;
+    n.run(1000);
+    blocked = false;
+    n.run(2000);
+    refused = 0;
+    n.run(5000);
+    assert.equal(refused, 0);
+    n.host.dispose();
+  });
+
+  it("corrects nothing when things that stood still for long start to move in a crowd", () => {
+    const shape: WorldDef = {
+      ...def,
+      kinds: {
+        ...def.kinds,
+        hero: {
+          near: REACH,
+          fields: { hp: "int" },
+          own: { sum: "num" },
+          step(me, input, w) {
+            const move = input.move as { x: number; y: number };
+            me.x += move.x * w.dt;
+            let sum = 0;
+            w.each("mob", (mob) => void (sum += (mob.x % 7) + (mob.z % 5)));
+            me.sum = sum % 100;
+          },
+        },
+      },
+    };
+    const n = net(() => false, () => false, undefined, shape);
+    const still = crowd(n, () => ({ act: 0 }));
+    const page = n.pages.get("me");
+    n.run(9000);
+    for (let i = 0; i < 80; i++) n.host.spawn("mob", { x: Math.cos(i) * 12, z: Math.sin(i) * 12, act: 1 });
+    n.run(5000);
+    const before = page?.stats.fixes ?? 0;
+    let turn = 0;
+    n.run(8000, () => {
+      page?.input.set("move", { x: Math.sin(turn / 20), y: 0 });
+      const id = still[turn++];
+      if (id !== undefined) n.host.set(id, { act: 1 });
+    });
+    assert.equal((page?.stats.fixes ?? Infinity) - before, 0);
+    n.host.dispose();
+  });
+
   it("lets a step read slowed entities just as its player saw them, so nothing has to be corrected", () => {
     const shape: WorldDef = {
       ...def,

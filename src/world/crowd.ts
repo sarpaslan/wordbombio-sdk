@@ -161,10 +161,12 @@ export interface Track<T, F = unknown> {
   d2: number;
   fixed: boolean;
   gone: boolean;
+  lost: number;
+  upto: number;
 }
 
 export function track<T extends { out: Out }, F>(e: T, d2: number, fixed: boolean, face: F | null): Track<T, F> {
-  return { e, face, epoch: e.out.epoch, n: 1, want: 1, told: 1, toldAt: Number.NEGATIVE_INFINITY, before: 1, at: 0, since: Number.NEGATIVE_INFINITY, past: null, mark: 0, d2, fixed, gone: false };
+  return { e, face, epoch: e.out.epoch, n: 1, want: 1, told: 1, toldAt: Number.NEGATIVE_INFINITY, before: 1, at: 0, since: Number.NEGATIVE_INFINITY, past: null, mark: 0, d2, fixed, gone: false, lost: -1, upto: 0 };
 }
 
 export interface Change<T, F> {

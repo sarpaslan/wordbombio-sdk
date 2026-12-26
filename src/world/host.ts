@@ -1868,15 +1868,16 @@ class Host<D> implements HostWorld<D> {
 
   private seenBy(h: HEnt, t: Track<HEnt>, seen: number, back: number): Trail {
     const source = this.sourceOf(h, t.n);
+    if (t.lost >= 0) return this.joined(h, t.past ?? source, source, t.past ? t.since : t.upto, t.upto);
     if (!t.past || source.reaches(seen, back, t.since)) return source;
     return this.joined(h, t.past, source, t.since);
   }
 
-  private joined(h: HEnt, past: Trail, source: Trail, since: number): Trail {
+  private joined(h: HEnt, past: Trail, source: Trail, since: number, upto = Infinity): Trail {
     const trail = (this.joins[h.kind.index] ??= new Trail(HOST_TRAIL, h.kind.fields.length));
     trail.clear();
-    trail.take(past, -Infinity, since, PAST);
-    trail.take(source, since, Infinity, PAST);
+    trail.take(past, -Infinity, Math.min(since, upto), PAST);
+    trail.take(source, since, upto, PAST);
     return trail;
   }
 
@@ -2636,6 +2637,7 @@ class Host<D> implements HostWorld<D> {
     this.settleChanges(crowd, T);
     this.lastFlush = now;
     if (refused.length > 0) {
+      crowd.stirred = turn;
       this.interval = Math.min(CROWD_SLOWEST_MS, this.interval * 1.25);
       this.calmAt = now + CROWD_CALM_MS;
       for (const p of refused) {
@@ -2922,6 +2924,7 @@ class Host<D> implements HostWorld<D> {
     const adds = coming.slice();
     const turns: Track<HEnt, Face>[] = [];
     const notes: Track<HEnt, Face>[] = [];
+    const back: Track<HEnt, Face>[] = [];
     let dead = false;
     for (const t of sight.list) {
       const { e } = t;
@@ -2935,17 +2938,18 @@ class Host<D> implements HostWorld<D> {
         continue;
       }
       let i = -1;
-      if (stale >= 0) {
-        if (unsent(t, stale, turn)) i = WHOLE;
-        if (i === WHOLE || t.n !== 1 || t.told !== 1) turns.push(t);
-      } else {
-        const phase = turn + e.id;
-        const { n, want } = t;
-        if (want !== n && turn >= t.at && (phase & (Math.max(want, n) - 1)) === 0) turns.push(t);
-        else if (want > n && want !== t.told) notes.push(t);
-        else if (want === n && t.told !== n) notes.push(t);
-        if (o.turn === turn && (n === 1 || o.urgent === turn || (phase & (n - 1)) === 0)) i = n === 1 ? 0 : paceIndex(n);
-      }
+      const phase = turn + e.id;
+      const { n, want } = t;
+      const due = n === 1 || o.urgent === turn || (phase & (n - 1)) === 0;
+      if (want !== n && turn >= t.at && (phase & (Math.max(want, n) - 1)) === 0) turns.push(t);
+      else if (want > n && want !== t.told) notes.push(t);
+      else if (want === n && t.told !== n) notes.push(t);
+      if (t.lost < 0) {
+        if (o.turn === turn && due) i = n === 1 ? 0 : paceIndex(n);
+      } else if (due) {
+        if (unsent(t, t.lost, turn)) i = WHOLE;
+        back.push(t);
+      } else crowd.stirred = turn;
       if (i < 0) continue;
       const len = this.piece(crowd, e, i, T);
       if (len === 0) continue;
@@ -3012,7 +3016,7 @@ class Host<D> implements HostWorld<D> {
     }
     const base = 1000 / this.spec.rate;
     const gap = this.interval > base * 1.1 ? Math.min(255, Math.ceil((base * 1.25 ** Math.ceil(Math.log(this.interval / base) / Math.log(1.25))) / 4)) : 0;
-    const paces = turns.filter((t) => (stale >= 0 ? t.told !== 1 : t.told !== t.want));
+    const paces = turns.filter((t) => t.told !== t.want);
     const tell = notes.length + paces.length + (gap === sight.gap ? 0 : 1);
     if (tell) {
       w.u8(S_PACE);
@@ -3027,7 +3031,7 @@ class Host<D> implements HostWorld<D> {
       }
       for (const t of paces) {
         w.id(t.e.id);
-        w.u8(stale >= 0 ? 1 : t.want);
+        w.u8(t.want);
       }
     }
     if (sight.data !== this.dataSerial && this.dataVersions.length > 0) this.writeData(w);
@@ -3037,6 +3041,11 @@ class Host<D> implements HostWorld<D> {
         if (stale < 0) {
           sight.stale = turn - 1;
           sight.staleAt = now;
+          for (const t of sight.list) {
+            if (t.lost >= 0) continue;
+            t.lost = turn - 1;
+            t.upto = sight.frame;
+          }
         } else if (now - sight.staleAt >= STALE_MS) p.owed = true;
         sight.whole = true;
         for (const t of sight.list) t.gone = false;
@@ -3057,12 +3066,19 @@ class Host<D> implements HostWorld<D> {
     }
     for (const t of notes) tellPace(t, t.want, T);
     for (const t of turns) {
-      const n = stale >= 0 ? 1 : t.want;
+      const n = t.want;
       if (t.told !== n) tellPace(t, n, T);
-      if (stale >= 0) t.want = 1;
-      crowd.changes.push({ t, n: t.n, from: this.sourceOf(t.e, t.n), upto: stale >= 0 ? sight.frame : T, sample: stale >= 0 && unsent(t, stale, turn) });
+      crowd.changes.push({ t, n: t.n, from: this.sourceOf(t.e, t.n), upto: t.lost >= 0 ? t.upto : T, sample: t.lost >= 0 && unsent(t, t.lost, turn) });
+      t.lost = -1;
       if (n > 1) this.openTier(t.e, n, crowd);
       sight.switch(t, n);
+    }
+    for (const t of back) {
+      if (t.lost >= 0 && unsent(t, t.lost, turn)) {
+        crowd.changes.push({ t, n: t.n, from: this.sourceOf(t.e, t.n), upto: t.upto, sample: true });
+        sight.switch(t, t.n);
+      }
+      t.lost = -1;
     }
     if (dead) {
       for (const t of sight.list) if (t.gone) this.greet(sight, t.face, -1);
