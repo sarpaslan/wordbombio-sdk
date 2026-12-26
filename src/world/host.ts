@@ -81,7 +81,7 @@ import {
   type Spec,
 } from "./def.js";
 import { Bus } from "./bus.js";
-import { C_FAR, C_REC, C_SMALL, Crowd, Grid, LOOK_TURNS, Out, paceIndex, PACES, PARTS, RANK_TURNS, slowestPace, type Sheet, Tier, track, Viewer, type Track } from "./crowd.js";
+import { C_FAR, C_REC, C_SMALL, Crowd, Grid, LOOK_TURNS, Out, paceIndex, PACES, PARTS, RANK_TURNS, slowestPace, leaveTier, type Sheet, Tier, track, Viewer, type Track } from "./crowd.js";
 import { fastKind, measureSlowly, type Fast } from "./fast.js";
 import { KitState } from "./kit.js";
 import { Trail } from "./trail.js";
@@ -102,6 +102,8 @@ import type {
 const KEEP_MS = 2250;
 const KEEP_MAX = 16384;
 const HOST_TRAIL = 64;
+const PAST = 32;
+const PAST_TICKS = 3;
 const MAX_TICKS = 5;
 const KEEP_MAGIC = 0x58;
 const DATA_WARN = KEEP_MAX / 2;
@@ -335,8 +337,9 @@ class Host<D> implements HostWorld<D> {
   private seqs = 0;
   private dataSerial = 0;
   private readonly fast: Fast[];
+  private readonly joins: Trail[] = [];
   private readonly been = new Set<string>();
-  private factor: ((entity: Ent, sid: string) => number) | null = null;
+  private factor: ((entity: Ent, sid: string, distance: number) => number) | null = null;
   private gens = -1;
   private readonly gone: HEnt[] = [];
   private fresh: HEnt[] = [];
@@ -730,7 +733,7 @@ class Host<D> implements HostWorld<D> {
     this.schedule();
   }
 
-  prefer(factor: ((entity: Ent, sid: string) => number) | null): void {
+  prefer(factor: ((entity: Ent, sid: string, distance: number) => number) | null): void {
     this.factor = factor;
   }
 
@@ -1807,9 +1810,8 @@ class Host<D> implements HostWorld<D> {
       n = k.size;
     } else {
       const t = p.aud.view?.sight?.tracks.get(h.id);
-      const pace = t ? (call.seen >= t.since ? t.n : t.was) : 1;
-      const trail = (pace > 1 ? h.out.tiers[paceIndex(pace)]?.trail : undefined) ?? h.trail;
       const back = t ? call.back + Math.round((((call.seen >= t.toldAt ? t.told : t.before) - 1) * this.spec.tick) / this.spec.rate) : call.back;
+      const trail = t ? this.seenBy(h, t, call.seen, back) : h.trail;
       const mark = trail.mark(call.seen, back);
       const held = h.held.get(p.sid);
       let known = trail.read(call.seen, back, vals, k.hop);
@@ -1851,6 +1853,39 @@ class Host<D> implements HostWorld<D> {
     entry.serial = call.serial;
     call.list[call.count++] = entry;
     return view;
+  }
+
+  private sourceOf(h: HEnt, n: number): Trail {
+    return (n > 1 ? h.out.tiers[paceIndex(n)]?.trail : undefined) ?? h.trail;
+  }
+
+  private seenBy(h: HEnt, t: Track<HEnt>, seen: number, back: number): Trail {
+    const source = this.sourceOf(h, t.n);
+    if (!t.past || source.reaches(seen, back, t.since)) return source;
+    return this.joined(h, t.past, source, t.since);
+  }
+
+  private joined(h: HEnt, past: Trail, source: Trail, since: number): Trail {
+    const trail = (this.joins[h.kind.index] ??= new Trail(HOST_TRAIL, h.kind.fields.length));
+    trail.clear();
+    trail.take(past, -Infinity, since, PAST);
+    trail.take(source, since, Infinity, PAST);
+    return trail;
+  }
+
+  private settleChanges(crowd: Crowd<HEnt>, T: number): void {
+    for (const { t, n, from, upto, sample } of crowd.changes) {
+      const { e } = t;
+      if (!e.removed) {
+        const past = new Trail(from ? PAST : 1, e.kind.fields.length);
+        if (from) past.take(t.past ? this.joined(e, t.past, from, t.since) : from, -Infinity, upto, PAST);
+        if (sample) this.pushTrail(crowd, e, past, T, this.measure(crowd, e));
+        t.past = past;
+        t.since = T;
+      }
+      leaveTier(e.out, n);
+    }
+    crowd.changes.length = 0;
   }
 
   private compute(view: Ent, k: KindSpec, tick: number): void {
@@ -2585,6 +2620,7 @@ class Host<D> implements HostWorld<D> {
     this.keepFree = 0;
     for (const e of work) this.crowdCommit(crowd, e, T);
     for (const e of crowd.warm) if (!e.born) this.crowdCommit(crowd, e, T);
+    this.settleChanges(crowd, T);
     this.lastFlush = now;
     const quickest = this.quickest();
     if (refused.length > 0) {
@@ -2688,10 +2724,12 @@ class Host<D> implements HostWorld<D> {
 
   private rank(sight: Viewer<HEnt, Face>, sid: string, turn: number, most: number, slowest: number): void {
     const { factor } = this;
+    const old = this.tick - PAST_TICKS * this.spec.tick;
+    for (const t of sight.list) if (t.past && t.since < old) t.past = null;
     sight.rank(turn, most, slowest, (t) => {
       if (!factor) return 1;
       try {
-        const v = factor(t.e.me, sid);
+        const v = factor(t.e.me, sid, Math.sqrt(t.d2));
         return typeof v === "number" && v > 0 ? v : 1;
       } catch (err) {
         this.codeFailed(err);
@@ -2719,6 +2757,10 @@ class Host<D> implements HostWorld<D> {
     for (const t of next) {
       sight.add(t);
       t.e.out.watch--;
+      const { trail } = t.e;
+      t.past = new Trail(1, trail.nf);
+      t.past.take(trail, -Infinity, Infinity, 1);
+      t.since = trail.n > 0 ? trail.frame(trail.n - 1) : T - 1;
       if (regive.includes(t.e.id)) t.epoch--;
       this.greet(sight, t.e, 1);
     }
@@ -2726,6 +2768,7 @@ class Host<D> implements HostWorld<D> {
     sight.stale = -1;
     sight.data = this.dataDirty ? -1 : this.dataSerial;
     sight.gap = 0;
+    sight.frame = T;
   }
 
   private greet(sight: Viewer<HEnt, Face>, e: HEnt, by: number): void {
@@ -2797,7 +2840,7 @@ class Host<D> implements HostWorld<D> {
       let mask = 0;
       for (let j = 0; j < f.length; j++) if (nowF[fi + j] !== f[j]) mask |= 1 << j;
       const parent = parentOf(e.me) !== (tier ? tier.parent : e.sentParent);
-      if (!moved && !mask && !parent && !cues && !(i === 0 && e.force)) return (sheet.len[part] = 0);
+      if (!moved && !mask && !parent && !cues && !(e.force && (i === 0 || o.urgent === crowd.turn))) return (sheet.len[part] = 0);
       if (moved && !mask && !parent && !cues) {
         w.id(e.id);
         w.u8(e.stamp);
@@ -2873,7 +2916,7 @@ class Host<D> implements HostWorld<D> {
       let i = -1;
       if (stale >= 0) {
         if (o.turn === turn || o.changed > stale) i = WHOLE;
-        if (t.n !== 1 || t.told !== 1) turns.push(t);
+        if (i === WHOLE || t.n !== 1 || t.told !== 1) turns.push(t);
       } else {
         const phase = turn + e.id;
         const { n, want } = t;
@@ -2948,7 +2991,7 @@ class Host<D> implements HostWorld<D> {
     }
     const base = 1000 / this.spec.rate;
     const gap = this.interval > base * 1.1 ? Math.min(255, Math.ceil((base * 1.25 ** Math.ceil(Math.log(this.interval / base) / Math.log(1.25))) / 4)) : 0;
-    const paces = turns.filter((t) => t.told !== (stale >= 0 ? 1 : t.want));
+    const paces = turns.filter((t) => (stale >= 0 ? t.told !== 1 : t.told !== t.want));
     const tell = notes.length + paces.length + (gap === sight.gap ? 0 : 1);
     if (tell) {
       w.u8(S_PACE);
@@ -2995,8 +3038,9 @@ class Host<D> implements HostWorld<D> {
       const n = stale >= 0 ? 1 : t.want;
       if (t.told !== n) tellPace(t, n, T);
       if (stale >= 0) t.want = 1;
+      crowd.changes.push({ t, n: t.n, from: this.sourceOf(t.e, t.n), upto: stale >= 0 ? sight.frame : T, sample: stale >= 0 && (t.e.out.turn === turn || t.e.out.changed > stale) });
       if (n > 1) this.openTier(t.e, n, crowd);
-      if (t.n !== n) sight.switch(t, n, T);
+      sight.switch(t, n);
     }
     if (dead) {
       for (const t of sight.list) if (t.gone) this.greet(sight, t.e, -1);
@@ -3004,7 +3048,9 @@ class Host<D> implements HostWorld<D> {
     }
     for (const c of adds) {
       const { e } = c;
-      sight.add(track(e, c.d2, c.fixed));
+      const t = track(e, c.d2, c.fixed);
+      sight.add(t);
+      crowd.changes.push({ t, n: 1, from: null, upto: T, sample: true });
       this.greet(sight, e, 1);
       if (!e.born && e.out.turn !== turn) crowd.warm.push(e);
       if (e.kind.controlled && e.me.owner === p.sid) {
@@ -3013,6 +3059,7 @@ class Host<D> implements HostWorld<D> {
       }
     }
     coming.length = 0;
+    sight.frame = T;
     sight.stale = -1;
     return w.n > start ? true : null;
   }
@@ -3021,7 +3068,7 @@ class Host<D> implements HostWorld<D> {
     const o = e.out;
     const i = paceIndex(n);
     if (o.tiers[i]) return;
-    o.tiers[i] = new Tier(e.trail.copyOf());
+    o.tiers[i] = new Tier(new Trail(HOST_TRAIL, e.kind.fields.length));
     o.live++;
     if (o.turn !== crowd.turn) {
       o.turn = crowd.turn;
@@ -3035,8 +3082,7 @@ class Host<D> implements HostWorld<D> {
     this.pushTrail(crowd, e, e.trail, T);
   }
 
-  private pushTrail({ sheet }: Crowd<HEnt>, e: HEnt, trail: Trail, T: number): void {
-    const { row } = e.out;
+  private pushTrail({ sheet }: Crowd<HEnt>, e: HEnt, trail: Trail, T: number, row = e.out.row): void {
     trail.put(e.stamp, T, sheet.q, row * 3, this.spec.unit, sheet.f, row * sheet.nf, parentOf(e.me));
   }
 
@@ -3072,7 +3118,7 @@ class Host<D> implements HostWorld<D> {
         late ||= other;
         continue;
       }
-      if (tier.ready ? other || o.urgent === crowd.turn : tier.trail.n === 0) this.pushTrail(crowd, e, tier.trail, T);
+      if (tier.ready && (other || (o.urgent === crowd.turn && (e.force || e.cues || e.about)))) this.pushTrail(crowd, e, tier.trail, T);
       keepBase(sheet, row, tier.q, tier.f);
       tier.parent = parent;
       tier.ready = true;

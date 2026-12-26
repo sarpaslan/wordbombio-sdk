@@ -47,14 +47,6 @@ export class Trail {
     this.n = 0;
   }
 
-  copyOf(): Trail {
-    const next = new Trail(this.cap, this.nf);
-    next.n = this.n;
-    next.head = this.head;
-    next.data = this.data && new Float64Array(this.data);
-    return next;
-  }
-
   private row(i: number): number {
     return ((this.head + i) & this.wrap) * this.step;
   }
@@ -160,6 +152,29 @@ export class Trail {
     const src = f === 1 ? bo : ao;
     for (let j = 3; j < w; j++) out[j] = vals[src + j] ?? 0;
     return true;
+  }
+
+  take(from: Trail, above: number, upto: number, most: number): void {
+    const { data } = from;
+    if (!data) return;
+    let hi = from.n;
+    while (hi > 0 && from.frame(hi - 1) > upto) hi--;
+    let lo = hi;
+    while (lo > 0 && hi - lo < most && from.frame(lo - 1) > above) lo--;
+    for (let i = lo; i < hi; i++) {
+      const row = from.row(i);
+      const o = this.next(data[row] ?? 0, data[row + 1] ?? 0);
+      const into = this.data;
+      if (into) for (let j = 0; j < this.width; j++) into[o + j] = data[row + 2 + j] ?? 0;
+    }
+  }
+
+  reaches(seen: number, back: number, above: number): boolean {
+    const k = this.newestAt(seen);
+    if (k < 0) return false;
+    const m = this.stamp(k) - this.frame(k) + seen - back;
+    for (let i = k; i >= 0 && this.frame(i) > above; i--) if (this.stamp(i) <= m) return true;
+    return false;
   }
 
   copy(i: number, out: Float64Array): void {

@@ -155,7 +155,7 @@ export interface Track<T> {
   before: number;
   at: number;
   since: number;
-  was: number;
+  past: Trail | null;
   mark: number;
   d2: number;
   fixed: boolean;
@@ -163,7 +163,15 @@ export interface Track<T> {
 }
 
 export function track<T extends { out: Out }>(e: T, d2: number, fixed: boolean): Track<T> {
-  return { e, epoch: e.out.epoch, n: 1, want: 1, told: 1, toldAt: Number.NEGATIVE_INFINITY, before: 1, at: 0, since: Number.NEGATIVE_INFINITY, was: 1, mark: 0, d2, fixed, gone: false };
+  return { e, epoch: e.out.epoch, n: 1, want: 1, told: 1, toldAt: Number.NEGATIVE_INFINITY, before: 1, at: 0, since: Number.NEGATIVE_INFINITY, past: null, mark: 0, d2, fixed, gone: false };
+}
+
+export interface Change<T> {
+  t: Track<T>;
+  n: number;
+  from: Trail | null;
+  upto: number;
+  sample: boolean;
 }
 
 export interface Coming<T> {
@@ -185,6 +193,7 @@ export class Viewer<T extends { id: number; out: Out }, F> {
   staleAt = 0;
   data = -1;
   gap = 0;
+  frame = 0;
   level = BUCKETS;
   private readonly sums = new Float64Array(BUCKETS);
 
@@ -212,10 +221,7 @@ export class Viewer<T extends { id: number; out: Out }, F> {
     this.list.length = k;
   }
 
-  switch(t: Track<T>, n: number, T: number): void {
-    leaveTier(t.e.out, t.n);
-    t.was = t.n;
-    t.since = T;
+  switch(t: Track<T>, n: number): void {
     t.n = n;
     if (n === 1) return;
     const tier = t.e.out.tiers[paceIndex(n)];
@@ -271,7 +277,7 @@ function paceOf(bucket: number, level: number, slowest: number): number {
   return Math.min(n, slowest);
 }
 
-function leaveTier(o: Out, n: number): void {
+export function leaveTier(o: Out, n: number): void {
   if (n === 1) return;
   const i = paceIndex(n);
   const tier = o.tiers[i];
@@ -293,6 +299,7 @@ export class Crowd<T extends { id: number; out: Out }> {
   readonly found: T[] = [];
   fresh: T[] = [];
   warm: T[] = [];
+  readonly changes: Change<T>[] = [];
   viewers = 0;
 
   readonly sheet: Sheet;

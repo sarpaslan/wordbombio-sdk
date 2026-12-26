@@ -304,4 +304,50 @@ describe("crowds in a shared world", () => {
     assert.ok(Math.max(...loved) + 50 <= Math.min(...other), `preferred ${loved.join(" ")}, others ${other.join(" ")}`);
     n.host.dispose();
   });
+
+  it("keeps a fight at the full rate in a crowd that has used up its budget", () => {
+    const n = net(() => false, () => false, 1000);
+    const ids = crowd(n, () => ({}));
+    n.host.prefer((_, sid, distance) => (sid === "me" && distance < 16 ? Infinity : 1));
+    n.run(8000);
+    const seen = watch(n, "me", ids, 6000);
+    const near = ids.slice(0, 35).map((id) => seen.get(id)?.late ?? Infinity);
+    const far = ids.slice(80).map((id) => seen.get(id)?.late ?? 0);
+    assert.ok(Math.max(...near) <= 350, `near ones are ${near.join(" ")} ms late`);
+    assert.ok(Math.min(...far) >= 600, `far ones are ${far.join(" ")} ms late`);
+    n.host.dispose();
+  });
+
+  it("lets a step read slowed entities just as its player saw them, so nothing has to be corrected", () => {
+    const shape: WorldDef = {
+      ...def,
+      kinds: {
+        ...def.kinds,
+        hero: {
+          near: REACH,
+          fields: { hp: "int" },
+          own: { sum: "num" },
+          step(me, input, w) {
+            const move = input.move as { x: number; y: number };
+            me.x += move.x * 5 * w.dt;
+            me.z += move.y * 5 * w.dt;
+            let sum = 0;
+            w.each("mob", (mob) => {
+              if (Math.hypot(mob.x - me.x, mob.z - me.z) < REACH / 2) sum += (mob.x % 7) + (mob.z % 5);
+            });
+            me.sum = sum % 100;
+          },
+        },
+      },
+    };
+    const n = net(() => false, () => false, undefined, shape);
+    crowd(n, () => ({}));
+    const page = n.pages.get("me");
+    n.run(5000);
+    const before = page?.stats.fixes ?? 0;
+    let turn = 0;
+    n.run(12_000, () => page?.input.set("move", { x: Math.sin(turn++ / 40), y: Math.cos(turn / 40) }));
+    assert.equal((page?.stats.fixes ?? Infinity) - before, 0);
+    n.host.dispose();
+  });
 });

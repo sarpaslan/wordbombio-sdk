@@ -185,7 +185,7 @@ export interface HostWorld<D = unknown> {
   wake(target: Ent | number): void;
   zone(sid: string, zones: readonly number[]): void;
   focus(sid: string, target: Ent | Point | number | null): void;
-  prefer(factor: ((entity: Ent, sid: string) => number) | null): void;
+  prefer(factor: ((entity: Ent, sid: string, distance: number) => number) | null): void;
   send(data: Uint8Array, to?: readonly string[]): boolean;
   on<K extends keyof HostEvents>(event: K, fn: (payload: HostEvents[K]) => void): () => void;
 }
