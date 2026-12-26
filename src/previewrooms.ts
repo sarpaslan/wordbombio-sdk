@@ -229,6 +229,11 @@ class PreviewRoom {
     this.lived = false;
   }
 
+  renew(): void {
+    this.lived = false;
+    this.mixed = false;
+  }
+
   offline(why: string): void {
     this.open = false;
     this.live = false;
@@ -814,7 +819,9 @@ export class PreviewApp {
       case "hello":
         this.hello = message.hello;
         this.files = message.files;
+        const turned = this.sdk !== null && message.shared !== this.shared;
         this.shared = message.shared;
+        if (turned) for (const room of this.rooms.values()) room.renew();
         if (this.shared) this.people();
         if (this.up) return;
         const before = this.sdk;
@@ -823,7 +830,7 @@ export class PreviewApp {
         this.why = "";
         this.settled();
         this.turned();
-        if (this.failed || (before && !(sameBytes(before.world, message.sdk.world) && sameBytes(before.wire, message.sdk.wire)))) this.reload();
+        if (this.failed || turned || (before && !(sameBytes(before.world, message.sdk.world) && sameBytes(before.wire, message.sdk.wire)))) this.reload();
         this.failed = false;
         for (const room of this.rooms.values()) room.begin();
         return;

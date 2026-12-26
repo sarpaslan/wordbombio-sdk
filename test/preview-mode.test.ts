@@ -397,6 +397,25 @@ describe("preview --mode", () => {
     }
   });
 
+  it("gives everybody a new session when a save makes the mode shared", async () => {
+    const code = (shared: boolean) => `export const def = { shared: ${shared} }; export default (game) => { game.state = { shared: ${shared} }; };`;
+    await writeFile(file("turns.mjs"), code(false));
+    const around = await startPreview({ dir: file("client"), port: 0, mode: file("turns.mjs") });
+    try {
+      const old = [await Tab.open(around, "room=a"), await Tab.open(around, "room=b")];
+      assert.equal(old[0]?.sid, old[1]?.sid, "two games of their own");
+      await writeFile(file("turns.mjs"), code(true));
+      await old[0]?.sees("reload", () => true);
+      for (const tab of old) tab.close();
+      const tabs = [await Tab.open(around, "room=a"), await Tab.open(around, "room=b"), await Tab.open(around, "room=a")];
+      for (const tab of tabs) await tab.sees("state", (m) => m.v?.shared);
+      assert.equal(new Set(tabs.map((tab) => tab.sid)).size, 3);
+      for (const tab of tabs) tab.close();
+    } finally {
+      await around.close();
+    }
+  });
+
   it("warns about another step only when the client has the world file unpacked", async (t) => {
     const step = "(me, input, w) => { me.x += input.move.x * 4 * w.dt; }";
     const world = `export const world = { input: { move: "stick" }, kinds: { runner: { step: ${step} } } };`;
