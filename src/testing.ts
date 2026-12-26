@@ -597,8 +597,8 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     window.take(1, now);
     const data = inputData(text);
     this.clock.after(this.delay(sid, "up"), () => {
-      if (page.host !== this) return;
-      const room = this.roomOf(sid);
+      const room = [...this.rooms.values()].find(({ side }) => side.players.has(sid));
+      if (page.host !== this || !room) return;
       room.handle.receive("in", { k: room.key, s: sid, n: UP_NAME, d: data });
     });
   }

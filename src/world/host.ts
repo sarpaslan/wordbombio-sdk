@@ -318,6 +318,10 @@ interface StepCall {
 }
 
 
+function acts(e: HEnt): boolean {
+  return !e.removed && (e.drive !== null || (e.awake && !e.me.owner));
+}
+
 class Host<D> implements HostWorld<D> {
   readonly spec: Spec;
   readonly stats: HostStats = { frames: 0, bytes: 0, fixes: 0, syncs: 0, commands: 0, dropped: 0, stalls: 0 };
@@ -331,7 +335,7 @@ class Host<D> implements HostWorld<D> {
   private newFaces = 0;
   private readonly roams: boolean;
   private lookAgain = false;
-  private readonly crowd: Crowd<HEnt> | null;
+  private readonly crowd: Crowd<HEnt, Face> | null;
   private readonly active: HEnt[] = [];
   private turnAt = -1;
   private seqs = 0;
@@ -586,7 +590,7 @@ class Host<D> implements HostWorld<D> {
     const p = this.players.get(sid);
     if (!p) return;
     this.players.delete(sid);
-    if (p.synced && this.port.strict) {
+    if ((p.synced || p.needSync) && this.port.strict) {
       this.been.add(sid);
       for (const old of this.been) {
         if (this.been.size <= BEEN) break;
@@ -899,7 +903,7 @@ class Host<D> implements HostWorld<D> {
   }
 
   private activate(e: HEnt): void {
-    if (e.active || !(e.drive || (e.awake && !e.me.owner))) return;
+    if (e.active || !acts(e)) return;
     e.active = true;
     const { active } = this;
     let lo = 0;
@@ -1873,7 +1877,7 @@ class Host<D> implements HostWorld<D> {
     return trail;
   }
 
-  private settleChanges(crowd: Crowd<HEnt>, T: number): void {
+  private settleChanges(crowd: Crowd<HEnt, Face>, T: number): void {
     for (const { t, n, from, upto, sample } of crowd.changes) {
       const { e } = t;
       if (!e.removed) {
@@ -1952,8 +1956,7 @@ class Host<D> implements HostWorld<D> {
     for (this.turnAt = 0; this.turnAt < active.length; this.turnAt++) {
       const e = active[this.turnAt];
       if (!e) continue;
-      if (e.removed || !(e.drive || (e.awake && !e.me.owner))) {
-        e.active = false;
+      if (!acts(e)) {
         off++;
         continue;
       }
@@ -1989,7 +1992,10 @@ class Host<D> implements HostWorld<D> {
   private settleActive(): void {
     const { active } = this;
     let k = 0;
-    for (const e of active) if (e.active) active[k++] = e;
+    for (const e of active) {
+      if (acts(e)) active[k++] = e;
+      else e.active = false;
+    }
     active.length = k;
   }
 
@@ -2015,7 +2021,7 @@ class Host<D> implements HostWorld<D> {
   }
 
   private flushDue(): boolean {
-    if (this.dirty.size > 0 || this.gone.length > 0 || this.dataDirty || this.lookAgain || this.newFaces > 0 || (this.crowd && this.crowd.lag.size > 0)) return true;
+    if (this.dirty.size > 0 || this.gone.length > 0 || this.dataDirty || this.lookAgain || this.newFaces > 0 || this.crowd?.due) return true;
     const now = this.port.now();
     if (this.roams && this.players.size > 0 && now >= this.lastFlush + VIEW_MS) return true;
     for (const p of this.players.values()) {
@@ -2543,7 +2549,7 @@ class Host<D> implements HostWorld<D> {
     }
   }
 
-  private locate(crowd: Crowd<HEnt>, e: HEnt): void {
+  private locate(crowd: Crowd<HEnt, Face>, e: HEnt): void {
     if (e.kind.near === Infinity) return;
     if (e.me.parent === null) crowd.riders.delete(e);
     else {
@@ -2553,7 +2559,7 @@ class Host<D> implements HostWorld<D> {
     crowd.grid.put(e, e.me.x, e.me.y, e.me.z);
   }
 
-  private crowdFlush(crowd: Crowd<HEnt>): void {
+  private crowdFlush(crowd: Crowd<HEnt, Face>): void {
     const now = this.port.now();
     const T = this.tick;
     const turn = ++crowd.turn;
@@ -2579,6 +2585,7 @@ class Host<D> implements HostWorld<D> {
         crowd.grid.put(e, x, y, z);
       }
     }
+    if (this.dirty.size > 0) crowd.stirred = turn;
     const again = this.lookAgain;
     this.lookAgain = false;
     const removed = this.gone.splice(0);
@@ -2639,7 +2646,7 @@ class Host<D> implements HostWorld<D> {
     this.finish();
   }
 
-  private enlist(crowd: Crowd<HEnt>, e: HEnt): void {
+  private enlist(crowd: Crowd<HEnt, Face>, e: HEnt): void {
     const o = e.out;
     o.turn = crowd.turn;
     crowd.work.push(e);
@@ -2662,7 +2669,7 @@ class Host<D> implements HostWorld<D> {
     return true;
   }
 
-  private meetsFresh(crowd: Crowd<HEnt>, p: Player, from: readonly Point[]): boolean {
+  private meetsFresh(crowd: Crowd<HEnt, Face>, p: Player, from: readonly Point[]): boolean {
     for (const e of crowd.fresh) {
       if (e.removed || (e.zone !== 0 && !p.aud.zones.has(e.zone))) continue;
       if (e.kind.near === Infinity || e.me.owner === p.sid) return true;
@@ -2671,7 +2678,7 @@ class Host<D> implements HostWorld<D> {
     return false;
   }
 
-  private lookAround(crowd: Crowd<HEnt>, p: Player, sight: Viewer<HEnt, Face>, from: readonly Point[]): void {
+  private lookAround(crowd: Crowd<HEnt, Face>, p: Player, sight: Viewer<HEnt, Face>, from: readonly Point[]): void {
     const { zones } = p.aud;
     const mark = ++crowd.marks;
     const { found, fresh } = crowd;
@@ -2738,7 +2745,7 @@ class Host<D> implements HostWorld<D> {
     });
   }
 
-  private crowdSync(crowd: Crowd<HEnt>, p: Player, sight: Viewer<HEnt, Face>, regive: readonly number[], T: number): void {
+  private crowdSync(crowd: Crowd<HEnt, Face>, p: Player, sight: Viewer<HEnt, Face>, regive: readonly number[], T: number): void {
     const shown: { e: HEnt; d2: number; fixed: boolean }[] = [];
     const later: typeof shown = [];
     for (const t of sight.list) if (!t.gone && !t.e.removed) shown.push(t);
@@ -2751,7 +2758,7 @@ class Host<D> implements HostWorld<D> {
       sight.whole = true;
       return;
     }
-    const next = shown.map((c) => track(c.e, c.d2, c.fixed));
+    const next = shown.map((c) => track(c.e, c.d2, c.fixed, this.faceOf(c.e)));
     for (const t of next) t.e.out.watch++;
     sight.clear();
     for (const t of next) {
@@ -2762,7 +2769,7 @@ class Host<D> implements HostWorld<D> {
       t.past.take(trail, -Infinity, Infinity, 1);
       t.since = trail.n > 0 ? trail.frame(trail.n - 1) : T - 1;
       if (regive.includes(t.e.id)) t.epoch--;
-      this.greet(sight, t.e, 1);
+      this.greet(sight, t.face, 1);
     }
     sight.coming = later;
     sight.stale = -1;
@@ -2771,8 +2778,11 @@ class Host<D> implements HostWorld<D> {
     sight.frame = T;
   }
 
-  private greet(sight: Viewer<HEnt, Face>, e: HEnt, by: number): void {
-    const face = e.me.owner === null ? undefined : this.faces.get(e.me.owner);
+  private faceOf(e: HEnt): Face | null {
+    return e.me.owner === null ? null : (this.faces.get(e.me.owner) ?? null);
+  }
+
+  private greet(sight: Viewer<HEnt, Face>, face: Face | null, by: number): void {
     if (!face) return;
     const known = sight.people.get(face);
     if (known) known.count += by;
@@ -2780,14 +2790,14 @@ class Host<D> implements HostWorld<D> {
     if (known && known.count <= 0) sight.people.delete(face);
   }
 
-  private warmUp(crowd: Crowd<HEnt>, e: HEnt, T: number): void {
+  private warmUp(crowd: Crowd<HEnt, Face>, e: HEnt, T: number): void {
     this.measure(crowd, e);
     this.clampStamp(e, T);
     this.settleBase(crowd, e, T);
     e.born = true;
   }
 
-  private measure(crowd: Crowd<HEnt>, e: HEnt): number {
+  private measure(crowd: Crowd<HEnt, Face>, e: HEnt): number {
     const o = e.out;
     if (o.rowTurn === crowd.turn) return o.row;
     const { sheet } = crowd;
@@ -2807,7 +2817,7 @@ class Host<D> implements HostWorld<D> {
     return row;
   }
 
-  private piece(crowd: Crowd<HEnt>, e: HEnt, i: number, T: number): number {
+  private piece(crowd: Crowd<HEnt, Face>, e: HEnt, i: number, T: number): number {
     const row = this.measure(crowd, e);
     const { sheet, arena: w } = crowd;
     const part = row * PARTS + i;
@@ -2866,7 +2876,7 @@ class Host<D> implements HostWorld<D> {
     }
   }
 
-  private writePiece(w: Writer, { sheet }: Crowd<HEnt>, e: HEnt, flags: number, mask: number, cues: number, base: Int32Array | null): void {
+  private writePiece(w: Writer, { sheet }: Crowd<HEnt, Face>, e: HEnt, flags: number, mask: number, cues: number, base: Int32Array | null): void {
     const k = e.kind;
     const { row } = e.out;
     w.id(e.id);
@@ -2886,7 +2896,7 @@ class Host<D> implements HostWorld<D> {
     if (flags & R_PARENT) w.id(parentOf(e.me));
   }
 
-  private crowdDelta(crowd: Crowd<HEnt>, p: Player, sight: Viewer<HEnt, Face>, T: number, now: number): boolean | null {
+  private crowdDelta(crowd: Crowd<HEnt, Face>, p: Player, sight: Viewer<HEnt, Face>, T: number, now: number): boolean | null {
     const { turn, arena, small, far, rec, sheet } = crowd;
     const { aud } = p;
     small.reset();
@@ -2899,8 +2909,8 @@ class Host<D> implements HostWorld<D> {
     const dels: number[] = [];
     const about: HEnt[] = [];
     const adds = coming.slice();
-    const turns: Track<HEnt>[] = [];
-    const notes: Track<HEnt>[] = [];
+    const turns: Track<HEnt, Face>[] = [];
+    const notes: Track<HEnt, Face>[] = [];
     let dead = false;
     for (const t of sight.list) {
       const { e } = t;
@@ -3043,15 +3053,16 @@ class Host<D> implements HostWorld<D> {
       sight.switch(t, n);
     }
     if (dead) {
-      for (const t of sight.list) if (t.gone) this.greet(sight, t.e, -1);
+      for (const t of sight.list) if (t.gone) this.greet(sight, t.face, -1);
       sight.sweep();
     }
     for (const c of adds) {
       const { e } = c;
-      const t = track(e, c.d2, c.fixed);
+      const face = this.faceOf(e);
+      const t = track(e, c.d2, c.fixed, face);
       sight.add(t);
       crowd.changes.push({ t, n: 1, from: null, upto: T, sample: true });
-      this.greet(sight, e, 1);
+      this.greet(sight, face, 1);
       if (!e.born && e.out.turn !== turn) crowd.warm.push(e);
       if (e.kind.controlled && e.me.owner === p.sid) {
         e.fixDue = true;
@@ -3064,7 +3075,7 @@ class Host<D> implements HostWorld<D> {
     return w.n > start ? true : null;
   }
 
-  private openTier(e: HEnt, n: number, crowd: Crowd<HEnt>): void {
+  private openTier(e: HEnt, n: number, crowd: Crowd<HEnt, Face>): void {
     const o = e.out;
     const i = paceIndex(n);
     if (o.tiers[i]) return;
@@ -3076,17 +3087,17 @@ class Host<D> implements HostWorld<D> {
     }
   }
 
-  private settleBase(crowd: Crowd<HEnt>, e: HEnt, T: number): void {
+  private settleBase(crowd: Crowd<HEnt, Face>, e: HEnt, T: number): void {
     keepBase(crowd.sheet, e.out.row, e.sentQ, e.sentF);
     e.sentParent = parentOf(e.me);
     this.pushTrail(crowd, e, e.trail, T);
   }
 
-  private pushTrail({ sheet }: Crowd<HEnt>, e: HEnt, trail: Trail, T: number, row = e.out.row): void {
+  private pushTrail({ sheet }: Crowd<HEnt, Face>, e: HEnt, trail: Trail, T: number, row = e.out.row): void {
     trail.put(e.stamp, T, sheet.q, row * 3, this.spec.unit, sheet.f, row * sheet.nf, parentOf(e.me));
   }
 
-  private crowdCommit(crowd: Crowd<HEnt>, e: HEnt, T: number): void {
+  private crowdCommit(crowd: Crowd<HEnt, Face>, e: HEnt, T: number): void {
     if (e.removed) return;
     const o = e.out;
     if (o.watch === 0) {

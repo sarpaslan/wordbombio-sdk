@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { createTestGame } from "../src/testing.js";
 import { makeSpec } from "../src/world/def.js";
 import type { Ent, StepWorld, WorldDef } from "../src/world/index.js";
 import { rig } from "./world-helpers.js";
@@ -50,4 +51,51 @@ describe("world awake kinds", () => {
   it("is part of the world's shape", () => {
     assert.notEqual(makeSpec(timed(true)).shape, makeSpec(timed(false)).shape);
   });
+});
+
+it("ticks an entity once a tick, also when another wakes it in the tick it fell asleep", () => {
+  const def: WorldDef = {
+    axes: "xz",
+    size: 5000,
+    rate: 15,
+    kinds: {
+      crate: {
+        fields: { push: "int" },
+        tick(me) {
+          if (Number(me.push) <= 0) return;
+          me.push = Number(me.push) - 1;
+          me.x += 1;
+        },
+      },
+      piston: {
+        awake: true,
+        fields: { n: "int" },
+        tick(me, w) {
+          me.n = Number(me.n) + 1;
+          const crate = Number(me.n) % 12 === 0 ? w.all("crate")[0] : undefined;
+          if (crate) crate.push = 10;
+        },
+      },
+    },
+  };
+  let crate: Ent | null = null;
+  const t = createTestGame(
+    (game) => {
+      crate = game.world.spawn("crate");
+      game.world.spawn("piston");
+    },
+    { started: true, world: def, players: [{ name: "Ann" }] },
+  );
+  const x = () => crate?.x ?? 0;
+  let was = x();
+  let tick = t.game.world.tick;
+  for (let i = 0; i < 1000; i++) {
+    t.advance(11);
+    const now = t.game.world.tick;
+    assert.ok(x() - was <= now - tick, `${x() - was} units in ${now - tick} ticks`);
+    was = x();
+    tick = now;
+  }
+  assert.ok(was > 50);
+  t.close();
 });

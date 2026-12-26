@@ -145,8 +145,9 @@ export class Grid<T extends { out: Out }> {
   }
 }
 
-export interface Track<T> {
+export interface Track<T, F = unknown> {
   readonly e: T;
+  readonly face: F | null;
   epoch: number;
   n: number;
   want: number;
@@ -162,12 +163,12 @@ export interface Track<T> {
   gone: boolean;
 }
 
-export function track<T extends { out: Out }>(e: T, d2: number, fixed: boolean): Track<T> {
-  return { e, epoch: e.out.epoch, n: 1, want: 1, told: 1, toldAt: Number.NEGATIVE_INFINITY, before: 1, at: 0, since: Number.NEGATIVE_INFINITY, past: null, mark: 0, d2, fixed, gone: false };
+export function track<T extends { out: Out }, F>(e: T, d2: number, fixed: boolean, face: F | null): Track<T, F> {
+  return { e, face, epoch: e.out.epoch, n: 1, want: 1, told: 1, toldAt: Number.NEGATIVE_INFINITY, before: 1, at: 0, since: Number.NEGATIVE_INFINITY, past: null, mark: 0, d2, fixed, gone: false };
 }
 
-export interface Change<T> {
-  t: Track<T>;
+export interface Change<T, F> {
+  t: Track<T, F>;
   n: number;
   from: Trail | null;
   upto: number;
@@ -181,8 +182,8 @@ export interface Coming<T> {
 }
 
 export class Viewer<T extends { id: number; out: Out }, F> {
-  readonly tracks = new Map<number, Track<T>>();
-  list: Track<T>[] = [];
+  readonly tracks = new Map<number, Track<T, F>>();
+  list: Track<T, F>[] = [];
   coming: Coming<T>[] = [];
   readonly people = new Map<F, { count: number; version: number }>();
   x = Number.NaN;
@@ -199,7 +200,7 @@ export class Viewer<T extends { id: number; out: Out }, F> {
 
   constructor(readonly n: number) {}
 
-  add(t: Track<T>): void {
+  add(t: Track<T, F>): void {
     this.tracks.set(t.e.id, t);
     this.list.push(t);
     t.e.out.watch++;
@@ -221,14 +222,14 @@ export class Viewer<T extends { id: number; out: Out }, F> {
     this.list.length = k;
   }
 
-  switch(t: Track<T>, n: number): void {
+  switch(t: Track<T, F>, n: number): void {
     t.n = n;
     if (n === 1) return;
     const tier = t.e.out.tiers[paceIndex(n)];
     if (tier) tier.users++;
   }
 
-  private release(t: Track<T>): void {
+  private release(t: Track<T, F>): void {
     leaveTier(t.e.out, t.n);
     t.e.out.watch--;
     if (this.tracks.get(t.e.id) === t) this.tracks.delete(t.e.id);
@@ -286,9 +287,10 @@ export function leaveTier(o: Out, n: number): void {
   o.live--;
 }
 
-export class Crowd<T extends { id: number; out: Out }> {
+export class Crowd<T extends { id: number; out: Out }, F> {
   turn = 0;
   marks = 0;
+  stirred = 0;
   readonly arena = new Writer(65_536);
   readonly small = new Writer(4096);
   readonly far = new Writer(4096);
@@ -299,13 +301,17 @@ export class Crowd<T extends { id: number; out: Out }> {
   readonly found: T[] = [];
   fresh: T[] = [];
   warm: T[] = [];
-  readonly changes: Change<T>[] = [];
+  readonly changes: Change<T, F>[] = [];
   viewers = 0;
 
   readonly sheet: Sheet;
 
   constructor(readonly grid: Grid<T>, nf: number) {
     this.sheet = new Sheet(nf);
+  }
+
+  get due(): boolean {
+    return this.lag.size > 0 || this.turn < this.stirred + LOOK_TURNS;
   }
 }
 

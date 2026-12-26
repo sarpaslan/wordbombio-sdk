@@ -305,6 +305,90 @@ describe("a page that stays loaded between two matches of its room", () => {
   });
 });
 
+describe("people and places of a shared game", () => {
+  const spots: Record<string, number> = { Ann: 1000, Bob: 10, Cem: 0 };
+  const town = (names: string[]) =>
+    createTestGame((game) => void game.on("join", ({ player }) => void game.world.spawn("hero", { owner: player.sid, x: spots[player.name] ?? 0 })), { shared: true, started: true, world: field, players: names.map((name) => ({ name })) });
+
+  it("introduces somebody again after they gave away what was in sight", () => {
+    const t = town(["Ann", "Bob", "Cem"]);
+    const cem = t.client("s3").world;
+    const log: string[] = [];
+    cem.on("meet", ({ player }) => log.push(`meet ${player.name}`));
+    cem.on("part", ({ player }) => log.push(`part ${player.name}`));
+    t.advance(2000);
+    const pet = t.game.world.spawn("pet", { owner: "s1", x: 5 });
+    t.advance(1500);
+    t.game.world.give(pet, "s2");
+    t.advance(1500);
+    assert.deepEqual(log.splice(0), ["meet Bob", "meet Cem", "meet Ann", "part Ann"]);
+    t.game.world.set(t.game.world.all("hero").find((e) => e.owner === "s1") ?? 0, { x: 12 });
+    t.advance(1500);
+    assert.deepEqual(log, ["meet Ann"]);
+    assert.equal(cem.player("s1")?.name, "Ann");
+    t.close();
+  });
+
+  it("notices at once what is put near a player or far from them while nothing else moves", () => {
+    for (let i = 0; i < 6; i++) {
+      const t = town(["Ann", "Cem"]);
+      const crate = t.game.world.spawn("pet", { x: 5 });
+      t.advance(4000 + i * 37);
+      const page = t.client("s2").world;
+      const ann = t.game.world.all("hero").find((e) => e.owner === "s1");
+      assert.ok(ann && page.get(crate.id) && !page.get(ann.id));
+      t.game.world.set(ann, { x: 8 });
+      t.advance(700);
+      assert.ok(page.get(ann.id));
+      t.game.world.set(crate, { x: 900 });
+      t.advance(1200);
+      assert.equal(page.get(crate.id), null);
+      t.close();
+    }
+  });
+
+  it("shows the world of now after a match that stopped before anybody had it", () => {
+    for (const gap of [0, 20, 60]) {
+      const t = createTestGame(
+        (game) => {
+          const sun = game.world.spawn("sun");
+          game.every(50, () => game.world.set(sun, { time: Number(sun.time) + 1 }));
+        },
+        { shared: true, started: true, world: field, players: [{ name: "Ann", room: "a" }, { name: "Bob", room: "b" }] },
+      );
+      t.advance(2000);
+      t.stop("a");
+      t.advance(3000);
+      t.start("a");
+      t.advance(gap);
+      t.stop("a");
+      t.advance(3000);
+      t.start("a");
+      t.advance(3000);
+      const sun = t.game.world.all("sun")[0];
+      assert.ok(Number(sun?.time) - Number(t.client("s1").world.entities.find((e) => e.kind === "sun")?.fields.time) <= 10, `after ${gap} ms`);
+      t.close();
+    }
+  });
+
+  it("forgets a message of somebody who left while it was on its way", () => {
+    for (const shared of [true, false]) {
+      const got: unknown[] = [];
+      const t = createTestGame((game) => void game.wire.on("hi", ({ data }) => got.push(data)), { shared, started: true, players: [{ name: "Ann" }, { name: "Bob" }] });
+      const { wire } = t.page("s1");
+      void wire.open();
+      t.advance(1000);
+      t.page("s1").lag(200);
+      wire.send("hi", 1);
+      t.leave("s1");
+      t.advance(1000);
+      assert.deepEqual(got, []);
+      assert.deepEqual(t.errors, []);
+      t.close();
+    }
+  });
+});
+
 const HASH = "f".repeat(32);
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
