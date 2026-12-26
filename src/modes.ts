@@ -1566,6 +1566,7 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
   private later = true;
   private usual = true;
   private together = false;
+  private shown: readonly MatchDetail[] = [];
   private tongues: readonly string[] = Object.freeze([DEFAULT_LANGUAGE]);
 
   static found<S extends object, V extends object, O extends OptionDefs, D>(ctx: HostedContext, lateJoin = true): SharedGame<S, V, O, D> {
@@ -1605,11 +1606,12 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
   }
 
   override get details(): readonly MatchDetail[] {
-    return [];
+    return this.shown;
   }
 
-  override set details(_next: readonly MatchDetail[]) {
-    throw new WordBombError("INVALID", "a shared game has no match details: set them on one room, game.rooms.get(player.room)");
+  override set details(next: readonly MatchDetail[]) {
+    this.shown = detailsOf(next);
+    for (const room of this.playing) room.details = this.shown;
   }
 
   override get state(): S {
@@ -1845,6 +1847,7 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
   private begun(room: HostedGame<S, V, O, D>): void {
     if (this.playing.has(room)) return;
     this.playing.add(room);
+    if (this.shown.length) room.details = this.shown;
     this.events.fire("start", { game: this, room });
     for (const player of [...room.players.values()]) this.come(player);
   }

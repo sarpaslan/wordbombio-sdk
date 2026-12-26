@@ -112,14 +112,36 @@ describe("a game shared by rooms", () => {
     t.close();
   });
 
+  it("puts details on the match of every room, and a room can have its own", () => {
+    const day = (value: number) => [{ label: "Day", value }];
+    const t = createTestGame((game) => void (game.details = day(1)), { shared: true, players: [{ name: "Ann", room: "a" }, { name: "Bob", room: "b" }] });
+    const of = (key: string) => t.game.rooms.get(key)?.details;
+    assert.deepEqual([t.game.details, of("a"), of("b")], [day(1), [], []]);
+    t.start("a");
+    assert.deepEqual([of("a"), of("b")], [day(1), []]);
+    t.game.details = day(2);
+    t.start("b");
+    assert.deepEqual([of("a"), of("b")], [day(2), day(2)]);
+    const b = t.game.rooms.get("b");
+    assert.ok(b);
+    b.details = day(9);
+    assert.deepEqual([t.game.details, of("a"), of("b")], [day(2), day(2), day(9)]);
+    t.stop("b");
+    t.start("b");
+    assert.deepEqual(of("b"), day(2));
+    assert.throws(() => {
+      t.game.details = [{ label: "Day", value: "x".repeat(33) }];
+    }, /details\[0\]\.value/);
+    assert.deepEqual(t.game.details, day(2));
+    assert.deepEqual(t.errors, []);
+    t.close();
+  });
+
   it("ends one room's match and refuses what a game for ever can't do", async () => {
     const t = createTestGame(() => {}, { shared: true, started: true, players: [{ name: "Ann", room: "a" }, { name: "Bob", room: "b" }] });
     await assert.rejects(t.game.end({ ranking: ["s1"] }), /game\.rooms/);
     await assert.rejects(t.game.abort(), /game\.rooms/);
     assert.throws(() => t.game.keep(new Uint8Array(1)), /shared game keeps nothing/);
-    assert.throws(() => {
-      t.game.details = [];
-    }, /game\.rooms/);
     let ticks = 0;
     t.game.every(100, () => ticks++);
     const { signal } = t.game;
