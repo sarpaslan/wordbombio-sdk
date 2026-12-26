@@ -426,6 +426,53 @@ describe("preview --mode", () => {
     }
   });
 
+  it("doesn't start a mode that dies on every join over and over", async (t) => {
+    t.mock.method(console, "error", () => {});
+    await writeFile(file("deaths.txt"), "");
+    await writeFile(
+      file("doomed.mjs"),
+      `import { appendFileSync } from "node:fs";
+      export default (game) => { game.on("join", () => { appendFileSync(${JSON.stringify(file("deaths.txt"))}, "x"); process.exit(3); }); };`,
+    );
+    const at = await startPreview({ dir: file("client"), port: 0, mode: file("doomed.mjs"), watch: false });
+    let over = false;
+    const visit = async (slow: number): Promise<void> => {
+      for (let token = ""; !over; ) {
+        const socket = new WebSocket(`${at.url.replace("http", "ws")}_preview/room`);
+        let next = "";
+        socket.onopen = () => socket.send(JSON.stringify({ t: "tab", tab: token }));
+        socket.onmessage = (e) => {
+          const m = typeof e.data === "string" ? JSON.parse(e.data) : {};
+          if (m.t === "reload") next = m.tab;
+        };
+        while (!over && !next) await settle(20);
+        socket.close();
+        token = next;
+        await settle(slow);
+      }
+    };
+    const visits: Promise<void>[] = [];
+    try {
+      visits.push(visit(0), visit(400));
+      const deaths = async () => (await readFile(file("deaths.txt"), "utf8")).length;
+      const died = async (n: number) => {
+        for (let i = 0; i < 400 && (await deaths()) < n; i++) await settle(20);
+        assert.ok((await deaths()) >= n, `${await deaths()} deaths, not ${n}`);
+      };
+      await died(1);
+      await settle(500);
+      visits.push(visit(800));
+      await died(2);
+      await settle(5000);
+      const count = await deaths();
+      assert.ok(count <= 3, `${count} deaths`);
+    } finally {
+      over = true;
+      await Promise.all(visits);
+      await at.close();
+    }
+  });
+
   it("waits a moment for a port that a closing preview still has", async () => {
     const first = await startPreview({ dir: file("client"), port: 0 });
     const port = Number(new URL(first.url).port);

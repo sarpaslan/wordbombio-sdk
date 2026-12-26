@@ -896,9 +896,9 @@ export class PreviewApp {
   }
 
   private join(socket: PageSocket, address: URLSearchParams, id: string): void {
-    if (!this.child) this.restart();
     const known = this.tabs.get(id);
     const back = known?.away ? known : null;
+    if (!back && !this.child) this.restart();
     if (back?.away) {
       clearTimeout(back.away);
       Object.assign(back, { away: null, socket, greeted: false });
