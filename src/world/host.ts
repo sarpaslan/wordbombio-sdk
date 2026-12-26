@@ -1038,7 +1038,7 @@ class Host<D> implements HostWorld<D> {
     this.activate(e);
     e.held.clear();
     e.out.epoch++;
-    this.lookAgain = true;
+    if (this.crowd) this.lookAgain = true;
     this.regive.add(e.id);
     e.dirty = true;
     this.dirty.add(e);

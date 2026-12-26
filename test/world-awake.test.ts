@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createTestGame } from "../src/testing.js";
 import { makeSpec } from "../src/world/def.js";
-import type { Ent, StepWorld, WorldDef } from "../src/world/index.js";
+import { hostWorld, type Ent, type StepWorld, type WorldDef } from "../src/world/index.js";
 import { rig } from "./world-helpers.js";
 
 interface Timed {
@@ -98,4 +98,48 @@ it("ticks an entity once a tick, also when another wakes it in the tick it fell 
   }
   assert.ok(was > 50);
   t.close();
+});
+
+it("goes back to sleep after an entity got another owner", () => {
+  for (const strict of [false, true]) {
+    for (const near of [{}, { near: 40 }]) {
+      const def: WorldDef = { axes: "xz", size: 1000, rate: 10, kinds: { car: { ...near, fields: { fuel: "int" } } } };
+      let now = 1_000_000;
+      let wakes = 0;
+      const timers = new Set<{ at: number; run(): void }>();
+      const host = hostWorld(def, {
+        strict,
+        keeps: false,
+        now: () => now,
+        kept: () => null,
+        keep: () => {},
+        limits: () => ({ frames: 60, bytes: 4096 }),
+        send: () => true,
+        wait(ms, run) {
+          const timer = { at: now + ms, run };
+          timers.add(timer);
+          return () => void timers.delete(timer);
+        },
+      });
+      const pass = (ms: number): void => {
+        for (const end = now + ms; now < end; now++) {
+          for (const timer of [...timers]) {
+            if (timer.at > now || !timers.delete(timer)) continue;
+            wakes++;
+            timer.run();
+          }
+        }
+      };
+      host.join("ann");
+      host.join("bob");
+      const car = host.spawn("car", { owner: "ann", fuel: 5 });
+      pass(5000);
+      host.give(car, "bob");
+      pass(5000);
+      wakes = 0;
+      pass(20_000);
+      assert.ok(wakes <= 4, `${wakes} timers in 20 quiet seconds, shared ${strict}, ${JSON.stringify(near)}`);
+      host.dispose();
+    }
+  }
 });
