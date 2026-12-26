@@ -137,6 +137,22 @@ describe("a game shared by rooms", () => {
     t.close();
   });
 
+  it("takes new details in every handler, also while a match ends", () => {
+    const t = createTestGame(
+      (game) => {
+        const count = () => void (game.details = [{ label: "Players", value: game.players.size }]);
+        for (const event of ["start", "join", "leave", "stop"] as const) game.on(event, count);
+      },
+      { shared: true, started: true, players: [{ name: "Ann", room: "a" }, { name: "Bob", room: "a" }, { name: "Cem", room: "b" }] },
+    );
+    const b = () => t.game.rooms.get("b")?.details[0]?.value;
+    assert.equal(b(), 3);
+    t.stop("a");
+    assert.equal(b(), 1);
+    assert.deepEqual(t.errors, []);
+    t.close();
+  });
+
   it("ends one room's match and refuses what a game for ever can't do", async () => {
     const t = createTestGame(() => {}, { shared: true, started: true, players: [{ name: "Ann", room: "a" }, { name: "Bob", room: "b" }] });
     await assert.rejects(t.game.end({ ranking: ["s1"] }), /game\.rooms/);

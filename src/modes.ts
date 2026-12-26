@@ -1611,7 +1611,7 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
 
   override set details(next: readonly MatchDetail[]) {
     this.shown = detailsOf(next);
-    for (const room of this.playing) room.details = this.shown;
+    for (const room of this.playing) if (room.started) room.details = this.shown;
   }
 
   override get state(): S {
