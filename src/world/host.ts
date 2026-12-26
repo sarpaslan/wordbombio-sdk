@@ -135,6 +135,9 @@ const STALE_MS = 2000;
 const HAIR_MS = 1e-6;
 const CROWD_SLOWEST_MS = 250;
 const CROWD_CALM_MS = 1500;
+const CROWD_HURRY = 0.9;
+const CROWD_FEEL = 0.2;
+const CROWD_FULL = 1.1;
 const BEEN = 4096;
 const WHOLE = 4;
 const ADDED = 5;
@@ -2599,8 +2602,11 @@ class Host<D> implements HostWorld<D> {
     crowd.fresh = this.fresh;
     this.fresh = [];
     const each = this.port.limits().each ?? Infinity;
-    const most = (Math.min(this.spec.budget, each) * this.interval) / 1000 - 12;
-    const slowest = slowestPace(this.interval);
+    const quickest = this.quickest();
+    const next = Math.max(quickest, this.interval * CROWD_HURRY);
+    const most = (Math.min(this.spec.budget, each) * quickest) / 1000 - 12;
+    const slowest = slowestPace(quickest);
+    crowd.bytes = 0;
     this.keepFree = 1;
     this.deltaFrames = 1;
     let sent = 0;
@@ -2629,7 +2635,6 @@ class Host<D> implements HostWorld<D> {
     for (const e of crowd.warm) if (!e.born) this.crowdCommit(crowd, e, T);
     this.settleChanges(crowd, T);
     this.lastFlush = now;
-    const quickest = this.quickest();
     if (refused.length > 0) {
       this.interval = Math.min(CROWD_SLOWEST_MS, this.interval * 1.25);
       this.calmAt = now + CROWD_CALM_MS;
@@ -2640,7 +2645,13 @@ class Host<D> implements HostWorld<D> {
         this.players.set(p.sid, p);
         for (const [sid, other] of rest) this.players.set(sid, other);
       }
-    } else if (now >= this.calmAt || this.interval < quickest) this.interval = Math.max(quickest, this.interval * 0.9);
+    } else {
+      const share = each * this.players.size;
+      crowd.load += ((crowd.bytes * 1000) / this.interval - crowd.load) * CROWD_FEEL;
+      if (this.interval < quickest) this.interval = next;
+      else if (crowd.load > share * CROWD_FULL) this.interval = Math.min(CROWD_SLOWEST_MS, this.interval / CROWD_HURRY);
+      else if (now >= this.calmAt && (crowd.bytes * 1000) / next <= share) this.interval = next;
+    }
     this.dirty.clear();
     this.bury(removed);
     this.finish();
@@ -3031,6 +3042,7 @@ class Host<D> implements HostWorld<D> {
         for (const t of sight.list) t.gone = false;
         return p.waits ? null : false;
       }
+      crowd.bytes += payload.length;
       this.logDelta(aud, payload);
       aud.n = payload[1] ?? 0;
       aud.echoGap = ECHO_MS;

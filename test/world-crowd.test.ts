@@ -307,7 +307,7 @@ describe("crowds in a shared world", () => {
   });
 
   it("keeps a fight at the full rate in a crowd that has used up its budget", () => {
-    const n = net(() => false, () => false, 1000);
+    const n = net(() => false, () => false, undefined, { ...def, budget: 1 });
     const ids = crowd(n, () => ({}));
     n.host.prefer((_, sid, distance) => (sid === "me" && distance < 16 ? Infinity : 1));
     n.run(8000);
@@ -316,6 +316,33 @@ describe("crowds in a shared world", () => {
     const far = ids.slice(80).map((id) => seen.get(id)?.late ?? 0);
     assert.ok(Math.max(...near) <= 350, `near ones are ${near.join(" ")} ms late`);
     assert.ok(Math.min(...far) >= 600, `far ones are ${far.join(" ")} ms late`);
+    n.host.dispose();
+  });
+
+  it("slows down far things, not everybody, when a crowd reaches what the application may send", () => {
+    const each = 4000;
+    const cap = (20 * each) / 0.75;
+    let refused = 0;
+    let turns: { at: number; all: number }[] = [];
+    const n: Net = net(() => false, () => {
+      const all = [...n.sent.values()].reduce((a, b) => a + b, 0);
+      turns = turns.filter((turn) => n.now - turn.at < 1000);
+      turns.push({ at: n.now, all });
+      if (all - (turns[0]?.all ?? 0) < cap) return false;
+      refused++;
+      return true;
+    }, each);
+    const ids = crowd(n, () => ({}));
+    for (let i = 0; i < 19; i++) {
+      n.join(`p${i}`);
+      n.host.spawn("hero", { owner: `p${i}`, x: i / 10, hp: 9 });
+    }
+    n.run(12_000);
+    refused = 0;
+    const seen = watch(n, "me", ids, 10_000);
+    assert.equal(refused, 0);
+    const near = ids.slice(0, 5).map((id) => seen.get(id)?.late ?? Infinity);
+    assert.ok(Math.max(...near) <= 400, `near ones are ${near.join(" ")} ms late`);
     n.host.dispose();
   });
 

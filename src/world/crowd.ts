@@ -291,6 +291,8 @@ export class Crowd<T extends { id: number; out: Out }, F> {
   turn = 0;
   marks = 0;
   stirred = 0;
+  bytes = 0;
+  load = 0;
   readonly arena = new Writer(65_536);
   readonly small = new Writer(4096);
   readonly far = new Writer(4096);
