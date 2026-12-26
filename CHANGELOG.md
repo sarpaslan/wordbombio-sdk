@@ -4,6 +4,19 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ## Unreleased
 
+**One world for many rooms.** With `shared: true` everyone who picks your application, in any room, plays in one game that goes on while rooms come and go. Give your kinds `near`, and each player gets what is around them, the nearest at the full rate.
+
+```ts
+import world from "./client/world.js";
+
+bot.mode({ client: new URL("./client/", import.meta.url), world, shared: true }, (game) => {
+  game.on("join", ({ player }) => game.world.spawn("hero", { owner: player.sid }));
+  game.on("leave", ({ player }) => game.world.drop(player.sid));
+});
+```
+
+Existing modes run as before.
+
 ### Added
 
 - `shared: true` in `bot.mode` makes one game of all rooms: the handler runs once, `game.players` has the people of every room with a running match, `game.rooms` the rooms, and views, events, messages and the world go to players of any room. `createTestGame` and the preview (`?room=b`, `--rooms n`) run it too. See Games shared by rooms.

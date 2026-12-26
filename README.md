@@ -299,6 +299,17 @@ npx @wordbombio/sdk preview client --host preview.js --players 2
 - [Avatar Dungeon](https://github.com/sarpaslan/wordbombio-avatar-dungeon): players walk a dark dungeon as their own Word Bomb avatars.
 - Players' Word Bomb avatars, with their emotes, name plates, footsteps and movement, come from the [Word Bomb Avatar Toolkit](https://github.com/sarpaslan/wordbombio-avatar-toolkit) (`@wordbombio/avatar-toolkit`).
 
+**One world for many rooms.** With `shared: true` everyone who picks your application, in any room, plays in one game that goes on while rooms come and go. See Games shared by rooms in [AGENTS.md](./AGENTS.md).
+
+```ts
+import world from "./client/world.js";
+
+bot.mode({ client: new URL("./client/", import.meta.url), world, shared: true }, (game) => {
+  game.on("join", ({ player }) => game.world.spawn("hero", { owner: player.sid }));
+  game.on("leave", ({ player }) => game.world.drop(player.sid));
+});
+```
+
 ## Popups
 
 **Showing a message:**
