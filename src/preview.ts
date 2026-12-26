@@ -36,6 +36,8 @@ export interface Preview {
 
 const MODE_PLAYERS = 32;
 const MODE_ROOMS = 40;
+const PORT_TRIES = 10;
+const PORT_WAIT_MS = 200;
 const TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",
@@ -1236,7 +1238,7 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     const socket = PageSocket.accept(req, stream, head);
     if (socket) app.connect(socket, url.searchParams);
   };
-  const open = async (host: string, at: number): Promise<Server> => {
+  const listen = async (host: string, at: number): Promise<Server> => {
     const server = createServer(answer);
     server.on("upgrade", upgrade);
     await new Promise<void>((done, fail) => {
@@ -1247,6 +1249,16 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
       });
     });
     return server;
+  };
+  const open = async (host: string, at: number): Promise<Server> => {
+    for (let tries = PORT_TRIES; ; tries--) {
+      try {
+        return await listen(host, at);
+      } catch (e) {
+        if (!(e instanceof WordBombError) || at === 0 || port === 0 || tries <= 1) throw e;
+        await new Promise((done) => setTimeout(done, PORT_WAIT_MS));
+      }
+    }
   };
   const shut = (server: Server): Promise<void> => new Promise((done) => server.close(() => done()));
   const servers: Server[] = [];

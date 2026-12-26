@@ -54,6 +54,7 @@ const ROOM = /^[A-Za-z0-9_-]{1,32}$/;
 const LANGUAGE = /^[a-z]{2,3}-[A-Z]{2}$/;
 const LOOK_MS = 300;
 const REPLY_MS = 900;
+const SAVE_POLL_MS = 500;
 const SAVE_MS = 120;
 const KILL_MS = 1500;
 const RELOAD_MS = 10_000;
@@ -627,6 +628,7 @@ export class PreviewApp {
   private saving: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private failed = false;
+  private waiting: ReturnType<typeof setInterval> | null = null;
   private stopping = false;
   private seq = 0;
 
@@ -753,6 +755,7 @@ export class PreviewApp {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.rest();
     this.turned();
     if (this.saving) clearTimeout(this.saving);
     if (this.rebuilding) clearTimeout(this.rebuilding);
@@ -779,6 +782,7 @@ export class PreviewApp {
 
   private run(): void {
     if (this.closed) return;
+    this.rest();
     this.turn();
     this.runs++;
     this.ranAt = Date.now();
@@ -798,11 +802,17 @@ export class PreviewApp {
       if (this.child !== child) return;
       this.child = null;
       this.failed = true;
-      console.error(`[preview] your mode's process stopped${code ? ` with code ${code}` : ""}. It starts again when you save it`);
-      this.down("Your mode isn't running. The terminal says why, and it starts again when you save it");
+      console.error(`[preview] your mode's process stopped${code ? ` with code ${code}` : ""}. It starts again when you save it or open a page`);
+      this.down("Your mode isn't running. The terminal says why, and it starts again when you save it or load this page again");
+      if (!this.options.watch) this.waiting = setInterval(() => this.moved() && this.restart(), SAVE_POLL_MS);
       this.settled();
       this.turned();
     });
+  }
+
+  private rest(): void {
+    if (this.waiting) clearInterval(this.waiting);
+    this.waiting = null;
   }
 
   private typescript(): string[] {
@@ -886,6 +896,7 @@ export class PreviewApp {
   }
 
   private join(socket: PageSocket, address: URLSearchParams, id: string): void {
+    if (!this.child) this.restart();
     const known = this.tabs.get(id);
     const back = known?.away ? known : null;
     if (back?.away) {

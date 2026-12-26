@@ -397,6 +397,46 @@ describe("preview --mode", () => {
     }
   });
 
+  it("starts a mode that stopped again when its file is saved, or a page opens, with --no-watch too", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const code = (n: number) => `export default (game) => { game.state = { n: ${n} }; game.on("input", () => process.exit(3)); };`;
+    await writeFile(file("frail.mjs"), code(1));
+    const at = await startPreview({ dir: file("client"), port: 0, mode: file("frail.mjs"), watch: false });
+    try {
+      const a = await Tab.open(at, "");
+      await a.sees("state", (m) => m.v.n === 1);
+      await writeFile(file("frail.mjs"), code(2));
+      await settle(1500);
+      assert.equal(a.last("state").v.n, 1, "a save changes nothing while the mode runs");
+      a.say("in", { n: "die" });
+      await a.sees("state", (m) => m.v.n === 2);
+      a.say("in", { n: "die" });
+      for (let i = 0; i < 300 && a.heard.filter((m) => m.t === "down").length < 2; i++) await settle(10);
+      const b = await Tab.open(at, "");
+      await b.sees("state", (m) => m.v.n === 2);
+      await writeFile(file("frail.mjs"), "export default (");
+      b.say("in", { n: "die" });
+      await settle(800);
+      await writeFile(file("frail.mjs"), code(3));
+      await b.sees("state", (m) => m.v.n === 3);
+      a.close();
+      b.close();
+    } finally {
+      await at.close();
+    }
+  });
+
+  it("waits a moment for a port that a closing preview still has", async () => {
+    const first = await startPreview({ dir: file("client"), port: 0 });
+    const port = Number(new URL(first.url).port);
+    const next = startPreview({ dir: file("client"), port });
+    await settle(400);
+    await first.close();
+    const second = await next;
+    assert.equal(second.url, first.url);
+    await second.close();
+  });
+
   it("gives everybody a new session when a save makes the mode shared", async () => {
     const code = (shared: boolean) => `export const def = { shared: ${shared} }; export default (game) => { game.state = { shared: ${shared} }; };`;
     await writeFile(file("turns.mjs"), code(false));
