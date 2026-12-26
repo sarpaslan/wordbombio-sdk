@@ -2,7 +2,7 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
-## Unreleased
+## 5.19.0 - 2026-12-26
 
 **One world for many rooms.** With `shared: true` everyone who picks your application, in any room, plays in one game that goes on while rooms come and go. Give your kinds `near`, and each player gets what is around them, the nearest at the full rate.
 
