@@ -22,6 +22,7 @@ import {
   S_DATA,
   S_DEL,
   S_FAR,
+  S_PACE,
   S_REC,
   S_SMALL,
   S_WHO,
@@ -102,6 +103,8 @@ const OFFLINE_MS = 1000;
 const CLAIM_MS = 1000;
 const MARGIN_RATE = 0.05;
 const MARGIN_GROW = 0.15;
+const LAG_GROW = 0.35;
+const LAG_RATE = 0.25;
 const LATE_DECAY_MS = 10000;
 const LATE_ROOM = 50;
 const LATE_MOST = 300;
@@ -196,6 +199,10 @@ interface CEnt {
   stood: Point & { on: number | null };
   refused: boolean;
   placing: boolean;
+  lag: number;
+  frames: number;
+  framesWas: number;
+  framesAt: number;
   wx: number;
   wy: number;
   wz: number;
@@ -315,6 +322,7 @@ class Client<D> implements ClientWorld<D> {
   private lateMax = 0;
   private lateAt = 0;
   private frameTick = -Infinity;
+  private gapMs: number;
   private readonly from = { x: 0, y: 0, z: 0 };
   private dataVersions: { tick: number; value: D | undefined }[] = [];
   private nextLocal = -1;
@@ -362,6 +370,7 @@ class Client<D> implements ClientWorld<D> {
     this.before = new Float64Array(width);
     this.after = new Float64Array(width);
     this.vals = new Float64Array(width + 1);
+    this.gapMs = 1000 / this.spec.rate;
     this.marginMs = this.baseMargin();
     this.me = port.me();
     this.lag = typeof opts.lag === "number" && opts.lag > 0 ? opts.lag : 0;
@@ -375,7 +384,7 @@ class Client<D> implements ClientWorld<D> {
   }
 
   private baseMargin(): number {
-    return 1000 / this.spec.up + 1000 / this.spec.rate + 50;
+    return 1000 / this.spec.up + this.gapMs + 50;
   }
 
   get ready(): boolean {
@@ -702,6 +711,7 @@ class Client<D> implements ClientWorld<D> {
       for (let i = 0; i < count; i++) {
         if (type === S_AFTER) r.u8();
         else if (type === S_WHO) this.meet(r);
+        else if (type === S_PACE) this.paced(r.id(), r.u8(), T);
         else if (type === S_DEL) this.del(r.id(), now, dropped);
         else if (type === S_ADD) this.add(r).since = T;
         else if (type === S_SMALL || type === S_FAR) {
@@ -834,7 +844,7 @@ class Client<D> implements ClientWorld<D> {
       const far = c.draw.far(x, y, z);
       const at = c.clock.now(now);
       walked = far > REACH && far <= c.top * STALL_ROOM * span && this.stalled(c, span);
-      if (walked || (at - this.marginMs - c.draw.newest() > DRY_MS && (far > REACH || at - ms > DRY_MS))) {
+      if (walked || (at - this.marginMs - c.lag - c.draw.newest() > DRY_MS && (far > REACH || at - ms > DRY_MS))) {
         c.dry = true;
         c.walked = walked;
         c.until = ms;
@@ -852,7 +862,14 @@ class Client<D> implements ClientWorld<D> {
     this.noteLate(late, now);
     if (c.firstStamp === -Infinity) c.firstStamp = ms;
     const d = this.between(c.on, c.parent);
-    c.draw.add(ms, x, y, z, (c.shown[0] ?? 0) + d.x, (c.shown[1] ?? 0) + d.y, (c.shown[2] ?? 0) + d.z, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : (T - this.frameTick) * this.spec.stepMs, walked, idle);
+    c.draw.add(ms, x, y, z, (c.shown[0] ?? 0) + d.x, (c.shown[1] ?? 0) + d.y, (c.shown[2] ?? 0) + d.z, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : this.unheard(c, T) * this.spec.stepMs, walked, idle);
+  }
+
+  private unheard(c: CEnt, T: number): number {
+    const since = T - this.frameTick;
+    if (c.frames === 1 && c.framesWas === 1) return since;
+    const most = Math.max(c.frames, c.framesWas) * Math.max(since, this.spec.tick / this.spec.rate);
+    return Math.max(since, Math.min(most, c.raw.n > 1 ? T - c.raw.frame(c.raw.n - 2) : most));
   }
 
   private stalled(c: CEnt, span: number): boolean {
@@ -973,6 +990,23 @@ class Client<D> implements ClientWorld<D> {
     if (!c.hidden && !c.veiled) this.bus.emit("remove", c.out);
   }
 
+  private paced(id: number, n: number, T: number): void {
+    if (id === 0) {
+      this.gapMs = n > 0 ? n * 4 : 1000 / this.spec.rate;
+      return;
+    }
+    const c = this.ents.get(id);
+    if (!c) return;
+    c.framesWas = c.frames;
+    c.frames = Math.max(1, n);
+    c.framesAt = T;
+  }
+
+  private slowed(c: CEnt, seen: number): number {
+    const n = seen >= c.framesAt ? c.frames : c.framesWas;
+    return n === 1 ? 0 : Math.round(((n - 1) * this.spec.tick) / this.spec.rate);
+  }
+
   private meet(r: Reader): void {
     const player: WorldPerson = Object.freeze({ sid: r.str(), name: r.str(), language: r.str(), look: r.str() });
     const previous = this.faces.get(player.sid) ?? null;
@@ -1005,7 +1039,7 @@ class Client<D> implements ClientWorld<D> {
       dropped.push(c);
       return;
     }
-    c.removeAt = now + this.marginMs + this.fieldLag;
+    c.removeAt = now + this.marginMs + c.lag + this.fieldLag;
   }
 
   private drop(c: CEnt, slot = false): void {
@@ -1073,6 +1107,10 @@ class Client<D> implements ClientWorld<D> {
       stood: { x: 0, y: 0, z: 0, on: null },
       refused: false,
       placing: false,
+      lag: 0,
+      frames: 1,
+      framesWas: 1,
+      framesAt: -Infinity,
       wx: 0,
       wy: 0,
       wz: 0,
@@ -1187,6 +1225,8 @@ class Client<D> implements ClientWorld<D> {
       c.zone = zone;
       c.removeAt = Infinity;
       c.held = [];
+      c.frames = c.framesWas = 1;
+      c.framesAt = -Infinity;
       keep.add(id);
       listed.push(c);
       for (const d of this.spec.dims) c.refQ[d === "x" ? 0 : d === "y" ? 1 : 2] = readQ(r, this.spec);
@@ -1240,6 +1280,7 @@ class Client<D> implements ClientWorld<D> {
     }
     this.wclock.saw(T * this.spec.stepMs, now);
     this.missedAt = Infinity;
+    this.gapMs = 1000 / this.spec.rate;
     this.frameAt = now;
     this.offline = this.appDown;
     this.gen = gen;
@@ -1921,15 +1962,16 @@ class Client<D> implements ClientWorld<D> {
     if (c.local && c.me) {
       readValues(c.me, k, vals);
     } else {
-      const mark = c.raw.mark(call.seen, call.back);
-      let known = c.raw.read(call.seen, call.back, vals, k.hop);
+      const back = call.back + this.slowed(c, call.seen);
+      const mark = c.raw.mark(call.seen, back);
+      let known = c.raw.read(call.seen, back, vals, k.hop);
       let placed = false;
       for (const h of c.held) {
         if (!h.reading || (call.replay && call.tick <= h.c)) continue;
         const waits = h.ackFrame < 0 || call.seen < h.ackFrame;
         const i = !waits && h.answer && mark < h.answer.stamp ? c.raw.find(h.answer.stamp, h.answer.frame) : -1;
         if (!waits && i < 0) {
-          if (!call.replay && !(h.answer && mark >= h.answer.stamp && call.seen - call.back < h.answer.stamp + this.spec.tick)) h.reading = false;
+          if (!call.replay && !(h.answer && mark >= h.answer.stamp && call.seen - back < h.answer.stamp + this.spec.tick)) h.reading = false;
           continue;
         }
         if (!known) {
@@ -1949,7 +1991,7 @@ class Client<D> implements ClientWorld<D> {
       view.parent = vals[n] || null;
       if (c.raw.n >= 2) {
         const a = c.raw.n - 1;
-        const fresh = call.seen - call.back - c.raw.frame(a) < (this.spec.tick / this.spec.rate) * 2;
+        const fresh = call.seen - back - c.raw.frame(a) < (this.spec.tick / this.spec.rate) * 2 * c.frames;
         for (let j = 0; fresh && j < 3; j++) if (c.raw.value(a, j) !== c.raw.value(a - 1, j)) call.moving = true;
       }
       if (c.held.length > 0) call.moving = true;
@@ -2237,7 +2279,7 @@ class Client<D> implements ClientWorld<D> {
   }
 
   private drawAll(now: number, dt: number): void {
-    const target = Math.max(this.baseMargin(), this.lateMax * Math.exp(-(now - this.lateAt) / LATE_DECAY_MS) + 1000 / this.spec.rate + LATE_ROOM);
+    const target = Math.max(this.baseMargin(), this.lateMax * Math.exp(-(now - this.lateAt) / LATE_DECAY_MS) + this.gapMs + LATE_ROOM);
     if (this.marginMs < target) this.marginMs = Math.min(target, this.marginMs + dt * MARGIN_GROW);
     else this.marginMs = Math.max(target, this.marginMs - dt * MARGIN_RATE);
     this.glideKeep = Math.exp(-dt / GLIDE_MS);
@@ -2312,7 +2354,10 @@ class Client<D> implements ClientWorld<D> {
       for (const f of k.fields) out.fields[f.name] = numValue(c.me[f.name]);
     } else {
       c.ride += ((c.under === frameId ? 1 : 0) - c.ride) * (1 - this.glideKeep);
-      const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs + c.ride * ((this.spec.drawn ? 0 : REMOTE_SMOOTH_MS) + c.clock.behind());
+      const lag = c.lag;
+      const slow = (c.frames - 1) * this.gapMs;
+      if (dt > 0 && lag !== slow) c.lag = lag < slow ? Math.min(slow, lag + dt * LAG_GROW) : Math.max(slow, lag - dt * LAG_RATE);
+      const drawAt = c.clock.draw(now, this.marginMs) - this.marginMs - c.lag + c.ride * ((this.spec.drawn ? 0 : REMOTE_SMOOTH_MS) + c.clock.behind());
       let at = drawAt > -Infinity ? drawAt / this.spec.stepMs : out.tick;
       if (k.computed) at = this.drawnTick() + 1;
       let src = 0;

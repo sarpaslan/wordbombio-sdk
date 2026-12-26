@@ -87,6 +87,7 @@ export interface WorldDef<D = unknown> {
   reads?: "fresh" | "drawn";
   input?: Record<string, InputType>;
   cues?: readonly string[];
+  budget?: number;
   kinds: Record<string, KindDef<D>>;
 }
 
@@ -124,7 +125,8 @@ export interface HostPort {
   strict?: boolean;
   gather?(on: boolean): void;
   kept(): Uint8Array | null;
-  limits(): { frames: number; bytes: number };
+  limits(): { frames: number; bytes: number; rate?: number; each?: number };
+  prefer?(entity: Ent, sid: string): number;
   wait?(ms: number, run: () => void): () => void;
 }
 
@@ -183,6 +185,7 @@ export interface HostWorld<D = unknown> {
   wake(target: Ent | number): void;
   zone(sid: string, zones: readonly number[]): void;
   focus(sid: string, target: Ent | Point | number | null): void;
+  prefer(factor: ((entity: Ent, sid: string) => number) | null): void;
   send(data: Uint8Array, to?: readonly string[]): boolean;
   on<K extends keyof HostEvents>(event: K, fn: (payload: HostEvents[K]) => void): () => void;
 }

@@ -5,6 +5,7 @@ const LOW_MOST = 0.85;
 const LOW_LEAST = 0.15;
 const LOW_OWN = 0.75;
 export const LOW_FRAMES = 0.3;
+const WORLD_SHARE = 0.75;
 export const WINDOW_MS = 1100;
 
 const paced = (limit: number) => Math.max(1, Math.floor(limit * PACE));
@@ -39,6 +40,10 @@ export class Window {
     const fits = this.sum + cost + this.kept(this.waiting(now), now) + this.waiting(now) <= this.max || this.empty();
     if (!fits) this.tightAt = now;
     return fits;
+  }
+
+  most(): number {
+    return (this.max * 1000) / this.ms;
   }
 
   holds(cost: number): boolean {
@@ -146,6 +151,14 @@ export class AppBudget {
   share(sends: number, bytes: number): void {
     this.sends?.pace(sends);
     this.egress?.pace(bytes);
+  }
+
+  most(rooms: number, players: number): { rate: number; each: number } | null {
+    if (!this.frames || !this.bytes || !this.egress || !this.sends || !rooms || !players) return null;
+    return {
+      rate: Math.min(this.frames.most() / rooms, this.sends.most() / players) * WORLD_SHARE,
+      each: (Math.min(this.bytes.most(), this.egress.most()) / players) * WORLD_SHARE,
+    };
   }
 
   hold(bytes: number): void {

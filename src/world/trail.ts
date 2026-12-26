@@ -28,110 +28,142 @@ export function hopped(hop: Hop, moving: number, dx: number, dy: number, dz: num
 export class Trail {
   n = 0;
   readonly width: number;
-  private readonly stamps: Float64Array;
-  private readonly frames: Float64Array;
-  private readonly vals: Float64Array;
+  private readonly wrap: number;
+  private readonly step: number;
+  private head = 0;
+  private data: Float64Array | null = null;
 
-  constructor(readonly cap: number, readonly nf: number) {
+  constructor(cap: number, readonly nf: number) {
+    this.wrap = 2 ** Math.ceil(Math.log2(cap)) - 1;
     this.width = 4 + nf;
-    this.stamps = new Float64Array(cap);
-    this.frames = new Float64Array(cap);
-    this.vals = new Float64Array(cap * this.width);
+    this.step = this.width + 2;
+  }
+
+  get cap(): number {
+    return this.wrap + 1;
   }
 
   clear(): void {
     this.n = 0;
   }
 
+  copyOf(): Trail {
+    const next = new Trail(this.cap, this.nf);
+    next.n = this.n;
+    next.head = this.head;
+    next.data = this.data && new Float64Array(this.data);
+    return next;
+  }
+
+  private row(i: number): number {
+    return ((this.head + i) & this.wrap) * this.step;
+  }
+
   newestStamp(): number {
-    return this.n > 0 ? (this.stamps[this.n - 1] ?? 0) : -Infinity;
+    return this.n > 0 ? this.stamp(this.n - 1) : -Infinity;
   }
 
   stamp(i: number): number {
-    return this.stamps[i] ?? 0;
+    return this.data?.[this.row(i)] ?? 0;
   }
 
   frame(i: number): number {
-    return this.frames[i] ?? 0;
+    return this.data?.[this.row(i) + 1] ?? 0;
   }
 
   value(i: number, j: number): number {
-    return this.vals[i * this.width + j] ?? 0;
+    return this.data?.[this.row(i) + 2 + j] ?? 0;
   }
 
   push(stamp: number, frame: number, values: ArrayLike<number>): void {
+    const o = this.next(stamp, frame);
+    const data = this.data;
+    if (data) for (let j = 0; j < this.width; j++) data[o + j] = values[j] ?? 0;
+  }
+
+  put(stamp: number, frame: number, q: Int32Array, qi: number, unit: number, f: Float64Array, fi: number, parent: number): void {
+    const o = this.next(stamp, frame);
+    const data = this.data;
+    if (!data) return;
+    data[o] = (q[qi] ?? 0) * unit;
+    data[o + 1] = (q[qi + 1] ?? 0) * unit;
+    data[o + 2] = (q[qi + 2] ?? 0) * unit;
+    const { nf } = this;
+    for (let j = 0; j < nf; j++) data[o + 3 + j] = f[fi + j] ?? 0;
+    data[o + 3 + nf] = parent;
+  }
+
+  private next(stamp: number, frame: number): number {
+    const data = (this.data ??= new Float64Array((this.wrap + 1) * this.step));
     if (this.n > 0 && stamp < this.newestStamp()) this.n = 0;
-    if (this.n === this.cap) {
-      this.stamps.copyWithin(0, 1);
-      this.frames.copyWithin(0, 1);
-      this.vals.copyWithin(0, this.width);
+    if (this.n > this.wrap) {
+      this.head = (this.head + 1) & this.wrap;
       this.n--;
     }
-    const k = this.n++;
-    this.stamps[k] = stamp;
-    this.frames[k] = frame;
-    const o = k * this.width;
-    for (let j = 0; j < this.width; j++) this.vals[o + j] = values[j] ?? 0;
+    const o = this.row(this.n++);
+    data[o] = stamp;
+    data[o + 1] = frame;
+    return o + 2;
   }
 
   newestAt(seen: number): number {
-    for (let i = this.n - 1; i >= 0; i--) if ((this.frames[i] ?? 0) <= seen) return i;
+    for (let i = this.n - 1; i >= 0; i--) if (this.frame(i) <= seen) return i;
     return -1;
   }
 
   find(stamp: number, frame: number): number {
-    for (let i = this.n - 1; i >= 0; i--) if (this.stamps[i] === stamp && this.frames[i] === frame) return i;
+    for (let i = this.n - 1; i >= 0; i--) if (this.stamp(i) === stamp && this.frame(i) === frame) return i;
     return -1;
   }
 
   mark(seen: number, back: number): number {
     const k = this.newestAt(seen);
-    return k < 0 ? -Infinity : (this.stamps[k] ?? 0) - (this.frames[k] ?? 0) + seen - back;
+    return k < 0 ? -Infinity : this.stamp(k) - this.frame(k) + seen - back;
   }
 
   read(seen: number, back: number, out: Float64Array, hop: Hop | null): boolean {
     const k = this.newestAt(seen);
-    if (k < 0) return false;
+    const vals = this.data;
+    if (k < 0 || !vals) return false;
     const lo = Math.max(0, k - READ_WINDOW + 1);
-    const m = (this.stamps[k] ?? 0) - (this.frames[k] ?? 0) + seen - back;
+    const m = this.stamp(k) - this.frame(k) + seen - back;
     const w = this.width;
     let a = k;
     let b = k;
     let f = 0;
-    if (m <= (this.stamps[lo] ?? 0)) {
+    if (m <= this.stamp(lo)) {
       a = lo;
       b = lo;
-    } else if (m < (this.stamps[k] ?? 0)) {
+    } else if (m < this.stamp(k)) {
       let i = lo;
-      while (i < k && (this.stamps[i + 1] ?? 0) <= m) i++;
+      while (i < k && this.stamp(i + 1) <= m) i++;
       a = i;
       b = i + 1;
-      const sa = this.stamps[a] ?? 0;
-      const sb = this.stamps[b] ?? 0;
+      const sa = this.stamp(a);
+      const sb = this.stamp(b);
       f = sb > sa ? (m - sa) / (sb - sa) : 1;
     }
     const pj = w - 1;
+    const ao = this.row(a) + 2;
+    const bo = this.row(b) + 2;
     if (a !== b) {
-      const ao = a * w;
-      const bo = b * w;
-      const dx = (this.vals[bo] ?? 0) - (this.vals[ao] ?? 0);
-      const dy = (this.vals[bo + 1] ?? 0) - (this.vals[ao + 1] ?? 0);
-      const dz = (this.vals[bo + 2] ?? 0) - (this.vals[ao + 2] ?? 0);
-      if (this.vals[ao + pj] !== this.vals[bo + pj] || (hop && hopped(hop, hop.tick * ((this.stamps[b] ?? 0) - (this.stamps[a] ?? 0)), dx, dy, dz))) f = f === 1 ? 1 : 0;
+      const dx = (vals[bo] ?? 0) - (vals[ao] ?? 0);
+      const dy = (vals[bo + 1] ?? 0) - (vals[ao + 1] ?? 0);
+      const dz = (vals[bo + 2] ?? 0) - (vals[ao + 2] ?? 0);
+      if (vals[ao + pj] !== vals[bo + pj] || (hop && hopped(hop, hop.tick * (this.stamp(b) - this.stamp(a)), dx, dy, dz))) f = f === 1 ? 1 : 0;
     }
     for (let j = 0; j < 3; j++) {
-      const va = this.vals[a * w + j] ?? 0;
-      const vb = this.vals[b * w + j] ?? 0;
+      const va = vals[ao + j] ?? 0;
+      const vb = vals[bo + j] ?? 0;
       out[j] = f === 0 ? va : f === 1 ? vb : va + (vb - va) * f;
     }
-    const src = f === 1 ? b : a;
-    for (let j = 3; j < w; j++) out[j] = this.vals[src * w + j] ?? 0;
+    const src = f === 1 ? bo : ao;
+    for (let j = 3; j < w; j++) out[j] = vals[src + j] ?? 0;
     return true;
   }
 
   copy(i: number, out: Float64Array): void {
-    const w = this.width;
-    for (let j = 0; j < w; j++) out[j] = this.vals[i * w + j] ?? 0;
+    for (let j = 0; j < this.width; j++) out[j] = this.value(i, j);
   }
 }
 

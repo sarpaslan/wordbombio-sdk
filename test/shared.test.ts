@@ -95,7 +95,7 @@ describe("a game shared by rooms", () => {
     );
     t.game.view("s1").bag = 5;
     t.game.view("s3", { bag: 7 });
-    assert.deepEqual([t.view("s1"), t.view("s2"), t.view("s3")], [{ bag: 5 }, null, { bag: 7 }]);
+    assert.deepEqual([t.view("s1"), t.view("s2"), t.view("s3")], [{ bag: 5 }, {}, { bag: 7 }]);
     assert.throws(() => t.game.view("s9"), /NOT_FOUND|no player/);
     assert.equal(t.game.emit("hi", 1, { to: ["s1", "s3", "s9"] }), true);
     assert.deepEqual(t.events, [{ name: "hi", data: 1, to: ["s1"], room: "a" }, { name: "hi", data: 1, to: ["s3"], room: "b" }]);
@@ -278,6 +278,33 @@ describe("a game shared by rooms", () => {
   });
 });
 
+describe("a page that stays loaded between two matches of its room", () => {
+  it("sees the world move again, whether it plays or watches", () => {
+    let day = 0;
+    const t = createTestGame(
+      (game) => {
+        const sun = game.world.spawn("sun");
+        game.every(100, () => game.world.set(sun, { time: ++day }));
+        game.on("join", ({ player }) => void game.world.spawn("hero", { owner: player.sid }));
+      },
+      { shared: true, started: true, world: field, players: [{ name: "Ann", room: "a" }, { name: "Bob", room: "b" }] },
+    );
+    const time = (sid: string) => Number(t.client(sid).world.entities.find((e) => e.kind === "sun")?.fields.time ?? -1);
+    t.advance(5000);
+    for (let i = 0; i < 3; i++) {
+      t.stop("a");
+      t.advance(10_000);
+      t.start("a");
+      t.advance(3000);
+      assert.ok(day - time("s1") <= 5, `${time("s1")} of ${day}`);
+      assert.ok(day - time("s2") <= 5);
+      assert.ok(t.client("s1").world.mine);
+    }
+    assert.deepEqual(t.errors, []);
+    t.close();
+  });
+});
+
 const HASH = "f".repeat(32);
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -372,6 +399,42 @@ describe("a shared game on the game connection", () => {
       play(300);
       sids.forEach((sid, at) => assert.equal(pages.get(sid)?.mine?.fields.hp, 119 + at));
       assert.ok(byteParts ? frames >= 40 && frames <= 70 : frames >= 60, `${frames} frames with ${byteParts} parts`);
+      assert.deepEqual(errors, []);
+      t.mock.timers.reset();
+    }
+  });
+
+  it("empties the view of somebody the old process had, and answers for people who are gone", async (t) => {
+    const { net, game, open, errors } = await hosted(t);
+    net.open();
+    await settle();
+    await settle();
+    open("K1", ["a1"], { views: { a1: { bag: 9 } } });
+    await settle();
+    t.mock.timers.tick(100);
+    assert.deepEqual(game().view("a1"), {});
+    assert.deepEqual(net.frames("view").at(-1)?.v, { a1: { f: {} } });
+    const done: unknown[] = [];
+    game().wire.send("hello", 1, { to: ["zz"], done: (sid, ok) => done.push([sid, ok]) });
+    assert.deepEqual(done, [["zz", false]]);
+    assert.deepEqual(errors, []);
+  });
+
+  it("tells a room only what differs from the late join its definition has", async (t) => {
+    for (const lateJoin of [true, false]) {
+      const { net, game, open, errors } = await hosted(t, { lateJoin });
+      net.open();
+      await settle();
+      await settle();
+      open("K1", ["a1"]);
+      await settle();
+      assert.equal(game().lateJoin, lateJoin);
+      assert.deepEqual(net.frames("late"), []);
+      game().lateJoin = !lateJoin;
+      await settle();
+      open("K2", ["b1"]);
+      await settle();
+      assert.deepEqual(net.frames("late").map((f) => [f.k, f.on]), [["K1", !lateJoin], ["K2", !lateJoin]]);
       assert.deepEqual(errors, []);
       t.mock.timers.reset();
     }

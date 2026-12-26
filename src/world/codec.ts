@@ -21,6 +21,7 @@ export const S_DEL = 5;
 export const S_DATA = 6;
 export const S_AFTER = 7;
 export const S_WHO = 8;
+export const S_PACE = 9;
 
 export const R_SMALL = 1;
 export const R_FAR = 2;
@@ -157,6 +158,16 @@ export class Writer {
     this.room(b.length);
     this.buf.set(b, this.n);
     this.n += b.length;
+  }
+
+  copy(from: Writer, at: number, len: number): void {
+    this.room(len);
+    const { buf } = this;
+    const src = from.buf;
+    let n = this.n;
+    if (len > 48) buf.set(src.subarray(at, at + len), n);
+    else for (let i = at; i < at + len; i++) buf[n++] = src[i] ?? 0;
+    this.n += len;
   }
 
   str(s: string): void {

@@ -7,6 +7,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 ### Added
 
 - `shared: true` in `bot.mode` makes one game of all rooms: the handler runs once, `game.players` has the people of every room with a running match, `game.rooms` the rooms, and views, events, messages and the world go to players of any room. `createTestGame` and the preview (`?room=b`, `--rooms n`) run it too. See Games shared by rooms.
+- Crowds in shared games: each player gets the nearest things at the full rate and the rest slower, inside `budget` KB a second (default 8, in the world definition), and `world.prefer((entity, sid) => number)` says what matters more.
 - `player.room`, `game.rooms`, and `room` in `start`, `stop` and `options`.
 - `world.player(sid)` in the page, with `meet` and `part`: name, language and look of everyone who owns something in sight of a player in a shared game.
 - `?players=n` and `?user=n` in the address of the preview, and up to 32 `--players` with `--mode`.

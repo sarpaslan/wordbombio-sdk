@@ -50,6 +50,8 @@ export interface Spec {
   drawn: boolean;
   near: boolean;
   close: number;
+  reach: number;
+  budget: number;
   buttons: InputSpec[];
   inputs: InputSpec[];
   inputSize: number;
@@ -69,6 +71,7 @@ export const AIM_STEP = Math.PI / 32768;
 export const Q16 = 32767;
 export const FINE = 16777216;
 const CLOSE = 0.25;
+const BUDGET_KB = 8;
 const Q32 = 2147483647;
 const TAU = Math.PI * 2;
 const FIELD_TYPES: readonly FieldType[] = ["num", "angle", "u8", "flag", "ref", "int"];
@@ -183,6 +186,8 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
     drawn: def.reads === "drawn",
     near: kinds.some((k) => k.near < Infinity),
     close: Math.min(...kinds.map((k) => k.near)) * CLOSE,
+    reach: Math.max(...kinds.map((k) => (k.near < Infinity ? k.near : 0))),
+    budget: (typeof def.budget === "number" && def.budget > 0 ? def.budget : BUDGET_KB) * 1024,
     buttons,
     inputs,
     inputSize,
@@ -211,6 +216,7 @@ export function doubts<D>(def: WorldDef<D>): string[] {
   range("up", def.up, 1, 30, 10);
   above("unit", def.unit, "it's 1/128");
   above("size", def.size, "it's left out");
+  above("budget", def.budget, `it's ${BUDGET_KB}`);
   if (def.cues && def.cues.length > 32) out.push(`cues lists ${def.cues.length} names, and a world has room for 32, so ${def.cues.slice(32).join(", ")} never fire`);
   for (const [name, kind] of Object.entries(def.kinds)) {
     if (kind.authority !== undefined && kind.authority !== "app" && kind.authority !== "player") out.push(`kind "${name}": authority is ${JSON.stringify(kind.authority)}, not "app" or "player", so it's "app"`);

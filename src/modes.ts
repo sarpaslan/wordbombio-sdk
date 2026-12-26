@@ -306,6 +306,7 @@ export interface HostedHandle {
 }
 
 const SHARED_KEY = "shared";
+const SAME_ROOM = 2;
 const FITS: readonly Fit[] = ["now", "later", "busy", "never"];
 
 const flag = (value: unknown) => value === 1 || value === true;
@@ -910,6 +911,11 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (!this.open) throw this.gone();
     this.assertMatch("end");
     await this.finish({ k: this.key, r: [] });
+  }
+
+  settleLate(on: boolean, usual: boolean): void {
+    this.lateOpen = on;
+    if (on !== usual) this.tellLateJoin();
   }
 
   private tellLateJoin(again = false): void {
@@ -1538,11 +1544,14 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
   private readonly heard = new Map<string, Set<(message: WireMessage<S, V, O, D>) => unknown>>();
   private mailed = false;
   private later = true;
+  private usual = true;
   private together = false;
   private tongues: readonly string[] = Object.freeze([DEFAULT_LANGUAGE]);
 
-  static found<S extends object, V extends object, O extends OptionDefs, D>(ctx: HostedContext): SharedGame<S, V, O, D> {
-    return new SharedGame<S, V, O, D>(SHARED_KEY, {}, ctx);
+  static found<S extends object, V extends object, O extends OptionDefs, D>(ctx: HostedContext, lateJoin = true): SharedGame<S, V, O, D> {
+    const game = new SharedGame<S, V, O, D>(SHARED_KEY, {}, ctx);
+    game.later = game.usual = lateJoin;
+    return game;
   }
 
   override get started(): boolean {
@@ -1602,6 +1611,8 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
       send: (name, data, options = {}) => {
         const to = options.to === undefined ? [...this.people.keys()] : typeof options.to === "string" ? [options.to] : [...options.to];
         let sent = 0;
+        const { done } = options;
+        if (done) for (const sid of to) if (!this.home(sid)) attempt(() => done(sid, false), (e) => this.ctx.failed(e));
         for (const [room, sids] of this.split(to)) sent += room.wire.send(name, data, { ...options, to: sids });
         return sent;
       },
@@ -1720,7 +1731,7 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
       mount: () => {},
       kept: () => {},
       begin: () => {
-        if (!this.later) room.lateJoin = false;
+        room.settleLate(this.later, this.usual);
         if (room.started) this.begun(room);
       },
     };
@@ -1755,8 +1766,10 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
       },
       limits: () => {
         const limits = this.ctx.link.limits;
-        return { frames: limits?.byteFrames ?? 0, bytes: limits?.byteMax ?? 0 };
+        const most = this.ctx.link.budget.most(limits?.byteParts ? this.playing.size : this.people.size, this.people.size);
+        return { frames: limits?.byteFrames ?? 0, bytes: limits?.byteMax ?? 0, ...most };
       },
+      prefer: (e, sid) => (e.owner !== null && this.people.get(e.owner)?.room === this.people.get(sid)?.room ? SAME_ROOM : 1),
       wait: (ms, run) => this.ctx.clock.after(ms, run),
     };
     const world = hostWorld<D>(def, port);
@@ -1824,6 +1837,7 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
       return;
     }
     this.people.set(sid, player);
+    this.all.get(player.room)?.view(sid, {} as V);
     this.toWorld((world) => world.join(sid, player));
     this.events.fire("join", { game: this, player });
     this.tell();
@@ -1999,8 +2013,7 @@ export class HostedGames {
       };
     };
     if (def.shared === true) this.founder = (ctx) => {
-      const game = SharedGame.found<S, V, O, D>(ctx);
-      if (!lateJoin) game.lateJoin = false;
+      const game = SharedGame.found<S, V, O, D>(ctx, lateJoin);
       attempt(() => {
         game.settle();
         return handler(game);
