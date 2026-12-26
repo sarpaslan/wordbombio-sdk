@@ -133,6 +133,22 @@ describe("client bundles", () => {
     assert.deepEqual(bodies.map((body) => manifestOf(body).files.map((f) => f.p)), [["index.html"], ["_sdk/world.js", "index.html"]]);
   });
 
+  it("ships the world library its process started with, and another client after an update of it", async (t) => {
+    const dir = await folder(t, { "index.html": "a" });
+    t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 200 }));
+    let disk = "one";
+    const start = () => bundlePublisher(fakeSession(), async () => new TextEncoder().encode(disk));
+    const old = start();
+    const before = await old(dir, true);
+    disk = "two";
+    assert.equal(await old(dir, true), before, "a running process keeps its half");
+    const after = await start()(dir, true);
+    assert.notEqual(after, before, "the pages of an updated process load the new half");
+    assert.equal(await start()(dir, true), after, "a restart without a change keeps the client");
+    disk = "one";
+    assert.equal(await start()(dir, true), before, "going back brings the old client back");
+  });
+
   it("publishes again when the watched folder changes and announces the new hash", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
     const net = new FakeNet(t);

@@ -33,7 +33,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 - The preview gives every `?room=` name its own room. One with a colon, a space or another such character opened the default room.
 - A page that had half of a big world when your process restarted could put the old half and the new one together, with wrong entities and a clock ahead of yours, so your process refused what that player reported.
 - A player who came back, lost a frame or changed zone while much of a zoned world was moving could wait many seconds for the whole world, or for ever. It goes out within about a second now, also when your other rooms send nearly all your application may.
-- A client whose code is minified or bundled no longer logs that the app runs a different world definition. The warning shows only with `watch: true` and in the preview.
+- A client whose code is minified or bundled no longer logs that the app runs a different world definition. The warning shows only with `watch: true` and in the preview, for a client folder that has the world file unpacked.
 
 ## 5.18.1 - 2026-12-26
 

@@ -290,6 +290,40 @@ describe("preview --mode", () => {
     }
   });
 
+  it("brings a page and a process with different worlds together, once, without watching", async () => {
+    await writeFile(file("def.mjs"), "export default 1;");
+    await writeFile(file("still.mjs"), `import "./def.mjs";${MODE}`);
+    const still = await startPreview({ dir: file("client"), port: 0, mode: file("still.mjs"), watch: false });
+    try {
+      const a = await Tab.open(still, "");
+      a.say("in", { n: "tap" });
+      await a.sees("state", (m) => m.v.taps === 1);
+      a.say("stale");
+      const { tab } = await a.sees("reload", () => true);
+      a.close();
+      const again = await Tab.open(still, "", tab);
+      assert.equal(again.sid, a.sid);
+      for (let i = 0; i < 3; i++) again.say("stale");
+      again.say("in", { n: "tap" });
+      await again.sees("state", (m) => m.v.taps === 2);
+      assert.equal(again.last("reload").t, undefined, "a page that's new enough never reloads again");
+      await writeFile(file("def.mjs"), "export default 22;");
+      again.say("stale");
+      again.say("stale");
+      assert.equal((await again.sees("state", (m) => m.v.resumed)).v.taps, 2);
+      assert.equal(again.heard.filter((m) => m.t === "down").length, 1);
+      again.say("stale");
+      await again.sees("reload", () => true);
+      again.say("stale");
+      await settle(300);
+      assert.equal(again.heard.filter((m) => m.t === "reload").length, 1);
+      assert.equal(again.heard.filter((m) => m.t === "down").length, 1);
+      again.close();
+    } finally {
+      await still.close();
+    }
+  });
+
   it("runs a mode's world with players who wander, and keeps late tabs out when late join is off", async () => {
     const step = "(me, input, w) => { me.x += input.move.x * 5 * w.dt; me.z += input.move.y * 5 * w.dt; }";
     await writeFile(
@@ -319,6 +353,34 @@ describe("preview --mode", () => {
       await late.sees("players", (m) => !m.players.at(-1).spectating);
     } finally {
       await around.close();
+    }
+  });
+
+  it("warns about another step only when the client has the world file unpacked", async (t) => {
+    const step = "(me, input, w) => { me.x += input.move.x * 4 * w.dt; }";
+    const world = `export const world = { input: { move: "stick" }, kinds: { runner: { step: ${step} } } };`;
+    await writeFile(file("runners.mjs"), `${world} export const def = { world }; export default (game) => { game.on("join", ({ player }) => game.world.spawn("runner", { owner: player.sid })); };`);
+    const warned = t.mock.method(console, "warn", () => {});
+    for (const [name, code, count] of [["packed", "const w=1;", 0], ["plain", world, 1]] as const) {
+      await mkdir(file(name));
+      await writeFile(file(`${name}/index.html`), "<body></body>");
+      await writeFile(file(`${name}/world.js`), code);
+      const at = await startPreview({ dir: file(name), port: 0, mode: file("runners.mjs") });
+      try {
+        const a = await Tab.open(at, "");
+        const packed = joinWorld({ input: { move: "stick" as const }, kinds: { runner: { step(m, i, w) { m.x += (i.move as { x: number }).x * 4 * w.dt; } } } }, { now: () => performance.now(), send: (data) => (a.socket.send(data), true), me: () => a.sid, limits: () => ({ frames: 30, bytes: 128 }) });
+        a.bytes = (data) => packed.receive(new Uint8Array(data));
+        for (let i = 0; i < 300 && !packed.mine; i++) {
+          packed.update();
+          await settle(10);
+        }
+        assert.ok(packed.mine, name);
+        assert.equal(warned.mock.calls.filter((c) => /step, tick, at or limit/.test(String(c.arguments[0]))).length, count, name);
+        packed.dispose();
+        a.close();
+      } finally {
+        await at.close();
+      }
     }
   });
 

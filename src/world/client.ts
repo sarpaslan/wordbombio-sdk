@@ -1101,7 +1101,7 @@ class Client<D> implements ClientWorld<D> {
     this.syncTick = T;
     if (source !== 0 && source !== this.spec.source && !this.warned) {
       this.warned = true;
-      console.warn("[wordbomb world] the app runs a different world definition; restart the app to load the new one");
+      console.warn("[wordbomb world] the code of a step, tick, at or limit differs from what the app runs; restart the app to load the new one");
     }
     const gen = r.u8();
     const last = unwrap16(r.u16(), T);

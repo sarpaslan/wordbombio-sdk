@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { holds } from "./bundle.js";
 import { Emitter } from "./emitter.js";
 import { invalid, refusal, WordBombError } from "./errors.js";
 import { byteFrame, type AppLimits, type AppLink, type LinkBytes } from "./link.js";
@@ -1438,6 +1439,10 @@ interface Held {
 
 type Opener = (key: string, frame: Record<string, unknown>, ctx: HostedContext) => { handle: HostedHandle; start(): unknown };
 
+function codeOf(def: WorldDef): string[] {
+  return Object.values(def.kinds ?? {}).flatMap((kind) => [kind.step, kind.tick, kind.at, kind.limit].filter((fn) => typeof fn === "function").map(String));
+}
+
 function clientDir(client: unknown): string {
   if (client instanceof URL) return client.protocol === "file:" ? fileURLToPath(client) : "";
   return typeof client === "string" && client.trim() ? resolve(client) : "";
@@ -1453,6 +1458,8 @@ export class HostedGames {
   private publishTimer: Timer | null = null;
   private unwatch: (() => void) | null = null;
   private watching = false;
+  private bare: Promise<void> | null = null;
+  private asIs = false;
   private syncMs = SYNC_MS;
   private opener: Opener | null = null;
   private options = ModeOptions.of(undefined);
@@ -1536,8 +1543,9 @@ export class HostedGames {
       };
     };
     this.ctx.link.use("bot.mode hosts games");
-    this.publish();
     this.watching = def.watch === true;
+    if (this.watching && def.world) this.bare = holds(dir, codeOf(def.world)).then((yes) => void (this.asIs = yes), () => {});
+    this.publish();
     if (this.watching) this.unwatch = this.ctx.watch(dir, () => this.publish(), (e) => this.ctx.failed(e));
   }
 
@@ -1651,7 +1659,8 @@ export class HostedGames {
     }
     this.publishing = true;
     this.again = false;
-    this.ctx.publish(this.dir, this.world !== null, this.files).then(
+    const upload = () => this.ctx.publish(this.dir, this.world !== null, this.files);
+    (this.bare ? this.bare.then(upload) : upload()).then(
       (hash) => {
         this.publishing = false;
         this.publishTries = 0;
@@ -1716,7 +1725,7 @@ export class HostedGames {
       differ: this.differ,
       options: this.options,
       world: this.world,
-      settled: !this.watching,
+      settled: !this.asIs,
       failed: (e) => this.ctx.failed(e),
       lost: () => this.drop(key, "lost"),
       eventWait: () => WINDOW_MS + 2 * this.syncMs,

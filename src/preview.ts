@@ -1052,13 +1052,26 @@ if (typeof document !== "undefined") {
     wb.insets = Object.freeze({ top, bottom });
     emit("insets", wb.insets);
   };
-  if (viewport) for (const name of ["resize", "scroll"]) viewport.addEventListener(name, inset);
   const root = document.documentElement;
   setSafeStyles();
   for (const side of SIDES) root.style.setProperty("--wb-preview-" + side, "env(safe-area-inset-" + side + ", 0px)");
   const address = new URLSearchParams(location.search);
   const volume = address.get("volume");
   if (volume !== null && Number(volume) >= 0 && Number(volume) <= 1) wb.volume = Number(volume);
+  const covered = address.get("insets");
+  if (covered !== null && /^\\d{1,4},\\d{1,4}$/.test(covered)) {
+    const [top, bottom] = covered.split(",").map(Number);
+    const cover = () => {
+      const up = typing(document.activeElement);
+      if (up === (wb.insets.top + wb.insets.bottom > 0)) return;
+      wb.insets = Object.freeze(up ? { top, bottom } : { top: 0, bottom: 0 });
+      emit("insets", wb.insets);
+    };
+    for (const name of ["focusin", "focusout"]) addEventListener(name, () => setTimeout(cover, 0));
+  } else {
+    if (covered !== null) console.warn("[preview] ?insets is top,bottom in CSS pixels, like ?insets=0,280");
+    if (viewport) for (const name of ["resize", "scroll"]) viewport.addEventListener(name, inset);
+  }
   const asked = address.get("safe") ?? "0,0,0,0";
   const given = /^\\d{1,3}(,\\d{1,3}){3}$/.test(asked);
   if (!given) console.warn("[preview] ?safe is top,right,bottom,left in CSS pixels, like ?safe=17,69,0,29");
@@ -1154,7 +1167,6 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     options.mode === undefined
       ? null
       : new PreviewApp({ file: resolve(options.mode), dir, lag, players, still: options.still === true, avatars: options.avatars === true, watch: options.watch !== false, watched: (options.watched ?? []).map((path) => resolve(path)), words: options.words ?? {}, seats: seatRange(options.seats), built: options.built ?? builtFolder() });
-  const loadWorld = options.world ?? worldFile;
   const loadLibrary = options.library ?? worldLibrary;
   const send = (res: ServerResponse, status: number, type: string, body: string | Uint8Array): void => {
     res.writeHead(status, { "content-type": type, "cache-control": "no-store", "content-security-policy": OWN_FILES });
@@ -1175,8 +1187,8 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
       return send(res, 400, "text/plain", "bad path");
     }
     if (path === RUNTIME_PATH) return send(res, 200, TYPES[".js"] ?? "", runtime);
-    if (path === WIRE_PATH) return send(res, 200, TYPES[".js"] ?? "", await wireFile());
-    if (path === WORLD_PATH) return send(res, 200, TYPES[".js"] ?? "", await loadWorld());
+    if (path === WIRE_PATH) return send(res, 200, TYPES[".js"] ?? "", (await app?.pages())?.wire ?? (await wireFile()));
+    if (path === WORLD_PATH) return send(res, 200, TYPES[".js"] ?? "", options.world ? await options.world() : ((await app?.pages())?.world ?? (await worldFile())));
     if (path === LIBRARY_PATH) return send(res, 200, TYPES[".js"] ?? "", await loadLibrary());
     if (path === SOCKET_PATH) return send(res, 200, "text/plain", "ok");
     await app?.ready;

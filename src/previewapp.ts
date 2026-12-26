@@ -1,6 +1,6 @@
 import * as nodeModule from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { extraFiles, packBundle, sdkFiles, worldFile } from "./bundle.js";
+import { extraFiles, once, packBundle, sdkFiles, wireFile, worldFile } from "./bundle.js";
 import { Emitter } from "./emitter.js";
 import { invalid, WordBombError } from "./errors.js";
 import { sizeOf, type AppLinkEvents, type Hello } from "./link.js";
@@ -18,6 +18,11 @@ export interface PreviewAppConfig {
   still: boolean;
 }
 
+export interface SdkPages {
+  world: Uint8Array | null;
+  wire: Uint8Array | null;
+}
+
 export type ToApp =
   | { t: "frame"; frame: Record<string, unknown>; query?: string; crowd?: string[] }
   | { t: "bytes"; kind: "m" | "k"; k: string; body: Uint8Array }
@@ -27,7 +32,7 @@ export type ToApp =
   | { t: "stop" };
 
 export type FromApp =
-  | { t: "hello"; hello: Hello; files: Record<string, string> }
+  | { t: "hello"; hello: Hello; files: Record<string, string>; sdk: SdkPages }
   | { t: "opened"; k: string; options: Record<string, unknown> }
   | { t: "broke"; k: string }
   | { t: "options"; k: string; options: Record<string, unknown> }
@@ -223,6 +228,9 @@ function localPaths(files: ModeDef["files"]): Record<string, string> {
 
 async function run(config: PreviewAppConfig): Promise<void> {
   watchImports();
+  const worldHalf = once(worldFile);
+  const wireHalf = once(wireFile);
+  const [ownWorld, ownWire] = await Promise.all([worldHalf().catch(() => null), wireHalf().catch(() => null)]);
   const link = new PreviewLink();
   const queries = new Map<string, string>();
   let changed = (): void => {};
@@ -234,7 +242,7 @@ async function run(config: PreviewAppConfig): Promise<void> {
     let why = "";
     try {
       const extra = await extraFiles(files);
-      await packBundle(dir, [...(await sdkFiles(dir, extra, world ? worldFile : null)), ...extra]);
+      await packBundle(dir, [...(await sdkFiles(dir, extra, world ? worldHalf : null, wireHalf)), ...extra]);
     } catch (e) {
       text = textOf(e);
       why = e instanceof Error ? e.message : String(e);
@@ -297,7 +305,7 @@ async function run(config: PreviewAppConfig): Promise<void> {
   options = ModeOptions.of(def.options);
   if (def.world) crowds = new Crowds(def.world, link, config);
   link.sent = (frame) => crowds?.hear(frame);
-  link.greeted = (hello) => post({ t: "hello", hello, files: localPaths(def.files) });
+  link.greeted = (hello) => post({ t: "hello", hello, files: localPaths(def.files), sdk: { world: ownWorld, wire: ownWire } });
   games.define(def, (game: HostedGame) => {
     post({ t: "opened", k: game.key, options: { ...game.options } });
     try {

@@ -8,7 +8,7 @@ import { invalid } from "./errors.js";
 import { upperFor } from "./feed.js";
 import type { Hello } from "./link.js";
 import { Window } from "./pace.js";
-import type { FromApp, PreviewAppConfig, ToApp } from "./previewapp.js";
+import type { FromApp, PreviewAppConfig, SdkPages, ToApp } from "./previewapp.js";
 import { byteRecord, inputData, outcomeOf, RoomLog, SERVER_LIMITS, type AppFrame, type MatchOutcome } from "./roomside.js";
 import { fnv } from "./world/codec.js";
 import type { PageSocket } from "./socket.js";
@@ -110,6 +110,7 @@ interface Tab {
   readonly inputs: Window;
   readonly submits: Window;
   warned: number;
+  run: number;
   away: ReturnType<typeof setTimeout> | null;
 }
 
@@ -242,6 +243,9 @@ class PreviewRoom {
         return;
       case "restart":
         this.app.restart();
+        return;
+      case "stale":
+        this.app.stale(tab);
     }
   }
 
@@ -495,6 +499,17 @@ class PreviewRoom {
   }
 }
 
+const signOf = (path: string): string => {
+  try {
+    const info = statSync(path);
+    return `${info.mtimeMs}:${info.size}`;
+  } catch {
+    return "";
+  }
+};
+
+const sameBytes = (a: Uint8Array | null, b: Uint8Array | null): boolean => (a && b ? Buffer.compare(a, b) === 0 : a === b);
+
 class Saves {
   private readonly seen = new Map<string, string>();
   private readonly since = Date.now();
@@ -529,15 +544,20 @@ export class PreviewApp {
   readonly ready: Promise<void>;
   private child: ChildProcess | null = null;
   private settled: () => void = () => {};
+  private sdk: SdkPages | null = null;
+  private turning: Promise<void> | null = null;
+  private turned: () => void = () => {};
+  private runs = 0;
   private readonly rooms = new Map<string, PreviewRoom>();
   private readonly tabs = new Map<string, Tab>();
   private readonly watchers = new Map<string, FSWatcher>();
   private readonly deep: string[] = [];
   refusal = "";
   private rebuilding: ReturnType<typeof setTimeout> | null = null;
-  private readonly uses = new Set<string>();
+  private readonly uses = new Map<string, string>();
   private readonly saves = new Saves();
   private readonly touched = new Set<string>();
+  private readonly missed = new Set<string>();
   private saving: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private failed = false;
@@ -586,8 +606,39 @@ export class PreviewApp {
     if (this.rooms.get(room.key) === room) this.rooms.delete(room.key);
   }
 
+  async pages(): Promise<SdkPages | null> {
+    await this.turning;
+    return this.sdk;
+  }
+
+  stale(tab: Tab): void {
+    if (!this.up) return;
+    if (this.moved()) {
+      console.log("[preview] a page has a newer world definition than your mode's process, so your mode starts again");
+      this.restart();
+      return;
+    }
+    if (tab.run === this.runs) return;
+    tab.run = this.runs;
+    this.reload([tab]);
+  }
+
+  private moved(): boolean {
+    return [...this.uses].some(([path, sign]) => signOf(path) !== sign);
+  }
+
+  private turn(): void {
+    this.turning ??= new Promise((done) => {
+      this.turned = () => {
+        this.turning = null;
+        done();
+      };
+    });
+  }
+
   restart(): void {
     if (this.closed || this.stopping) return;
+    this.turn();
     const child = this.child;
     if (!child) {
       this.run();
@@ -604,6 +655,7 @@ export class PreviewApp {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.turned();
     if (this.saving) clearTimeout(this.saving);
     if (this.rebuilding) clearTimeout(this.rebuilding);
     for (const watcher of this.watchers.values()) watcher.close();
@@ -629,8 +681,10 @@ export class PreviewApp {
 
   private run(): void {
     if (this.closed) return;
+    this.turn();
+    this.runs++;
     this.uses.clear();
-    this.uses.add(this.options.file);
+    this.uses.set(this.options.file, signOf(this.options.file));
     this.watch(dirname(this.options.file), false);
     const script = new URL(import.meta.url.endsWith(".ts") ? "./previewapp.ts" : "./previewapp.js", import.meta.url);
     const { file, dir, lag, still } = this.options;
@@ -647,6 +701,7 @@ export class PreviewApp {
       console.error(`[preview] your mode's process stopped${code ? ` with code ${code}` : ""}. It starts again when you save it`);
       this.down("Your mode isn't running. The terminal says why, and it starts again when you save it");
       this.settled();
+      this.turned();
     });
   }
 
@@ -665,10 +720,13 @@ export class PreviewApp {
         this.hello = message.hello;
         this.files = message.files;
         if (this.up) return;
+        const before = this.sdk;
+        this.sdk = message.sdk;
         this.up = true;
         this.why = "";
         this.settled();
-        if (this.failed) this.reload();
+        this.turned();
+        if (this.failed || (before && !(sameBytes(before.world, message.sdk.world) && sameBytes(before.wire, message.sdk.wire)))) this.reload();
         this.failed = false;
         for (const room of this.rooms.values()) room.begin();
         return;
@@ -700,7 +758,7 @@ export class PreviewApp {
         return;
       case "uses":
         if (message.file.includes(`${sep}node_modules${sep}`)) return;
-        this.uses.add(message.file);
+        if (!this.uses.has(message.file)) this.uses.set(message.file, signOf(message.file));
         this.watch(dirname(message.file), false);
         return;
       case "error":
@@ -721,7 +779,7 @@ export class PreviewApp {
       clearTimeout(back.away);
       Object.assign(back, { away: null, socket, greeted: false });
     }
-    const tab: Tab = back ?? { socket, id: `t${++this.seq}-${Date.now().toString(36)}`, seat: null, greeted: false, inputs: new Window(INPUTS, SECOND_MS), submits: new Window(SUBMITS, SECOND_MS), warned: 0, away: null };
+    const tab: Tab = back ?? { socket, id: `t${++this.seq}-${Date.now().toString(36)}`, seat: null, greeted: false, inputs: new Window(INPUTS, SECOND_MS), submits: new Window(SUBMITS, SECOND_MS), warned: 0, run: 0, away: null };
     this.tabs.set(tab.id, tab);
     const asked = address.get("room") || KEY;
     const key = ROOM.test(asked) ? asked : `${asked.replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 24)}-${fnv(asked).toString(36)}`;
@@ -749,10 +807,10 @@ export class PreviewApp {
     room.leave(tab);
   }
 
-  private reload(): void {
+  private reload(only: readonly Tab[] | null = null): void {
     for (const room of this.rooms.values()) {
       for (const tab of room.tabs.values()) {
-        if (!tab.socket) continue;
+        if (!tab.socket || (only && !only.includes(tab))) continue;
         if (tab.away) clearTimeout(tab.away);
         tab.away = setTimeout(() => {
           tab.away = null;
@@ -768,7 +826,7 @@ export class PreviewApp {
     if (deep) this.deep.push(dir);
     try {
       const watcher = watch(dir, { recursive: deep }, (_event, name) => {
-        if (name) this.touch(join(dir, name));
+        this.touch(name ? join(dir, name) : dir, !name);
       });
       watcher.on("error", () => {
         watcher.close();
@@ -791,19 +849,21 @@ export class PreviewApp {
     }, REBUILT_MS);
   }
 
-  private touch(path: string): void {
+  private touch(path: string, unnamed = false): void {
     if (this.options.built && inside(this.options.built, path)) {
-      if (path.endsWith(".js")) this.rebuilt(this.options.built);
+      if (unnamed || path.endsWith(".js")) this.rebuilt(this.options.built);
       return;
     }
-    this.touched.add(path);
+    (unnamed ? this.missed : this.touched).add(path);
     if (this.saving) clearTimeout(this.saving);
     this.saving = setTimeout(() => {
       this.saving = null;
       const saved = [...this.touched].filter((p) => !basename(p).startsWith(".") && this.saves.fresh(p));
+      const missed = [...this.missed];
       this.touched.clear();
-      const client = saved.some((p) => inside(this.options.dir, p) && !hidden(relative(this.options.dir, p)));
-      const own = saved.some((p) => [...this.uses, ...this.options.watched].some((path) => inside(path, p)));
+      this.missed.clear();
+      const client = missed.some((p) => inside(this.options.dir, p) || inside(p, this.options.dir)) || saved.some((p) => inside(this.options.dir, p) && !hidden(relative(this.options.dir, p)));
+      const own = (missed.length > 0 && this.moved()) || missed.some((p) => this.options.watched.some((path) => inside(path, p))) || saved.some((p) => [...this.uses.keys(), ...this.options.watched].some((path) => inside(path, p)));
       if (client) this.reload();
       if (own) this.restart();
       else if (client) this.post({ t: "saved" });

@@ -143,25 +143,40 @@ async function built(name: string): Promise<Uint8Array> {
   throw refuse(`the package's dist/${name} is missing, so your client's page can't get it. Reinstall @wordbombio/sdk, or build it when you run it from source`);
 }
 
+export function once(load: () => Promise<Uint8Array>): () => Promise<Uint8Array> {
+  let read: Promise<Uint8Array> | null = null;
+  return () =>
+    (read ??= load().catch((e: unknown) => {
+      read = null;
+      throw e;
+    }));
+}
+
 export const worldFile = (): Promise<Uint8Array> => built("worldpage.js");
 
 export const wireFile = (): Promise<Uint8Array> => built("wire.js");
 
 export async function sdkFiles(dir: string, files: readonly BundleFile[], world: (() => Promise<Uint8Array>) | null, wire = wireFile): Promise<BundleFile[]> {
   const out = world ? [{ p: WORLD_FILE, data: await world() }] : [];
-  if (files.some((f) => CODE.test(f.p) && Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength).includes(WIRE_FILE)) || (await mentions(dir, WIRE_FILE))) out.push({ p: WIRE_FILE, data: await wire() });
+  if (files.some((f) => CODE.test(f.p) && Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength).includes(WIRE_FILE)) || (await holds(dir, [WIRE_FILE]))) out.push({ p: WIRE_FILE, data: await wire() });
   return out;
 }
 
-async function mentions(dir: string, text: string): Promise<boolean> {
+export async function holds(dir: string, texts: readonly string[]): Promise<boolean> {
   const found: Array<{ p: string; abs: string }> = [];
   try {
     await collect(dir, dir, "", found);
   } catch {
     return false;
   }
-  if (found.length > BUNDLE_FILES || found.some((f) => f.p === text)) return false;
-  for (const { p, abs } of found) if (CODE.test(p) && (await readFile(abs)).includes(text)) return true;
+  if (found.length > BUNDLE_FILES || found.some((f) => texts.includes(f.p))) return false;
+  const left = new Set(texts);
+  for (const { p, abs } of found) {
+    if (!CODE.test(p)) continue;
+    const code = await readFile(abs);
+    for (const text of left) if (code.includes(text)) left.delete(text);
+    if (left.size === 0) return true;
+  }
   return false;
 }
 
@@ -204,6 +219,8 @@ export async function extraFiles(files: ExtraFiles | null | undefined): Promise<
 }
 
 export function bundlePublisher(session: Session, world: () => Promise<Uint8Array> = worldFile): (dir: string, withWorld?: boolean, files?: ExtraFiles | null) => Promise<string> {
+  const page = once(world);
+  const wire = once(wireFile);
   const uploads: number[] = [];
   let blockedUntil = 0;
   let refusals = 0;
@@ -213,7 +230,7 @@ export function bundlePublisher(session: Session, world: () => Promise<Uint8Arra
   };
   return async (dir, withWorld = false, files = null) => {
     const extra = await extraFiles(files);
-    const bundle = await packBundle(dir, [...(await sdkFiles(dir, extra, withWorld ? world : null)), ...extra]);
+    const bundle = await packBundle(dir, [...(await sdkFiles(dir, extra, withWorld ? page : null, wire)), ...extra]);
     const url = `${session.target.modes}/v1/bundles/${bundle.hash}`;
     const head = await call(session, url, { method: "HEAD" });
     if (head.ok) return bundle.hash;

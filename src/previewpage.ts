@@ -1,3 +1,5 @@
+import { DOWN_SYNC } from "./world/codec.js";
+
 export const SOCKET_PATH = "/_preview/room";
 
 export const ROOM_PAGE = String.raw`
@@ -242,7 +244,11 @@ wb.world = async (def, options) => {
   await wb.ready;
   const { joinWorld } = await import(config.world);
   const world = joinWorld(def, { now: () => performance.now(), send: (data) => wb.sendBytes(data), me: () => wb.me.sid, limits: () => ({ frames: 30, bytes: 128 }) }, options);
-  const off = add("bytes", (data) => world.receive(new Uint8Array(data)));
+  const off = add("bytes", (data) => {
+    const frame = new Uint8Array(data);
+    world.receive(frame);
+    if (frame[0] === ${DOWN_SYNC} && world.mismatch) tell({ t: "stale" });
+  });
   if (!wb.online) world.link(false);
   const offHost = add("host", (online) => world.link(online));
   const dispose = world.dispose;
