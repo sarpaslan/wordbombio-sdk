@@ -724,7 +724,7 @@ export class PreviewApp {
     const script = new URL(import.meta.url.endsWith(".ts") ? "./previewapp.ts" : "./previewapp.js", import.meta.url);
     const { file, dir, lag, still } = this.options;
     const config: PreviewAppConfig = { file, dir, lag, still };
-    const child = fork(fileURLToPath(script), [JSON.stringify(config)], { serialization: "advanced", execArgv: [...process.execArgv, ...this.typescript()] });
+    const child = fork(fileURLToPath(script), [JSON.stringify(config)], { serialization: "advanced", windowsHide: true, execArgv: [...process.execArgv, ...this.typescript()] });
     this.child = child;
     child.on("message", (message) => {
       if (this.child === child) this.hear(message as FromApp);
