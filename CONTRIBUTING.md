@@ -68,7 +68,7 @@ npm run build
 npm pack --dry-run
 ```
 
-`typecheck` covers `src/`, `examples/` and `tsup.config.ts` without writing anything. `build` writes `dist/`. `npm pack --dry-run` lists what would be published.
+`typecheck` covers `src/`, `examples/` and `tsup.config.ts` without writing anything. `build` writes `dist-next/` and swaps it into `dist/` when it is complete, so a linked game never sees half of it. `npm pack --dry-run` lists what would be published.
 
 ## Releases
 

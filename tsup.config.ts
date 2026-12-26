@@ -6,6 +6,7 @@ const define = { __SDK_VERSION__: JSON.stringify(pkg.version) };
 export default defineConfig([
   {
     entry: ["src/index.ts", "src/testing.ts", "src/cli.ts", "src/previewapp.ts"],
+    outDir: "dist-next",
     format: "esm",
     target: "node22",
     splitting: true,
@@ -15,6 +16,7 @@ export default defineConfig([
   },
   {
     entry: { world: "src/world/index.ts" },
+    outDir: "dist-next",
     format: "esm",
     platform: "neutral",
     target: "es2022",
@@ -25,6 +27,7 @@ export default defineConfig([
   },
   {
     entry: { worldpage: "src/world/page.ts", wire: "src/wire/index.ts" },
+    outDir: "dist-next",
     format: "esm",
     platform: "neutral",
     target: "es2022",

@@ -1,13 +1,13 @@
 import { readFile, writeFile } from "node:fs/promises";
 
-const dist = new URL("../dist/", import.meta.url);
+const dist = new URL("../dist-next/", import.meta.url);
 const lists = /^export \{ (.+) \}( from '[^']+')?;$/gm;
 
 for (const entry of ["index", "testing", "world", "wire"]) {
   const file = new URL(`${entry}.d.ts`, dist);
   const values = new Set(Object.keys(await import(new URL(`${entry}.js`, dist).href)));
   const dts = await readFile(file, "utf8");
-  if (!/^export \{ (.+) \};$/m.test(dts)) throw new Error(`dist/${entry}.d.ts has no export list`);
+  if (!/^export \{ (.+) \};$/m.test(dts)) throw new Error(`${entry}.d.ts has no export list`);
   const fixed = dts.replace(lists, (_, names, from = "") => {
     const marked = names.split(", ").map((name) => {
       const bare = name.replace(/^type /, "");
