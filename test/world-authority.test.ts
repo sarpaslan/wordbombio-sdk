@@ -873,4 +873,35 @@ describe("a player the app moves", () => {
       }
     }
   });
+
+  it("shows a new hero in its place when something made just before it is put on it in the same tick", () => {
+    for (const authority of ["player", "app"] as const) {
+      const base = field(authority);
+      const carry: WorldDef = { ...base, kinds: { bag: { fields: { wood: "int" } }, ...base.kinds } };
+      for (const lag of [0, 60, 150]) {
+        for (let phase = 0; phase < 70; phase += 14) {
+          const net = new Net<unknown>(carry, { frames: 1000, seed: phase + 1 });
+          const a = net.add("a", { lag, jitter: 6 });
+          net.add("b", { lag, jitter: 6 });
+          let moved = 0;
+          a.world.on("moved", () => moved++);
+          net.advance(3000 + phase);
+          const bag = net.host?.spawn("bag", { x: 0, z: 0, wood: 5 });
+          const hero = net.host?.spawn("hero", { owner: "a", x: 501, z: 302, hp: 9 });
+          assert.ok(bag && hero);
+          net.host?.set(bag, { parent: hero.id, x: 1, z: 2 });
+          for (let i = 0; i < 60; i++) {
+            net.advance(16);
+            for (const sid of ["a", "b"]) {
+              for (const [id, x, z] of [[hero.id, 501, 302], [bag.id, 502, 304]] as const) {
+                const e = net.peer(sid).world.get(id);
+                if (e) assert.ok(near(e.x, x, 0.1) && near(e.z, z, 0.1), `${authority}, ${lag} ms: ${sid} sees ${e.kind} at ${e.x}, ${e.z}`);
+              }
+            }
+          }
+          assert.equal(moved, 0, `${authority}, ${lag} ms`);
+        }
+      }
+    }
+  });
 });
