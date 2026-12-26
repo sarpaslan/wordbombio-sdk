@@ -24,6 +24,7 @@ import {
   S_FAR,
   S_REC,
   S_SMALL,
+  S_WHO,
   unwrap16,
   unwrap8,
   UP_ASK,
@@ -82,7 +83,7 @@ import {
 import { InputState } from "./input.js";
 import { atan2, KitState } from "./kit.js";
 import { Clock, Draw, GAP_MS, hopped, REACH, SPAN_MS, span3, Trail } from "./trail.js";
-import type { ClientEvents, ClientPort, ClientStats, ClientWorld, Ent, Input, Point, SpawnInit, StepWorld, WorldDef, WorldEntity } from "./types.js";
+import type { ClientEvents, ClientPort, ClientStats, ClientWorld, Ent, Input, Point, SpawnInit, StepWorld, WorldDef, WorldEntity, WorldPerson } from "./types.js";
 
 const MISMATCH = "this world's definition differs from the one the app runs: the game was updated, so reload it";
 
@@ -248,6 +249,8 @@ class Client<D> implements ClientWorld<D> {
   private readonly ents = new Map<number, CEnt>();
   private list: WorldEntity[] = [];
   private fresh: CEnt[] = [];
+  private readonly faces = new Map<string, WorldPerson>();
+  private readonly parting = new Set<string>();
   private placeId = -1;
   private listDirty = true;
   private own: CEnt[] = [];
@@ -467,6 +470,8 @@ class Client<D> implements ClientWorld<D> {
     this.input.unbindAll();
     this.ents.clear();
     this.own = [];
+    this.faces.clear();
+    this.parting.clear();
     this.list = [];
     this.inbox = [];
     this.outbox = [];
@@ -696,6 +701,7 @@ class Client<D> implements ClientWorld<D> {
       const count = r.varint();
       for (let i = 0; i < count; i++) {
         if (type === S_AFTER) r.u8();
+        else if (type === S_WHO) this.meet(r);
         else if (type === S_DEL) this.del(r.id(), now, dropped);
         else if (type === S_ADD) this.add(r).since = T;
         else if (type === S_SMALL || type === S_FAR) {
@@ -963,7 +969,33 @@ class Client<D> implements ClientWorld<D> {
 
   private gone(c: CEnt): void {
     this.listDirty = true;
+    if (c.owner !== null && this.faces.has(c.owner)) this.parting.add(c.owner);
     if (!c.hidden && !c.veiled) this.bus.emit("remove", c.out);
+  }
+
+  private meet(r: Reader): void {
+    const player: WorldPerson = Object.freeze({ sid: r.str(), name: r.str(), language: r.str(), look: r.str() });
+    const previous = this.faces.get(player.sid) ?? null;
+    if (previous && previous.name === player.name && previous.language === player.language && previous.look === player.look) return;
+    this.faces.set(player.sid, player);
+    this.parting.add(player.sid);
+    this.bus.emit("meet", { player, previous });
+  }
+
+  private part(): void {
+    if (this.parting.size === 0) return;
+    for (const c of this.ents.values()) if (c.owner !== null) this.parting.delete(c.owner);
+    for (const sid of this.parting) {
+      const player = this.faces.get(sid);
+      if (!player) continue;
+      this.faces.delete(sid);
+      this.bus.emit("part", { player });
+    }
+    this.parting.clear();
+  }
+
+  player(sid: string): WorldPerson | null {
+    return this.faces.get(sid) ?? null;
   }
 
   private del(id: number, now: number, dropped: CEnt[]): void {
@@ -1188,6 +1220,7 @@ class Client<D> implements ClientWorld<D> {
         if (c.pred) exact.push({ c, vals: ev, parent: p, owed });
       }
     }
+    if (r.left() > 0) for (let i = r.varint(); i > 0; i--) this.meet(r);
     for (const c of this.ents.values()) {
       if (keep.has(c.id)) continue;
       this.ents.delete(c.id);
@@ -1418,6 +1451,7 @@ class Client<D> implements ClientWorld<D> {
     if (this.carried.size) this.tellMoved();
     const dt = this.lastNow < 0 ? 0 : Math.max(0, now - this.lastNow);
     this.lastNow = now;
+    this.part();
     if (this.refused) return;
     if (!this.appDown) this.askPieces(now);
     if (!this.synced) {

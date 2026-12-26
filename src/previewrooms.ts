@@ -9,7 +9,7 @@ import { upperFor } from "./feed.js";
 import type { Hello } from "./link.js";
 import { Window } from "./pace.js";
 import type { FromApp, PreviewAppConfig, SdkPages, ToApp } from "./previewapp.js";
-import { byteRecord, inputData, outcomeOf, RoomLog, SERVER_LIMITS, type AppFrame, type MatchOutcome } from "./roomside.js";
+import { byteRecord, inputData, keyOf, outcomeOf, RoomLog, SERVER_LIMITS, type AppFrame, type MatchOutcome } from "./roomside.js";
 import { fnv } from "./world/codec.js";
 import type { PageSocket } from "./socket.js";
 import { list, REAL_CLOCK, record, str } from "./util.js";
@@ -32,6 +32,7 @@ export interface PreviewModeOptions {
   dir: string;
   lag: number;
   players: number;
+  rooms: number;
   still: boolean;
   avatars: boolean;
   watch: boolean;
@@ -39,6 +40,12 @@ export interface PreviewModeOptions {
   words: Readonly<Record<string, string>>;
   seats: { min: number; max: number };
   built: string | null;
+}
+
+export function previewLook(user: number): string {
+  const n = PREVIEW_PLAYERS.length;
+  const round = Math.floor((user - 1) / n);
+  return [0, 1, 2, 3].map((part) => PREVIEW_PLAYERS[(user - 1 + round * part) % n]?.look.split(".")[part] ?? "0").join(".");
 }
 
 const SEATS_MAX = 32;
@@ -53,6 +60,7 @@ const RELOAD_MS = 10_000;
 const REBUILT_MS = 3000;
 const SECOND_MS = 1000;
 const WARN_MS = 5000;
+const USERS = 999;
 const INPUTS = 60;
 const SUBMITS = 10;
 
@@ -91,9 +99,9 @@ class WordLists {
 }
 
 interface Seat {
-  readonly sid: string;
-  readonly user: number;
-  readonly name: string;
+  sid: string;
+  user: number;
+  name: string;
   readonly language: string;
   readonly guest: boolean;
   readonly tab: Tab | null;
@@ -115,6 +123,8 @@ interface Tab {
 }
 
 interface TabHello {
+  user: number;
+  players: number;
   language: string;
   guest: boolean;
   watching: boolean;
@@ -125,6 +135,11 @@ interface Shown {
   outcome?: "win" | "loss";
   scores?: Record<string, number>;
   details: ReadonlyArray<{ label: unknown; value: unknown }>;
+}
+
+function nameOf(user: number): string {
+  const round = Math.floor((user - 1) / PREVIEW_PLAYERS.length);
+  return `${PREVIEW_PLAYERS[(user - 1) % PREVIEW_PLAYERS.length]?.name ?? "Player"}${round ? ` ${round + 1}` : ""}`;
 }
 
 class PreviewRoom {
@@ -139,6 +154,7 @@ class PreviewRoom {
   private started = false;
   private match = 0;
   private joined = 0;
+  private mixed = false;
   private said = 0;
   private open = false;
   private live = false;
@@ -149,15 +165,36 @@ class PreviewRoom {
     private readonly search: string,
     private readonly app: PreviewApp,
     private readonly options: PreviewModeOptions,
+    private readonly standing = false,
   ) {}
 
   enter(tab: Tab, hello: TabHello): void {
     const first = !this.tabs.size;
     this.tabs.set(tab.id, tab);
-    tab.seat = this.sit(tab, hello.language, hello.guest, hello.watching);
-    if (first) for (let i = 1; i < this.options.players; i++) this.sit(null, "", false, false);
+    tab.seat = this.sit(tab, hello.language, hello.guest, hello.watching, hello.user);
+    if (first && !this.standing) this.fill((hello.players || this.options.players) - 1);
     if (this.app.up) this.begin();
     this.back();
+  }
+
+  fill(players: number): void {
+    for (let i = 0; i < players; i++) this.sit(null, "", false, false);
+  }
+
+  has(user: number): boolean {
+    for (const seat of this.seats.values()) if (seat.user === user) return true;
+    return false;
+  }
+
+  private mix(): void {
+    this.mixed = true;
+    const seats = [...this.seats.values()];
+    this.seats.clear();
+    for (const seat of seats) {
+      const user = this.app.free(seat.user, this) ? seat.user : this.app.user();
+      Object.assign(seat, { sid: this.app.sid(), user, name: nameOf(user) });
+      this.seats.set(seat.sid, seat);
+    }
   }
 
   back(): void {
@@ -168,6 +205,7 @@ class PreviewRoom {
   begin(): void {
     if (this.open) return;
     this.open = true;
+    if (this.app.shared && !this.lived && !this.mixed) this.mix();
     if (!this.lived) this.lateJoin = this.app.hello?.lj !== 0;
     const players = [...this.seats.values()].map((seat) => this.wire(seat));
     const again = this.lived ? this.log.resume() : {};
@@ -254,6 +292,7 @@ class PreviewRoom {
     else if (frame.kind === "views") for (const sid of frame.sids) this.toSeat(sid, { t: "view", v: this.log.views.get(sid) });
     else if (frame.kind === "event") for (const tab of this.reach(frame.to)) this.say(tab, { t: "event", n: frame.name, d: frame.data });
     else if (frame.kind === "bytes") for (const tab of this.reach(frame.to)) this.say(tab, frame.body);
+    else if (frame.kind === "parts") for (const { to, body } of frame.parts) for (const tab of this.reach(to)) this.say(tab, body);
   }
 
   read(frame: string | Uint8Array): void {
@@ -290,7 +329,7 @@ class PreviewRoom {
     this.seats.delete(seat.sid);
     this.log.views.delete(seat.sid);
     this.toApp({ t: "leave", s: seat.sid });
-    if (!this.tabs.size) {
+    if (!this.tabs.size && !this.standing) {
       this.toApp({ t: "close" });
       this.app.empty(this);
       return;
@@ -319,16 +358,17 @@ class PreviewRoom {
     this.tellRoom();
   }
 
-  private sit(tab: Tab | null, language: string, guest: boolean, watching: boolean): Seat {
-    const users = new Set([...this.seats.values()].map((seat) => seat.user));
+  private sit(tab: Tab | null, language: string, guest: boolean, watching: boolean, asked = 0): Seat {
     let user = 1;
-    while (users.has(user)) user++;
+    if (asked && !this.has(asked)) user = asked;
+    else if (this.app.shared) user = this.app.user();
+    else while (this.has(user)) user++;
     const one = PREVIEW_PLAYERS[(user - 1) % PREVIEW_PLAYERS.length];
-    const round = Math.floor((user - 1) / PREVIEW_PLAYERS.length);
+    this.mixed = this.app.shared;
     const seat: Seat = {
-      sid: `s${++this.joined}`,
+      sid: this.app.shared ? this.app.sid() : `s${++this.joined}`,
       user,
-      name: `${one?.name ?? "Player"}${round ? ` ${round + 1}` : ""}`,
+      name: nameOf(user),
       language: language || (tab ? DEFAULT_LANGUAGE : (one?.language ?? DEFAULT_LANGUAGE)),
       guest,
       tab,
@@ -347,7 +387,7 @@ class PreviewRoom {
     if (seat.look || !(this.options.avatars || this.app.hello?.av)) return;
     setTimeout(() => {
       if (this.seats.get(seat.sid) !== seat) return;
-      seat.look = PREVIEW_PLAYERS[(seat.user - 1) % PREVIEW_PLAYERS.length]?.look ?? "";
+      seat.look = previewLook(seat.user);
       this.tellSeat(seat);
       this.tellPlayers();
     }, LOOK_MS);
@@ -499,6 +539,8 @@ class PreviewRoom {
   }
 }
 
+const numberOf = (text: string | null, most: number): number => (text && /^\d{1,4}$/.test(text) ? Math.min(Number(text), most) : 0);
+
 const signOf = (path: string): string => {
   try {
     const info = statSync(path);
@@ -551,7 +593,9 @@ export class PreviewApp {
   hello: Hello | null = null;
   files: Readonly<Record<string, string>> = {};
   up = false;
+  shared = false;
   why = "";
+  private seats = 0;
   readonly words: WordLists;
   readonly ready: Promise<void>;
   private child: ChildProcess | null = null;
@@ -616,6 +660,21 @@ export class PreviewApp {
       }
       this.join(socket, address, str(record(hello).tab));
     };
+  }
+
+  sid(): string {
+    return `s${++this.seats}`;
+  }
+
+  user(): number {
+    let user = 1;
+    while (!this.free(user, null)) user++;
+    return user;
+  }
+
+  free(user: number, except: PreviewRoom | null): boolean {
+    for (const room of this.rooms.values()) if (room !== except && room.has(user)) return false;
+    return true;
   }
 
   empty(room: PreviewRoom): void {
@@ -754,6 +813,8 @@ export class PreviewApp {
       case "hello":
         this.hello = message.hello;
         this.files = message.files;
+        this.shared = message.shared;
+        if (this.shared) this.people();
         if (this.up) return;
         const before = this.sdk;
         this.sdk = message.sdk;
@@ -778,9 +839,7 @@ export class PreviewApp {
         this.rooms.get(message.k)?.refused(message.sid, message.why);
         return;
       case "frame": {
-        const { frame } = message;
-        const head = typeof frame === "string" ? frame.slice(0, frame.indexOf("\n")) : Buffer.from(frame.subarray(0, frame.indexOf(10))).toString();
-        this.rooms.get(head.split(" ")[1] ?? "")?.read(frame);
+        this.rooms.get(keyOf(message.frame))?.read(message.frame);
         return;
       }
       case "ask":
@@ -799,6 +858,16 @@ export class PreviewApp {
         return;
       case "error":
         for (const room of this.rooms.values()) room.fault(message.text);
+    }
+  }
+
+  private people(): void {
+    for (let i = 1; i <= this.options.rooms; i++) {
+      const key = `crowd-${i}`;
+      if (this.rooms.has(key)) continue;
+      const room = new PreviewRoom(key, "", this, this.options, true);
+      this.rooms.set(key, room);
+      room.fill(this.options.players);
     }
   }
 
@@ -834,7 +903,7 @@ export class PreviewApp {
     if (back) mine.back();
     else {
       const language = address.get("language") ?? "";
-      mine.enter(tab, { language: LANGUAGE.test(language) ? language : "", guest: address.has("guest"), watching: address.has("spectate") });
+      mine.enter(tab, { language: LANGUAGE.test(language) ? language : "", guest: address.has("guest"), watching: address.has("spectate"), user: numberOf(address.get("user"), USERS), players: numberOf(address.get("players"), SEATS_MAX) });
     }
   }
 

@@ -10,7 +10,7 @@ const LF = 10;
 
 export const UNSENDABLE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u;
 
-export const SERVER_LIMITS: AppLimits = { details: 4, frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
+export const SERVER_LIMITS: AppLimits = { details: 4, byteParts: 64, frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
 
 export interface MatchOutcome {
   ranking: string[];
@@ -18,11 +18,17 @@ export interface MatchOutcome {
   scores?: Record<string, number>;
 }
 
+export interface BytePart {
+  to: string[];
+  body: Uint8Array;
+}
+
 export type AppFrame =
   | { kind: "state" }
   | { kind: "views"; sids: string[] }
   | { kind: "event"; name: string; data: unknown; to: string[] | null }
   | { kind: "bytes"; body: Uint8Array; to: string[] | null }
+  | { kind: "parts"; parts: BytePart[] }
   | { kind: "kept" };
 
 function received(value: unknown, left: number): unknown {
@@ -67,6 +73,43 @@ export function byteRecord(sid: string, data: Uint8Array): Uint8Array {
   return out;
 }
 
+export function bytePart(to: readonly string[], body: Uint8Array): Uint8Array {
+  let head = 3;
+  for (const sid of to) head += 1 + sid.length;
+  const out = new Uint8Array(head + body.length);
+  let at = 0;
+  out[at++] = to.length;
+  for (const sid of to) {
+    out[at++] = sid.length;
+    for (let i = 0; i < sid.length; i++) out[at++] = sid.charCodeAt(i);
+  }
+  out[at++] = body.length >> 8;
+  out[at++] = body.length & 255;
+  out.set(body, at);
+  return out;
+}
+
+export function byteParts(body: Uint8Array): BytePart[] {
+  const out: BytePart[] = [];
+  for (let at = 0; at < body.length; ) {
+    const to: string[] = [];
+    for (let left = body[at++] ?? 0; left > 0; left--) {
+      const end = at + 1 + (body[at] ?? 0);
+      to.push(String.fromCharCode(...body.subarray(at + 1, end)));
+      at = end;
+    }
+    const from = at + 2;
+    at = from + (((body[at] ?? 0) << 8) | (body[at + 1] ?? 0));
+    out.push({ to, body: new Uint8Array(body.subarray(from, at)) });
+  }
+  return out;
+}
+
+export function keyOf(frame: string | Uint8Array): string {
+  const head = typeof frame === "string" ? frame.slice(0, frame.indexOf("\n")) : Buffer.from(frame.subarray(0, frame.indexOf(LF))).toString();
+  return head.split(" ")[1] ?? "";
+}
+
 export class RoomLog {
   state: unknown = undefined;
   kept: Uint8Array | null = null;
@@ -103,6 +146,8 @@ export class RoomLog {
         return { kind: "event", name: rest[0] ?? "", data: body.length ? JSON.parse(body.toString()) : undefined, to: to(rest[1]) };
       case "b":
         return { kind: "bytes", body: new Uint8Array(body), to: to(rest[0]) };
+      case "bb":
+        return { kind: "parts", parts: byteParts(body) };
       case "k":
         this.kept = new Uint8Array(body);
         return { kind: "kept" };

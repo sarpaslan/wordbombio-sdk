@@ -105,6 +105,13 @@ export interface WorldEntity {
   fields: Record<string, number>;
 }
 
+export interface WorldPerson {
+  readonly sid: string;
+  readonly name: string;
+  readonly language: string;
+  readonly look: string;
+}
+
 export type Fit = "now" | "later" | "busy" | "never";
 
 export interface HostPort {
@@ -113,6 +120,9 @@ export interface HostPort {
   fits?(bytes: number, frames: number, to?: readonly string[], reserve?: boolean): Fit;
   send(data: Uint8Array, to?: readonly string[]): boolean;
   keep(data: Uint8Array): void;
+  keeps?: boolean;
+  strict?: boolean;
+  gather?(on: boolean): void;
   kept(): Uint8Array | null;
   limits(): { frames: number; bytes: number };
   wait?(ms: number, run: () => void): () => void;
@@ -158,7 +168,7 @@ export interface HostWorld<D = unknown> {
   data: D | undefined;
   readonly stats: HostStats;
   receive(sid: string, data: Uint8Array | ArrayBuffer): void;
-  join(sid: string): void;
+  join(sid: string, who?: Omit<WorldPerson, "sid">): void;
   leave(sid: string): void;
   dispose(): void;
   get(id: number): Ent | null;
@@ -201,6 +211,8 @@ export interface ClientEvents {
   remove: WorldEntity;
   moved: { entity: WorldEntity; x: number; y: number; z: number };
   bytes: Uint8Array;
+  meet: { player: WorldPerson; previous: WorldPerson | null };
+  part: { player: WorldPerson };
   sync: { tick: number };
   mismatch: { reason: string };
   reconnecting: void;
@@ -258,6 +270,7 @@ export interface ClientWorld<D = unknown> {
   link(online: boolean): void;
   update(now?: number): void;
   get(id: number): WorldEntity | null;
+  player(sid: string): WorldPerson | null;
   send(data: Uint8Array): boolean;
   dispose(): void;
   on<K extends keyof ClientEvents>(event: K, fn: (payload: ClientEvents[K]) => void): () => void;

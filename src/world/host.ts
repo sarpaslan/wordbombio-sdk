@@ -22,6 +22,7 @@ import {
   S_FAR,
   S_REC,
   S_SMALL,
+  S_WHO,
   unwrap16,
   UP_ASK,
   UP_PIECES,
@@ -92,6 +93,7 @@ import type {
   SpawnInit,
   StepWorld,
   WorldDef,
+  WorldPerson,
 } from "./types.js";
 
 const KEEP_MS = 2250;
@@ -110,6 +112,7 @@ const LOG_BYTES = 65_536;
 const WIRE_AGE = 0x7000;
 const PAUSE_MS = 40;
 const EXTRA = 2;
+const ROOM_SEATS = 32;
 const STUCK_MS = 5000;
 const SET_KEYS: readonly string[] = ["parent"];
 const SPAWN_KEYS: readonly string[] = ["owner", "parent", "zone"];
@@ -245,6 +248,15 @@ interface Player {
   sure: HEnt[];
 }
 
+interface Face extends WorldPerson {
+  name: string;
+  language: string;
+  look: string;
+  readonly ents: Set<HEnt>;
+  here: boolean;
+  fresh: boolean;
+}
+
 interface Rec {
   e: HEnt;
   q: [number, number, number];
@@ -294,6 +306,8 @@ class Host<D> implements HostWorld<D> {
   private readonly players = new Map<string, Player>();
   private readonly audiences = new Map<string, Audience>();
   private readonly dirty = new Set<HEnt>();
+  private readonly faces = new Map<string, Face>();
+  private newFaces = 0;
   private readonly roams: boolean;
   private lookAgain = false;
   private gens = -1;
@@ -386,7 +400,7 @@ class Host<D> implements HostWorld<D> {
   set data(value: D | undefined) {
     const json = value === undefined ? undefined : JSON.stringify(value);
     const parsed: D | undefined = json === undefined ? undefined : JSON.parse(json);
-    if (json !== undefined && !this.dataWarned && json.length * 3 > DATA_WARN) {
+    if (json !== undefined && !this.dataWarned && this.port.keeps !== false && json.length * 3 > DATA_WARN) {
       const size = new TextEncoder().encode(json).length;
       if (size > DATA_WARN) {
         this.dataWarned = true;
@@ -458,8 +472,10 @@ class Host<D> implements HostWorld<D> {
     return this.bus.on(event, fn);
   }
 
-  join(sid: string): void {
-    if (this.disposed || this.players.has(sid)) return;
+  join(sid: string, who?: Omit<WorldPerson, "sid">): void {
+    if (this.disposed) return;
+    if (who) this.introduce(sid, who);
+    if (this.players.has(sid)) return;
     const aud = this.spec.near ? this.audienceOf(sid) : this.audienceFor([]);
     aud.sids.add(sid);
     const p: Player = {
@@ -501,10 +517,39 @@ class Host<D> implements HostWorld<D> {
     this.schedule();
   }
 
+  private introduce(sid: string, { name, language, look }: Omit<WorldPerson, "sid">): void {
+    let face = this.faces.get(sid);
+    if (face && face.name === name && face.language === language && face.look === look) {
+      face.here = true;
+      return;
+    }
+    if (!face) {
+      face = { sid, name, language, look, ents: new Set(), here: true, fresh: false };
+      for (const e of this.ents.values()) if (e.me.owner === sid && !e.removed) face.ents.add(e);
+      this.faces.set(sid, face);
+    }
+    Object.assign(face, { name, language, look, here: true });
+    if (face.ents.size === 0) return;
+    if (!face.fresh) this.newFaces++;
+    face.fresh = true;
+    this.schedule();
+  }
+
+  private forgetFace(face: Face): void {
+    if (face.here || face.ents.size > 0) return;
+    if (face.fresh) this.newFaces--;
+    this.faces.delete(face.sid);
+  }
+
   leave(sid: string): void {
     const p = this.players.get(sid);
     if (!p) return;
     this.players.delete(sid);
+    const face = this.faces.get(sid);
+    if (face) {
+      face.here = false;
+      this.forgetFace(face);
+    }
     this.leaveAudience(p);
     for (const e of this.ents.values()) e.held.delete(sid);
     this.keepDirty = true;
@@ -611,6 +656,7 @@ class Host<D> implements HostWorld<D> {
       const group: Group = { zones: aud.zones, views: [aud.view], from: this.standing(aud.view) };
       if (group.from.length === 0) {
         aud.view.near = aud.view.list = null;
+        if (this.port.strict) this.see(group, places);
         continue;
       }
       for (let i = groups.length - 1; i >= 0; i--) {
@@ -792,6 +838,7 @@ class Host<D> implements HostWorld<D> {
   }
 
   private own(e: HEnt, sid: string): void {
+    this.faces.get(sid)?.ents.add(e);
     const p = this.players.get(sid);
     if (p) {
       p.ents.add(e);
@@ -847,6 +894,8 @@ class Host<D> implements HostWorld<D> {
   }
 
   private unown(sid: string, e: HEnt): void {
+    const face = this.faces.get(sid);
+    if (face?.ents.delete(e)) this.forgetFace(face);
     const p = this.players.get(sid);
     if (!p) return;
     p.ents.delete(e);
@@ -1003,7 +1052,7 @@ class Host<D> implements HostWorld<D> {
       prune(all, now);
       prune(own, now);
       const cap = max - Math.min(Math.ceil(max / 2), this.spec.rate * this.deltaFrames);
-      if (all.length > 0 && all.length + k > EXTRA * max) return false;
+      if (all.length > 0 && all.length + k > EXTRA * max * Math.ceil(this.players.size / ROOM_SEATS)) return false;
       if (own.length > 0 && own.length + k > Math.max(OWN_EXTRA, Math.floor(cap / this.players.size))) return false;
       lists.push(all, own);
     }
@@ -1820,7 +1869,7 @@ class Host<D> implements HostWorld<D> {
   }
 
   private flushDue(): boolean {
-    if (this.dirty.size > 0 || this.gone.length > 0 || this.dataDirty || this.lookAgain) return true;
+    if (this.dirty.size > 0 || this.gone.length > 0 || this.dataDirty || this.lookAgain || this.newFaces > 0) return true;
     const now = this.port.now();
     if (this.roams && this.players.size > 0 && now >= this.lastFlush + VIEW_MS) return true;
     for (const p of this.players.values()) {
@@ -1848,7 +1897,7 @@ class Host<D> implements HostWorld<D> {
     for (const p of this.players.values()) if (p.owed) due = Math.min(due, Math.max(p.syncAt + SYNC_GAP_MS, this.lastFlush + this.interval));
     for (const p of this.players.values()) due = Math.min(due, this.remindAt(p));
     for (const aud of this.audiences.values()) due = Math.min(due, aud.echoAt);
-    if (this.keepDirty) due = Math.min(due, Math.max(now, this.lastKeep + KEEP_MS));
+    if (this.keepDirty && this.port.keeps !== false) due = Math.min(due, Math.max(now, this.lastKeep + KEEP_MS));
     if (due === Infinity) {
       this.timer?.();
       this.timer = null;
@@ -1892,9 +1941,11 @@ class Host<D> implements HostWorld<D> {
       }
     }
     for (const p of this.players.values()) this.remind(p, now);
+    this.port.gather?.(true);
     if (this.flushDue() && now >= this.lastFlush + this.interval) this.flush();
     for (const aud of this.audiences.values()) if (now >= aud.echoAt) this.echo(aud, now);
-    if (this.keepDirty && now >= this.lastKeep + KEEP_MS) this.keepNow();
+    this.port.gather?.(false);
+    if (this.keepDirty && this.port.keeps !== false && now >= this.lastKeep + KEEP_MS) this.keepNow();
     this.schedule();
   }
 
@@ -2090,6 +2141,8 @@ class Host<D> implements HostWorld<D> {
         known.delete(id);
       }
     }
+    const people: Face[] = [];
+    if (this.newFaces > 0) for (const face of this.faces.values()) if (face.fresh && this.meets(face, known)) people.push(face);
     const small: Rec[] = [];
     const far: Rec[] = [];
     const full: Rec[] = [];
@@ -2110,6 +2163,8 @@ class Host<D> implements HostWorld<D> {
     for (const e of list ?? this.ents.values()) {
       if (e.removed || known.has(e.id) || (!list && !this.visible(e, aud))) continue;
       const r = recs.get(e.id) ?? this.fullRec(e, T);
+      const face = e.me.owner === null ? undefined : this.faces.get(e.me.owner);
+      if (face && !people.includes(face) && !this.meets(face, known)) people.push(face);
       adds.push(e);
       full.push(r);
       if (e.cues && e.about) about.push(e);
@@ -2120,6 +2175,11 @@ class Host<D> implements HostWorld<D> {
       w.u8(S_DEL);
       w.varint(dels.length);
       for (const id of dels) w.id(id);
+    }
+    if (people.length) {
+      w.u8(S_WHO);
+      w.varint(people.length);
+      for (const face of people) this.writeFace(w, face);
     }
     if (adds.length) {
       w.u8(S_ADD);
@@ -2147,6 +2207,18 @@ class Host<D> implements HostWorld<D> {
     if (this.dataDirty) this.writeData(w);
     if (w.n === start) return null;
     return { payload: w.finish(), known };
+  }
+
+  private meets(face: Face, known: ReadonlySet<number>): boolean {
+    for (const e of face.ents) if (known.has(e.id)) return true;
+    return false;
+  }
+
+  private writeFace(w: Writer, face: Face): void {
+    w.str(face.sid);
+    w.str(face.name);
+    w.str(face.language);
+    w.str(face.look);
   }
 
   private writeData(w: Writer): void {
@@ -2302,6 +2374,8 @@ class Host<D> implements HostWorld<D> {
       this.byKind.get(e.kind.name)?.delete(e);
     }
     this.dataDirty = false;
+    if (this.newFaces > 0) for (const face of this.faces.values()) face.fresh = false;
+    this.newFaces = 0;
     for (const p of this.players.values()) {
       for (const e of p.ents) {
         if (!e.fixDue || e.removed) continue;
@@ -2433,6 +2507,11 @@ class Host<D> implements HostWorld<D> {
         this.writeExact(w, e);
         if (e.owe) told.push({ e, owe: e.owe, gen: this.writeOwe(w, e, e.owe) });
       } else w.u8(0);
+    }
+    if (this.faces.size > 0) {
+      const people = [...this.faces.values()].filter((face) => this.meets(face, aud.known));
+      w.varint(people.length);
+      for (const face of people) this.writeFace(w, face);
     }
     if (!this.sendPayload(w.finish(), [p.sid], p)) return;
     aud.n = n;

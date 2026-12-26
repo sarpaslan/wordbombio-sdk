@@ -44,7 +44,7 @@ const CLOSES: Record<number, { outcome: Outcome; error?: [code: ErrorCode, text:
 
 const LIMIT_KEYS = ["frames", "events", "bytes", "seatBytes", "seatFrames", "appFrames", "appBytes", "appEgress", "appSends", "rooms", "stateMax", "viewMax", "eventMax", "frameMax", "controlMax", "controlBytes", "checkMs", "logPatches", "logBytes", "targets"] as const;
 const BYTE_KEYS = ["byteFrames", "byteMax", "inFrames", "inMax", "keepMax"] as const;
-const NEW_KEYS = ["details"] as const;
+const NEW_KEYS = ["details", "byteParts"] as const;
 
 export type AppLimits = Record<(typeof LIMIT_KEYS)[number] | (typeof BYTE_KEYS)[number] | (typeof NEW_KEYS)[number], number>;
 

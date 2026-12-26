@@ -356,6 +356,47 @@ describe("preview --mode", () => {
     }
   });
 
+  it("runs one shared game for every room, with its own people in each and rooms full of simulated players", async () => {
+    await writeFile(
+      file("shared.mjs"),
+      `export const def = { shared: true, avatars: true, options: { goal: { type: "number", label: "Goal", default: 3, min: 1, max: 9 } } };
+      export default (game, query) => {
+        game.state = { level: query.get("level"), people: 0 };
+        const count = () => { game.state.people = game.players.size; };
+        game.on("join", ({ player }) => { game.view(player.sid).room = player.room; count(); });
+        game.on("leave", count);
+        game.on("input", ({ player, data }) => game.emit("hi", player.name, { to: data }));
+      };`,
+    );
+    const around = await startPreview({ dir: file("client"), port: 0, mode: file("shared.mjs"), players: 2, rooms: 3 });
+    try {
+      const a = await Tab.open(around, "room=a&level=4");
+      await a.sees("state", (m) => m.v.people === 8);
+      const b = await Tab.open(around, "room=b&players=5");
+      const twice = await Tab.open(around, "room=b&user=1&players=9");
+      await a.sees("state", (m) => m.v.people === 14 && m.v.level === "4");
+      assert.equal((await b.sees("view", (m) => m.v.room)).v.room, "b");
+      const all = [...a.last("players").players, ...b.last("players").players];
+      assert.equal(new Set(all.map((p) => p.sid)).size, all.length, "no session is in two rooms");
+      assert.deepEqual(a.last("players").players.length, 2);
+      const mine = (tab: Tab) => tab.last("players").players.find((p: Message) => p.sid === tab.sid);
+      assert.equal(mine(twice).id, "u1");
+      a.say("in", { n: "hi", d: [b.sid, twice.sid] });
+      assert.equal((await b.sees("event", (m) => m.n === "hi")).d, mine(a).name);
+      await twice.sees("event", (m) => m.n === "hi");
+      a.say("stop");
+      await b.sees("state", (m) => m.v.people === 12);
+      a.say("start");
+      await b.sees("state", (m) => m.v.people === 14);
+      a.close();
+      await b.sees("state", (m) => m.v.people === 12);
+      b.say("restart");
+      await b.sees("state", (m) => m.v.people === 12 && m.v.level !== "4");
+    } finally {
+      await around.close();
+    }
+  });
+
   it("warns about another step only when the client has the world file unpacked", async (t) => {
     const step = "(me, input, w) => { me.x += input.move.x * 4 * w.dt; }";
     const world = `export const world = { input: { move: "stick" }, kinds: { runner: { step: ${step} } } };`;

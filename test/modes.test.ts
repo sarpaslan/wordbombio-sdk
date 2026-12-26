@@ -245,10 +245,10 @@ describe("HostedGame", () => {
     assert.equal(game.started, false);
     assert.equal(game.resumed, false);
     assert.equal(game.isOpen, true);
-    assert.deepEqual(game.players.get("s2"), { sid: "s2", userId: "u2", name: "Bob", language: "tr-TR", spectating: true, guest: true, look: "" });
-    assert.deepEqual(game.players.get("s1"), { sid: "s1", userId: "u1", name: "Ann", language: "en-US", spectating: false, guest: true, look: "" });
-    assert.deepEqual(game.players.get("s3"), { sid: "s3", userId: "123456789012345678", name: "Cat", language: "en-US", spectating: false, guest: false, look: "5.2.0.1" });
-    assert.deepEqual(game.players.get("s4"), { sid: "s4", userId: "998877665544332211", name: "Dan", language: "en-US", spectating: false, guest: true, look: "" });
+    assert.deepEqual(game.players.get("s2"), { sid: "s2", userId: "u2", name: "Bob", language: "tr-TR", spectating: true, guest: true, look: "", room: "K1" });
+    assert.deepEqual(game.players.get("s1"), { sid: "s1", userId: "u1", name: "Ann", language: "en-US", spectating: false, guest: true, look: "", room: "K1" });
+    assert.deepEqual(game.players.get("s3"), { sid: "s3", userId: "123456789012345678", name: "Cat", language: "en-US", spectating: false, guest: false, look: "5.2.0.1", room: "K1" });
+    assert.deepEqual(game.players.get("s4"), { sid: "s4", userId: "998877665544332211", name: "Dan", language: "en-US", spectating: false, guest: true, look: "", room: "K1" });
   });
 
   it("tracks joins, changes, leaves, starts and stops", async (t) => {

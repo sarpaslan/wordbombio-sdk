@@ -345,7 +345,7 @@ describe("@wordbombio/sdk/testing", () => {
     t.game.on("languages", ({ languages }) => seen.push(languages.join(",")));
     assert.deepEqual(t.game.languages, ["fr-FR"]);
     const ann = t.join({ name: "Ann", language: "tr-TR" });
-    assert.deepEqual(ann, { sid: "s1", userId: "u1", name: "Ann", language: "tr-TR", spectating: false, guest: false, look: "" });
+    assert.deepEqual(ann, { sid: "s1", userId: "u1", name: "Ann", language: "tr-TR", spectating: false, guest: false, look: "", room: "TEST" });
     const bob = t.join({ name: "Bob", spectating: true });
     assert.equal(bob.language, "fr-FR");
     t.change("s2", { spectating: false });

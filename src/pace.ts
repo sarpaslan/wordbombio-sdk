@@ -152,9 +152,9 @@ export class AppBudget {
     this.held = bytes;
   }
 
-  fits(cost: number, now: number, out = 0, sends = 0): boolean {
+  fits(cost: number, now: number, out = 0, sends = 0, frames = 1): boolean {
     if (!this.frames || !this.bytes || !this.egress || !this.sends) return true;
-    if (!this.frames.fits(this.held ? 2 : 1, now) || !this.bytes.fits(cost + this.held, now)) return false;
+    if (!this.frames.fits(this.held ? frames + 1 : frames, now) || !this.bytes.fits(cost + this.held, now)) return false;
     return sends === 0 || (this.egress.fits(out, now) && this.sends.fits(sends, now));
   }
 

@@ -20,6 +20,7 @@ export const S_ADD = 4;
 export const S_DEL = 5;
 export const S_DATA = 6;
 export const S_AFTER = 7;
+export const S_WHO = 8;
 
 export const R_SMALL = 1;
 export const R_FAR = 2;

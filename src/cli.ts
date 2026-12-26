@@ -17,7 +17,8 @@ usage: npx @wordbombio/sdk <command>
   mcp             run the MCP server on stdio so an agent can drive the application
   preview [dir]   serve a game mode's client folder (default ./client) on 127.0.0.1 with a stand-in wb, to see it without a room
                   --port n (default 8790), --host file.js (its default export (world, wb, game) sets up the world), --lag ms,
-                  --players n (1 to 8: you and simulated players who wander), --still (they stand still),
+                  --players n (1 to 8, 32 with --mode: you and simulated players who wander),
+                  --rooms n (more rooms of them for a shared game), --still (they stand still),
                   --avatars (everyone has an avatar look, like in a mode with avatars: true),
                   --file path=local (serve a file or folder at path, like bot.mode's files; local may start with a package name from node_modules; repeat it for more)
                   --mode file.js runs your mode's real handler, its default export, with every tab of the address as a player:
@@ -53,6 +54,7 @@ async function main(): Promise<void> {
         host: args.host,
         lag: args.lag === undefined ? undefined : Number(args.lag),
         players: args.players === undefined ? undefined : Number(args.players),
+        rooms: args.rooms === undefined ? undefined : Number(args.rooms),
         still: args.still,
         avatars: args.avatars,
         files: args.files,
@@ -88,6 +90,7 @@ interface Flags {
   host?: string;
   lag?: string;
   players?: string;
+  rooms?: string;
   still?: boolean;
   avatars?: boolean;
   files: Record<string, string>;
@@ -113,7 +116,7 @@ function flags(args: readonly string[]): Flags {
       out[name] = true;
       continue;
     }
-    if (name !== "port" && name !== "host" && name !== "lag" && name !== "players" && name !== "file" && name !== "mode" && name !== "seats" && name !== "words" && name !== "watch") throw new WordBombError("INVALID", `preview: unknown option --${name}`);
+    if (name !== "port" && name !== "host" && name !== "lag" && name !== "players" && name !== "rooms" && name !== "file" && name !== "mode" && name !== "seats" && name !== "words" && name !== "watch") throw new WordBombError("INVALID", `preview: unknown option --${name}`);
     const value = inline ?? args[++i];
     if (value === undefined) throw new WordBombError("INVALID", `preview: --${name} needs a value`);
     if (name === "file") {

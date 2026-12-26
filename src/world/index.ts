@@ -32,4 +32,5 @@ export type {
   WorldDef,
   WorldEntity,
   WorldInput,
+  WorldPerson,
 } from "./types.js";

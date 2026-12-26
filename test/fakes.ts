@@ -1,3 +1,4 @@
+import { byteParts } from "../src/roomside.js";
 import type { TestContext } from "node:test";
 import { Realtime } from "../src/realtime.js";
 import { Session, type Capabilities } from "../src/session.js";
@@ -19,7 +20,7 @@ export interface Frame {
   at: number;
 }
 
-export const LIMITS = { details: 4, frames: 30, events: 40, bytes: 98_304, seatBytes: 32_768, seatFrames: 30, appFrames: 400, appBytes: 196_608, appEgress: 2_097_152, appSends: 10_000, rooms: 16, stateMax: 65_000, viewMax: 8_192, eventMax: 8_192, frameMax: 163_840, controlMax: 32_768, controlBytes: 131_072, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
+export const LIMITS = { details: 4, byteParts: 0, frames: 30, events: 40, bytes: 98_304, seatBytes: 32_768, seatFrames: 30, appFrames: 400, appBytes: 196_608, appEgress: 2_097_152, appSends: 10_000, rooms: 16, stateMax: 65_000, viewMax: 8_192, eventMax: 8_192, frameMax: 163_840, controlMax: 32_768, controlBytes: 131_072, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
 
 const toggles = new WeakMap<Session, (next: Partial<Capabilities>) => void>();
 
@@ -94,6 +95,7 @@ function decodeBytes(raw: Uint8Array): { t: string; id: unknown; d: Record<strin
   const end = raw.indexOf(10);
   const [kind = "", k = "", to = ""] = Buffer.from(raw.subarray(0, end)).toString().split(" ");
   const b = [...raw.subarray(end + 1)];
+  if (kind === "bb") return { t: "parts", id: undefined, d: { k, parts: byteParts(raw.subarray(end + 1)) } };
   if (kind === "k") return { t: "keep", id: undefined, d: { k, b } };
   return { t: "bytes", id: undefined, d: to ? { k, to: to.split(","), b } : { k, b } };
 }

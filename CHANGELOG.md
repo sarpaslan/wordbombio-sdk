@@ -6,6 +6,10 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ### Added
 
+- `shared: true` in `bot.mode` makes one game of all rooms: the handler runs once, `game.players` has the people of every room with a running match, `game.rooms` the rooms, and views, events, messages and the world go to players of any room. `createTestGame` and the preview (`?room=b`, `--rooms n`) run it too. See Games shared by rooms.
+- `player.room`, `game.rooms`, and `room` in `start`, `stop` and `options`.
+- `world.player(sid)` in the page, with `meet` and `part`: name, language and look of everyone who owns something in sight of a player in a shared game.
+- `?players=n` and `?user=n` in the address of the preview, and up to 32 `--players` with `--mode`.
 - `world.on("moved", { entity, x, y, z })` in the page: your process moved an entity of the player's own.
 - `?insets=top,bottom` in the preview's address stands in for a phone's keyboard.
 - `game.wire` and `createWire` from `_sdk/wire.js`: messages up to 1 MB that arrive whole, in order and once, both ways, with or without a world. They wait until the page is ready, carry on after a reconnect, never hold up state or movement, tell you when a player is gone and how much still waits. The `wire` event says when a page is ready for them, and `page(sid)` plays a player's page in tests.

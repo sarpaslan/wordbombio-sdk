@@ -7,7 +7,7 @@ import { sizeOf, type AppLinkEvents, type Hello } from "./link.js";
 import { HostedGames, type HostedGame, type ModeDef, type ModeLink } from "./modes.js";
 import { ModeOptions } from "./options.js";
 import { AppBudget } from "./pace.js";
-import { byteRecord, RoomLog, SERVER_LIMITS } from "./roomside.js";
+import { byteRecord, keyOf, RoomLog, SERVER_LIMITS } from "./roomside.js";
 import { REAL_CLOCK, record, str } from "./util.js";
 import { joinWorld, type ClientWorld, type WorldDef } from "./world/index.js";
 
@@ -32,7 +32,7 @@ export type ToApp =
   | { t: "stop" };
 
 export type FromApp =
-  | { t: "hello"; hello: Hello; files: Record<string, string>; sdk: SdkPages }
+  | { t: "hello"; hello: Hello; files: Record<string, string>; sdk: SdkPages; shared: boolean }
   | { t: "opened"; k: string; options: Record<string, unknown> }
   | { t: "broke"; k: string }
   | { t: "options"; k: string; options: Record<string, unknown> }
@@ -193,14 +193,17 @@ class Crowds {
 
   hear(frame: string | Uint8Array): void {
     if (typeof frame === "string") return;
-    const room = this.rooms.get(Buffer.from(frame.subarray(0, frame.indexOf(10))).toString().split(" ")[1] ?? "");
+    const room = this.rooms.get(keyOf(frame));
     const took = room?.log.take(frame);
-    if (!room || took?.kind !== "bytes") return;
-    for (const [sid, walker] of room.walkers) {
-      if (took.to && !took.to.includes(sid)) continue;
-      const data = new Uint8Array(took.body);
-      setTimeout(() => walker.world.receive(data), this.config.lag / 2);
-    }
+    if (!room) return;
+    if (took?.kind === "bytes") for (const sid of took.to ?? room.walkers.keys()) this.tell(room.walkers.get(sid), took.body);
+    if (took?.kind === "parts") for (const { to, body } of took.parts) for (const sid of to) this.tell(room.walkers.get(sid), body);
+  }
+
+  private tell(walker: Walker | undefined, body: Uint8Array): void {
+    if (!walker) return;
+    const data = new Uint8Array(body);
+    setTimeout(() => walker.world.receive(data), this.config.lag / 2);
   }
 
   close(k: string): void {
@@ -248,6 +251,8 @@ async function run(config: PreviewAppConfig): Promise<void> {
     return "preview";
   };
   const games = new HostedGames({ link, failed, publish, watch: (_dir, fn) => ((changed = fn), () => {}) });
+  let first: string | null = null;
+  let shared = false;
   let stopping = false;
   const stop = (): void => {
     if (stopping) return;
@@ -261,8 +266,10 @@ async function run(config: PreviewAppConfig): Promise<void> {
       case "frame": {
         const k = str(m.frame.k);
         if (m.query !== undefined) queries.set(k, m.query);
+        if (m.frame.t === "open") first ??= k;
         link.push("frame", m.frame);
         if (m.frame.t === "open") crowds?.open(k, m.crowd ?? []);
+        if (m.frame.t === "open" && shared) post({ t: "opened", k, options: { ...games.optionsOf(k) } });
         if (m.frame.t === "close") crowds?.close(k);
         return;
       }
@@ -298,15 +305,16 @@ async function run(config: PreviewAppConfig): Promise<void> {
   const handler = mod.default as Handler;
   const def = { ...record(mod.def), client: config.dir, watch: true } as ModeDef;
   options = ModeOptions.of(def.options);
+  shared = def.shared === true;
   if (def.world) crowds = new Crowds(def.world, link, config);
   link.sent = (frame) => crowds?.hear(frame);
-  link.greeted = (hello) => post({ t: "hello", hello, files: localPaths(def.files), sdk: { world: ownWorld, wire: ownWire } });
+  link.greeted = (hello) => post({ t: "hello", hello, files: localPaths(def.files), sdk: { world: ownWorld, wire: ownWire }, shared });
   games.define(def, (game: HostedGame) => {
-    post({ t: "opened", k: game.key, options: { ...game.options } });
+    if (!shared) post({ t: "opened", k: game.key, options: { ...game.options } });
     try {
-      return handler(game, new URLSearchParams(queries.get(game.key) ?? ""));
+      return handler(game, new URLSearchParams(queries.get(shared ? (first ?? "") : game.key) ?? ""));
     } catch (e) {
-      if (!game.resumed) post({ t: "broke", k: game.key });
+      if (!game.resumed && !shared) post({ t: "broke", k: game.key });
       throw e;
     }
   });

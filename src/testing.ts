@@ -1,12 +1,12 @@
 import { invalid, WordBombError } from "./errors.js";
 import { upperFor } from "./feed.js";
 import { fitsText, rulesOf, shapeText, type LanguageDef, type Rules } from "./language.js";
-import { attempt, HostedGame, type GameLink, type HostedHandle, type HostedPlayer, type ModeHandler } from "./modes.js";
+import { attempt, HostedGame, SharedGame, type GameLink, type HostedContext, type HostedHandle, type HostedPlayer, type HostedRoom, type ModeHandler } from "./modes.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
 import { AppBudget, Window, WINDOW_MS } from "./pace.js";
 import { Differ } from "./patch.js";
 import { MATCHES, type FedPrompt, type FeedMatch, type PromptFeeder } from "./prompts.js";
-import { byteRecord, inputData, outcomeOf, RoomLog, SERVER_LIMITS, UNSENDABLE, type MatchOutcome } from "./roomside.js";
+import { byteRecord, inputData, keyOf, outcomeOf, RoomLog, SERVER_LIMITS, UNSENDABLE, type MatchOutcome } from "./roomside.js";
 import { strictWorld } from "./strict.js";
 import { list, REAL_CLOCK, str, wholeNumber, type GameClock } from "./util.js";
 import { UP_NAME } from "./wire/core.js";
@@ -47,6 +47,7 @@ const SETTLE_TURNS = 3;
 const nextTurn = globalThis.setImmediate;
 const NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const WORD_MAX = 64;
+const ROOM = /^[A-Za-z0-9_-]{1,32}$/;
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const RANKS = 100;
 const RANK_WORDS = 100;
@@ -62,6 +63,7 @@ export interface TestPlayer {
   spectating?: boolean;
   guest?: boolean;
   look?: string;
+  room?: string;
 }
 
 export interface TestGameOptions<O extends OptionDefs = {}, D = unknown> {
@@ -70,6 +72,7 @@ export interface TestGameOptions<O extends OptionDefs = {}, D = unknown> {
   options?: { defs?: O; values?: Partial<OptionValues<O>> };
   started?: boolean;
   lateJoin?: boolean;
+  shared?: boolean;
   words?: TestWords;
   world?: WorldDef<D>;
 }
@@ -92,6 +95,7 @@ export interface TestEvent {
   name: string;
   data: unknown;
   to: string[] | null;
+  room?: string;
 }
 
 export type TestResult = MatchOutcome;
@@ -115,9 +119,9 @@ export interface TestGame<S extends object = Shape, V extends object = Shape, O 
   join(player: TestPlayer): HostedPlayer;
   leave(sid: string): void;
   change(sid: string, next: { spectating?: boolean; language?: string; look?: string }): HostedPlayer;
-  start(): void;
-  stop(): void;
-  setOptions(values: Partial<OptionValues<O>>): void;
+  start(room?: string): void;
+  stop(room?: string): void;
+  setOptions(values: Partial<OptionValues<O>>, room?: string): void;
   input(sid: string, name: string, data?: unknown): void;
   submit(sid: string, typed: string, verdict?: TestSubmit): void;
   view(sid: string): V | null;
@@ -126,6 +130,18 @@ export interface TestGame<S extends object = Shape, V extends object = Shape, O 
   restart(handler?: ModeHandler<S, V, O, D>): TestGame<S, V, O, D>;
   close(): void;
 }
+
+interface Room<O extends OptionDefs> {
+  readonly key: string;
+  readonly side: HostedRoom<O>;
+  readonly handle: HostedHandle;
+  readonly log: RoomLog;
+  readonly played: Set<string>;
+  match: number;
+  lateJoin: boolean;
+}
+
+type Seat = { s: string; u: string; n: string; l: string; sp: number; g: number; lk: string };
 
 interface Reply {
   at: number;
@@ -267,7 +283,8 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   readonly game: HostedGame<S, V, O, D>;
   private readonly clock: ManualClock;
   private readonly options: ModeOptions;
-  private readonly handle: HostedHandle;
+  private readonly common: SharedGame<S, V, O, D> | null;
+  private readonly rooms = new Map<string, Room<O>>();
   private readonly sent: TestEvent[] = [];
   private readonly failures: Error[] = [];
   private readonly language: string;
@@ -275,7 +292,6 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   private readonly replies: Reply[] = [];
   private ended: TestResult | "aborted" | null = null;
   private players = 0;
-  private match: number;
   private readonly def: WorldDef<D> | null;
   private readonly inputsAt = new Map<string, number[]>();
   private readonly overTold = new Set<string>();
@@ -284,9 +300,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   private readonly inbound = new Map<string, Window>();
   private readonly pages = new Map<string, Page>();
   private readonly inputs = new Map<string, Window>();
-  private readonly played: Set<string>;
-  private lateJoin: boolean;
-  private readonly log: RoomLog;
+  private readonly ctx: HostedContext;
 
   constructor(
     private readonly handler: ModeHandler<S, V, O, D>,
@@ -295,64 +309,142 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   ) {
     if (typeof handler !== "function") throw invalid("handler", "must be a function");
     if (opts.lateJoin !== undefined && typeof opts.lateJoin !== "boolean") throw invalid("lateJoin", "is true or false");
+    if (opts.shared !== undefined && typeof opts.shared !== "boolean") throw invalid("shared", "is true or false");
     this.clock = from?.clock ?? new ManualClock();
-    this.lateJoin = from ? from.lateJoin : opts.lateJoin !== false;
     if (opts.words !== undefined && !(opts.words instanceof FakeWords)) throw invalid("words", "is what createTestWords returned");
     if (opts.world !== undefined && (typeof opts.world !== "object" || opts.world === null)) throw invalid("world", "is the world definition your client's world.js exports");
     this.def = opts.world ? strictWorld(opts.world, (e) => this.fail(e)) : null;
     this.language = opts.language?.trim() || "en-US";
     this.options = ModeOptions.of(opts.options?.defs);
-    const values = from ? from.game.options : this.options.merge(this.options.defaults, opts.options?.values ?? {});
-    this.match = from ? from.match : opts.started === true ? 1 : 0;
-    const started = from ? from.game.started : this.match > 0;
     this.players = from?.players ?? 0;
-    this.played = new Set(from?.played);
-    this.log = from ? RoomLog.after(from.log) : new RoomLog();
-    const again = from ? from.log.resume() : {};
     const link: GameLink = {
       limits: SERVER_LIMITS,
       budget: new AppBudget(),
       now: () => this.clock.now(),
       send: (frame) => this.capture(frame),
       request: (t, body) => {
+        const room = this.rooms.get(str(body.k));
         if (t === "end") return this.end(body);
-        if (t === "late" && typeof body.on === "boolean") this.lateJoin = body.on;
+        if (t === "late" && typeof body.on === "boolean" && room) room.lateJoin = body.on;
         return Promise.resolve({ ok: true });
       },
     };
-    const players = from ? [...from.game.players.values()].map((p) => ({ s: p.sid, u: p.userId, n: p.name, l: p.language, sp: p.spectating ? 1 : 0, g: p.guest ? 1 : 0, lk: p.look })) : (opts.players ?? []).map((player) => this.seat(player));
-    const opened = HostedGame.open<S, V, O, D>(KEY, { k: KEY, locale: this.language, started, match: this.match, players, o: values, ...(this.lateJoin ? {} : { lj: 0 }), ...again }, {
+    this.ctx = {
       link,
       clock: this.clock,
       differ: new Differ(),
       options: this.options,
       world: this.def,
       failed: (e) => this.failures.push(e instanceof Error ? e : new Error(String(e))),
-      lost: () => this.handle.close("lost"),
-      eventWait: () => WINDOW_MS + 2 * SYNC_MS, ticked: () => this.clock.now(),
-    });
-    this.game = opened.game;
-    this.handle = opened.handle;
-    if (started) this.seated();
-    if (from?.kept) this.handle.kept(from.kept);
+      lost: () => {},
+      eventWait: () => WINDOW_MS + 2 * SYNC_MS,
+      ticked: () => this.clock.now(),
+    };
+    const seats = new Map<string, Seat[]>();
+    if (!from && opts.shared !== true) seats.set(KEY, []);
+    for (const player of from ? [] : (opts.players ?? [])) {
+      const key = this.roomKey(player.room);
+      const list = seats.get(key) ?? [];
+      seats.set(key, list);
+      list.push(this.seat(player));
+    }
+    this.options.merge(this.options.defaults, opts.options?.values ?? {});
     if (opts.words instanceof FakeWords) opts.words.follow(this.clock);
-    attempt(
-      () => {
-        this.handle.mount();
-        return handler(this.game);
-      },
-      (e) => this.fail(e),
-    );
-    this.handle.begin();
+    if (opts.shared === true) {
+      const game = SharedGame.found<S, V, O, D>(this.ctx);
+      this.common = game;
+      this.game = game;
+      attempt(
+        () => {
+          game.settle();
+          return handler(game);
+        },
+        (e) => this.fail(e),
+      );
+      for (const [key, players] of seats) this.open(key, players);
+      for (const room of from?.rooms.values() ?? []) this.open(room.key, [], room);
+    } else {
+      this.common = null;
+      const old = from?.rooms.get(KEY);
+      const frame = this.frameOf(KEY, seats.get(KEY) ?? [], old);
+      const opened = HostedGame.open<S, V, O, D>(KEY, frame, { ...this.ctx, lost: () => opened.handle.close("lost") });
+      this.game = opened.game;
+      this.take(KEY, opened.game, opened.handle, old);
+      if (from?.kept) opened.handle.kept(from.kept);
+      attempt(
+        () => {
+          opened.handle.mount();
+          return handler(this.game);
+        },
+        (e) => this.fail(e),
+      );
+      opened.handle.begin();
+    }
     for (const [sid, page] of from?.pages ?? []) this.trips.set(sid, page.trip);
-    for (const sid of this.game.players.keys()) this.connect(sid);
+    for (const player of this.everyone()) this.connect(player.sid);
     for (const page of from?.pages.values() ?? []) this.attach(page);
-    const ticking = this.clock.every(SYNC_MS, () => this.handle.sync(this.clock.now()));
+    const ticking = this.clock.every(SYNC_MS, () => {
+      for (const room of [...this.rooms.values()]) room.handle.sync(this.clock.now());
+    });
     const framing = this.def ? this.clock.every(FRAME_MS, () => this.frame()) : () => {};
     this.stopTicking = () => {
       ticking();
       framing();
     };
+  }
+
+  private get kept(): Uint8Array | null {
+    return this.rooms.get(KEY)?.log.kept ?? null;
+  }
+
+  private roomKey(asked: string | undefined): string {
+    if (asked === undefined) return KEY;
+    if (this.opts.shared !== true) throw invalid("player room", "is for a shared game: pass shared: true to createTestGame");
+    if (typeof asked !== "string" || !ROOM.test(asked)) throw invalid("player room", "is 1 to 32 of A-Z, a-z, 0-9, _ and -");
+    return asked;
+  }
+
+  private frameOf(key: string, seats: readonly Seat[], old: Room<O> | undefined): Record<string, unknown> {
+    const { opts } = this;
+    const values = old ? old.side.options : this.options.merge(this.options.defaults, opts.options?.values ?? {});
+    const players = old ? [...old.side.players.values()].map((p) => ({ s: p.sid, u: p.userId, n: p.name, l: p.language, sp: p.spectating ? 1 : 0, g: p.guest ? 1 : 0, lk: p.look })) : seats;
+    const match = old ? old.match : opts.started === true ? 1 : 0;
+    const lateJoin = old ? old.lateJoin : opts.lateJoin !== false;
+    return { k: key, locale: this.language, started: old ? old.side.started : match > 0, match, players, o: values, ...(lateJoin ? {} : { lj: 0 }), ...(old ? old.log.resume() : {}) };
+  }
+
+  private take(key: string, side: HostedRoom<O>, handle: HostedHandle, old: Room<O> | undefined): Room<O> {
+    const room: Room<O> = { key, side, handle, log: old ? RoomLog.after(old.log) : new RoomLog(), played: new Set(old?.played), match: old ? old.match : side.match, lateJoin: old ? old.lateJoin : this.opts.lateJoin !== false };
+    this.rooms.set(key, room);
+    if (side.started) this.seated(room);
+    return room;
+  }
+
+  private open(key: string, seats: readonly Seat[], old?: Room<O>): Room<O> {
+    const common = this.common;
+    if (!common) throw new WordBombError("NOT_FOUND", `no room ${key} in the test game`);
+    const handle = common.enter(key, this.frameOf(key, seats, old), { ...this.ctx, lost: () => handle.close("lost") });
+    const side = common.rooms.get(key);
+    if (!side) throw new WordBombError("NOT_FOUND", `no room ${key} in the test game`);
+    const room = this.take(key, side, handle, old);
+    handle.begin();
+    return room;
+  }
+
+  private *everyone(): Iterable<HostedPlayer> {
+    for (const room of this.rooms.values()) yield* room.side.players.values();
+  }
+
+  private roomOf(sid: string): Room<O> {
+    for (const room of this.rooms.values()) if (room.side.players.has(sid)) return room;
+    throw new WordBombError("NOT_FOUND", `no player with session ${sid} in the test game`);
+  }
+
+  private picked(key: string | undefined): Room<O>[] {
+    if (key === undefined) return [...this.rooms.values()];
+    const room = this.rooms.get(key);
+    if (!room) throw new WordBombError("NOT_FOUND", `no room ${key} in the test game`);
+    return [room];
   }
 
   get events(): readonly TestEvent[] {
@@ -366,10 +458,6 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
 
   get errors(): readonly Error[] {
     return this.failures;
-  }
-
-  private get kept(): Uint8Array | null {
-    return this.log.kept;
   }
 
   now(): number {
@@ -386,54 +474,67 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
 
   join(player: TestPlayer): HostedPlayer {
     this.answer();
-    if (player.userId !== undefined && [...this.game.players.values()].some((p) => p.userId === player.userId)) throw invalid("player userId", `is ${player.userId}, who is in the room already`);
+    const key = this.roomKey(player.room);
+    const room = this.rooms.get(key);
+    if (player.userId !== undefined && [...(room?.side.players.values() ?? [])].some((p) => p.userId === player.userId)) throw invalid("player userId", `is ${player.userId}, who is in the room already`);
     const raw = this.seat(player);
-    this.handle.receive("join", { k: KEY, p: raw });
+    if (room) {
+      room.handle.receive("join", { k: key, p: raw });
+      if (room.side.started) this.seated(room);
+    } else this.open(key, [raw]);
     this.connect(raw.s);
-    if (this.game.started) this.seated();
     return this.player(raw.s);
   }
 
   leave(sid: string): void {
     this.answer();
-    this.player(sid);
-    this.handle.receive("leave", { k: KEY, s: sid });
-    this.log.views.delete(sid);
+    const room = this.roomOf(sid);
+    room.handle.receive("leave", { k: room.key, s: sid });
+    room.log.views.delete(sid);
     this.disconnect(sid);
-    this.stopEmpty();
+    this.stopEmpty(room);
+    if (!this.common || room.side.players.size > 0) return;
+    this.rooms.delete(room.key);
+    room.handle.close("closed");
   }
 
   change(sid: string, next: { spectating?: boolean; language?: string; look?: string }): HostedPlayer {
     this.answer();
     const player = this.player(sid);
+    const room = this.roomOf(sid);
     const language = next.language ?? player.language;
     const spectating = next.spectating ?? player.spectating;
-    if (player.spectating && !spectating && this.game.started && !this.lateJoin) throw new WordBombError("INVALID", "late join is off, so a spectator takes a seat only between matches");
-    this.handle.receive("join", { k: KEY, p: { s: sid, u: player.userId, n: player.name, l: language, sp: spectating ? 1 : 0, g: player.guest ? 1 : 0, lk: next.look ?? player.look } });
-    if (this.game.started) this.seated();
-    if (spectating && !player.spectating) this.stopEmpty();
+    if (player.spectating && !spectating && room.side.started && !room.lateJoin) throw new WordBombError("INVALID", "late join is off, so a spectator takes a seat only between matches");
+    room.handle.receive("join", { k: room.key, p: { s: sid, u: player.userId, n: player.name, l: language, sp: spectating ? 1 : 0, g: player.guest ? 1 : 0, lk: next.look ?? player.look } });
+    if (room.side.started) this.seated(room);
+    if (spectating && !player.spectating) this.stopEmpty(room);
     return this.player(sid);
   }
 
-  start(): void {
+  start(key?: string): void {
     this.answer();
-    if (this.game.started) throw new WordBombError("INVALID", "a match is already running");
-    this.match++;
-    this.played.clear();
-    this.seated();
-    this.handle.receive("start", { k: KEY, match: this.match });
+    const rooms = this.picked(key).filter((room) => !room.side.started);
+    if (!rooms.length) throw new WordBombError("INVALID", "a match is already running");
+    for (const room of rooms) {
+      room.match++;
+      room.played.clear();
+      this.seated(room);
+      room.handle.receive("start", { k: room.key, match: room.match });
+    }
   }
 
-  stop(): void {
+  stop(key?: string): void {
     this.answer();
-    if (!this.game.started) throw new WordBombError("INVALID", "no match is running");
-    this.handle.receive("stop", { k: KEY, match: this.match });
+    const rooms = this.picked(key).filter((room) => room.side.started);
+    if (!rooms.length) throw new WordBombError("INVALID", "no match is running");
+    for (const room of rooms) room.handle.receive("stop", { k: room.key, match: room.match });
   }
 
-  setOptions(values: Partial<OptionValues<O>>): void {
+  setOptions(values: Partial<OptionValues<O>>, key?: string): void {
     this.answer();
-    if (this.game.started) throw new WordBombError("INVALID", "hosts change options only between matches");
-    this.handle.receive("options", { k: KEY, o: this.options.merge(this.game.options, values) });
+    const rooms = this.picked(key);
+    if (rooms.some((room) => room.side.started)) throw new WordBombError("INVALID", "hosts change options only between matches");
+    for (const room of rooms) room.handle.receive("options", { k: room.key, o: this.options.merge(room.side.options, values) });
   }
 
   private count(sid: string, what: string): void {
@@ -448,10 +549,10 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
 
   input(sid: string, name: string, data?: unknown): void {
     this.answer();
-    this.player(sid);
+    const room = this.roomOf(sid);
     if (typeof name !== "string" || !NAME.test(name)) throw invalid("input name", "is 1 to 24 characters of a-z, 0-9 and -, starting with a letter");
     this.count(sid, `wb.send("${name}")`);
-    this.handle.receive("in", { k: KEY, s: sid, n: name, d: inputData(data) });
+    room.handle.receive("in", { k: room.key, s: sid, n: name, d: inputData(data) });
   }
 
   submit(sid: string, typed: string, verdict: TestSubmit = {}): void {
@@ -461,12 +562,13 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     if (typed.trim().length > WORD_MAX || UNSENDABLE.test(typed.trim())) throw invalid("typed", `is at most ${WORD_MAX} characters with no control characters, as wb.submit takes`);
     const word = verdict.word ?? upperFor(typed.trim(), player.language);
     this.count(sid, "wb.submit");
-    this.handle.receive("submit", { k: KEY, s: sid, w: typed.trim(), rw: word, ok: verdict.valid ?? true, fo: verdict.folded ?? false, cat: verdict.categories ?? [], d: inputData(verdict.data) });
+    this.roomOf(sid).handle.receive("submit", { k: player.room, s: sid, w: typed.trim(), rw: word, ok: verdict.valid ?? true, fo: verdict.folded ?? false, cat: verdict.categories ?? [], d: inputData(verdict.data) });
   }
 
   view(sid: string): V | null {
     this.game.flush();
-    const view = this.log.views.get(sid);
+    let view: unknown;
+    for (const room of this.rooms.values()) view ??= room.log.views.get(sid);
     return view === undefined ? null : (view as V);
   }
 
@@ -495,7 +597,9 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     window.take(1, now);
     const data = inputData(text);
     this.clock.after(this.delay(sid, "up"), () => {
-      if (page.host === this) this.handle.receive("in", { k: KEY, s: sid, n: UP_NAME, d: data });
+      if (page.host !== this) return;
+      const room = this.roomOf(sid);
+      room.handle.receive("in", { k: room.key, s: sid, n: UP_NAME, d: data });
     });
   }
 
@@ -515,7 +619,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     if (!this.game.isOpen) throw new WordBombError("INVALID", "the test game is closed");
     this.game.flush();
     this.stopTicking();
-    this.handle.close("lost");
+    this.shut("lost");
     for (const page of this.pages.values()) {
       page.host = null;
       page.link(false);
@@ -526,19 +630,24 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
 
   close(): void {
     this.stopTicking();
-    this.handle.close("closed");
+    this.shut("closed");
     for (const page of this.pages.values()) page.wire.close();
     for (const sid of [...this.clients.keys()]) this.disconnect(sid);
   }
 
-  private seated(): void {
-    for (const p of this.game.players.values()) if (!p.spectating) this.played.add(p.sid);
+  private shut(reason: "closed" | "lost"): void {
+    if (this.common) this.common.shut(reason);
+    else for (const room of this.rooms.values()) room.handle.close(reason);
   }
 
-  private stopEmpty(): void {
-    if (!this.game.started || [...this.game.players.values()].some((p) => !p.spectating)) return;
+  private seated(room: Room<O>): void {
+    for (const p of room.side.players.values()) if (!p.spectating) room.played.add(p.sid);
+  }
+
+  private stopEmpty(room: Room<O>): void {
+    if (!room.side.started || [...room.side.players.values()].some((p) => !p.spectating)) return;
     this.ended = "aborted";
-    this.handle.receive("stop", { k: KEY, match: this.match });
+    room.handle.receive("stop", { k: room.key, match: room.match });
   }
 
   private fail(e: unknown): void {
@@ -594,7 +703,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     window.take(1, now);
     const record = byteRecord(sid, data);
     this.clock.after(this.delay(sid, "up"), () => {
-      if (this.inbound.get(sid) === window) this.handle.bytes(record);
+      if (this.inbound.get(sid) === window) this.roomOf(sid).handle.bytes(record);
     });
     return true;
   }
@@ -622,7 +731,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     }
   }
 
-  private seat(player: TestPlayer): { s: string; u: string; n: string; l: string; sp: number; g: number; lk: string } {
+  private seat(player: TestPlayer): Seat {
     if (typeof player?.name !== "string" || !player.name.trim()) throw invalid("player name", "is a name");
     if (player.look !== undefined && typeof player.look !== "string") throw invalid("player look", "is a look code like 5.2.0.1");
     if (player.userId !== undefined && (typeof player.userId !== "string" || !player.userId)) throw invalid("player userId", "is a user id, like u7");
@@ -631,7 +740,7 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   }
 
   private player(sid: string): HostedPlayer {
-    const player = this.game.players.get(sid);
+    const player = this.roomOf(sid).side.players.get(sid);
     if (!player) throw new WordBombError("NOT_FOUND", `no player with session ${sid} in the test game`);
     return player;
   }
@@ -659,16 +768,19 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
   }
 
   private stopped(body: Record<string, unknown>): Record<string, unknown> {
-    if (!this.game.isOpen || !this.game.started) return { ok: false, reason: "stopped" };
-    this.ended = outcomeOf(body, this.played);
-    this.handle.receive("stop", { k: KEY, match: this.match });
+    const room = this.rooms.get(str(body.k));
+    if (!room || !this.game.isOpen || !room.side.started) return { ok: false, reason: "stopped" };
+    this.ended = outcomeOf(body, room.played);
+    room.handle.receive("stop", { k: room.key, match: room.match });
     return { ok: true };
   }
 
   private capture(frame: string | Uint8Array): boolean {
-    const took = this.log.take(frame);
-    if (took?.kind === "event") this.sent.push({ name: took.name, data: took.data, to: took.to });
-    if (took?.kind === "bytes") this.down(took.body, took.to);
+    const key = keyOf(frame);
+    const took = this.rooms.get(key)?.log.take(frame);
+    if (took?.kind === "event") this.sent.push({ name: took.name, data: took.data, to: took.to, ...(this.common ? { room: key } : {}) });
+    if (took?.kind === "bytes") this.down(took.body, took.to ?? [...(this.rooms.get(key)?.side.players.keys() ?? [])]);
+    if (took?.kind === "parts") for (const part of took.parts) this.down(part.body, part.to);
     return true;
   }
 }

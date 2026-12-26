@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { holds } from "./bundle.js";
+import { DEFAULT_LANGUAGE } from "./env.js";
 import { Emitter } from "./emitter.js";
 import { invalid, refusal, WordBombError } from "./errors.js";
 import { byteFrame, type AppLimits, type AppLink, type LinkBytes } from "./link.js";
@@ -13,6 +14,7 @@ import { list, oncePerText, REAL_CLOCK, record, str, wholeNumber, type GameClock
 import { HEAD, isWire, ownFrame, UP_NAME } from "./wire/core.js";
 import type { Fit } from "./world/types.js";
 import { HostWire, type WireSend } from "./wire/host.js";
+import { bytePart } from "./roomside.js";
 import { hostWorld, type HostPort, type HostWorld, type WorldDef } from "./world/index.js";
 
 const NAME = /^[a-z][a-z0-9-]{0,23}$/;
@@ -57,6 +59,7 @@ export interface ModeDef<O extends OptionDefs = {}, D = unknown> {
   world?: WorldDef<D>;
   avatars?: boolean;
   lateJoin?: boolean;
+  shared?: boolean;
   files?: Readonly<Record<string, string | URL>>;
 }
 
@@ -70,6 +73,27 @@ export interface HostedPlayer {
   readonly spectating: boolean;
   readonly guest: boolean;
   readonly look: string;
+  readonly room: string;
+}
+
+export interface HostedRoom<O extends OptionDefs = {}> {
+  readonly key: string;
+  readonly language: string;
+  readonly languages: readonly string[];
+  readonly started: boolean;
+  readonly match: number;
+  readonly options: OptionValues<O>;
+  readonly players: ReadonlyMap<string, HostedPlayer>;
+  readonly seated: HostedPlayer[];
+  lateJoin: boolean;
+  details: readonly MatchDetail[];
+  end(result: MatchResult): Promise<void>;
+  abort(): Promise<void>;
+}
+
+export interface HostedMatchEvent<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> {
+  game: HostedGame<S, V, O, D>;
+  room: HostedRoom<O>;
 }
 
 export interface HostedPlayerEvent<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> {
@@ -127,6 +151,7 @@ export interface HostedGameClosed<S extends object = Shape, V extends object = S
 
 export interface HostedOptionsChange<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> {
   game: HostedGame<S, V, O, D>;
+  room: HostedRoom<O>;
   options: OptionValues<O>;
   previous: OptionValues<O>;
 }
@@ -141,8 +166,8 @@ export interface HostedGameEvents<S extends object = Shape, V extends object = S
   join: HostedPlayerEvent<S, V, O, D>;
   leave: HostedPlayerEvent<S, V, O, D>;
   change: HostedPlayerChange<S, V, O, D>;
-  start: { game: HostedGame<S, V, O, D> };
-  stop: { game: HostedGame<S, V, O, D> };
+  start: HostedMatchEvent<S, V, O, D>;
+  stop: HostedMatchEvent<S, V, O, D>;
   close: HostedGameClosed<S, V, O, D>;
   input: HostedInput<S, V, O, D>;
   submit: HostedSubmit<S, V, O, D>;
@@ -235,6 +260,20 @@ export interface GameLink {
   request(t: string, body: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
+interface Gathered {
+  body: Uint8Array[];
+  size: number;
+  out: number;
+  sends: number;
+}
+
+interface Waiting {
+  frames: number;
+  size: number;
+  out: number;
+  sends: number;
+}
+
 export interface HostedContext {
   link: GameLink;
   clock: GameClock;
@@ -242,6 +281,7 @@ export interface HostedContext {
   options: ModeOptions;
   world: WorldDef | null;
   settled?: boolean;
+  waiting?: Waiting;
   failed(e: unknown): void;
   lost(): void;
   eventWait(): number;
@@ -257,16 +297,23 @@ export interface HostedHandle {
   receive(t: string, frame: Record<string, unknown>): void;
   bytes(body: Uint8Array): void;
   kept(body: Uint8Array): void;
+  push(body: Uint8Array, to: readonly string[] | null): boolean;
+  fits(bytes: number, frames: number, to: readonly string[] | null, reserve: boolean): Fit;
+  gather(body: Uint8Array, to: readonly string[]): boolean;
+  release(): void;
   close(reason: HostedGameClosed["reason"]): void;
   options(): Readonly<Record<string, unknown>>;
 }
+
+const SHARED_KEY = "shared";
+const FITS: readonly Fit[] = ["now", "later", "busy", "never"];
 
 const flag = (value: unknown) => value === 1 || value === true;
 const LOOK = /^[a-z0-9]{1,8}(?:\.[a-z0-9]{1,8}){1,7}$/i;
 const GUEST_ID = 10;
 const counter = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null);
 
-function playerOf(value: unknown, language: string): HostedPlayer | null {
+function playerOf(value: unknown, language: string, room: string): HostedPlayer | null {
   const p = record(value);
   const sid = str(p.s);
   if (!sid) return null;
@@ -280,6 +327,7 @@ function playerOf(value: unknown, language: string): HostedPlayer | null {
     spectating: flag(p.sp),
     guest: p.g === undefined ? userId.length < GUEST_ID : flag(p.g),
     look: LOOK.test(look) ? look : "",
+    room,
   });
 }
 
@@ -372,13 +420,13 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private running: boolean;
   private ending: { signal: AbortSignal; sent: Promise<void> } | null = null;
   private matchNo: number;
-  private current: object;
+  protected current: object;
   private readonly stateDoc = doc();
-  private open = true;
-  private live = true;
+  protected open = true;
+  protected live = true;
   private readonly roster = new Map<string, HostedPlayer>();
   private readonly views = new Map<string, ViewSlot>();
-  private readonly events = new GameEvents<S, V, O, D>((e) => this.ctx.failed(e));
+  protected readonly events = new GameEvents<S, V, O, D>((e) => this.ctx.failed(e));
   private readonly queue: Queued[] = [];
   private readonly firstTime = oncePerText();
   private budget: RoomBudget | null = null;
@@ -386,9 +434,9 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private quotas = 0;
   private quotaAt = 0;
   private readonly timers = new Set<() => void>();
-  private lane: HostWorld<D> | null = null;
+  protected lane: HostWorld<D> | null = null;
   private post: HostWire | null = null;
-  private lines: GameWire<S, V, O, D> | null = null;
+  protected lines: GameWire<S, V, O, D> | null = null;
   private readonly unheard = new Set<string>();
   private readonly wired = new Map<string, Set<(message: WireMessage<S, V, O, D>) => unknown>>();
   private keptBytes: Uint8Array | null = null;
@@ -401,6 +449,8 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   private notedAt = Number.NEGATIVE_INFINITY;
   private noting: (() => void) | null = null;
   private holding: (() => void) | null = null;
+  private readonly parts: Gathered = { body: [], size: 0, out: 0, sends: 0 };
+  private readonly alone: ReadonlyMap<string, HostedRoom<O>>;
 
   static open<S extends object, V extends object, O extends OptionDefs, D>(key: string, frame: Record<string, unknown>, ctx: HostedContext): { game: HostedGame<S, V, O, D>; handle: HostedHandle } {
     const game = new HostedGame<S, V, O, D>(key, frame, ctx);
@@ -415,18 +465,23 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       kept: (body) => {
         game.keptBytes = new Uint8Array(body);
       },
+      push: (body, to) => game.pushBytes(body, to),
+      fits: (bytes, frames, to, reserve) => game.fitsWhole(bytes, frames, to, reserve),
+      gather: (body, to) => game.gather(body, to),
+      release: () => game.release(),
       close: (reason) => game.close(reason),
       options: () => game.options,
     };
     return { game, handle };
   }
 
-  private constructor(
+  protected constructor(
     key: string,
     frame: Record<string, unknown>,
-    private readonly ctx: HostedContext,
+    protected readonly ctx: HostedContext,
   ) {
     this.key = key;
+    this.alone = new Map([[key, this]]);
     this.lang = str(frame.locale) || "en-US";
     this.running = flag(frame.started);
     this.matchNo = counter(frame.match) ?? 0;
@@ -434,7 +489,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.lateOpen = frame.lj !== 0;
     this.resumed = flag(frame.resume) && isObject(record(frame.state).f);
     for (const raw of list(frame.players)) {
-      const player = playerOf(raw, this.lang);
+      const player = playerOf(raw, this.lang, this.key);
       if (player) this.roster.set(player.sid, player);
     }
     this.langs = this.seatedLanguages();
@@ -464,6 +519,10 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
 
   get players(): ReadonlyMap<string, HostedPlayer> {
     return this.roster;
+  }
+
+  get rooms(): ReadonlyMap<string, HostedRoom<O>> {
+    return this.alone;
   }
 
   get seated(): HostedPlayer[] {
@@ -665,6 +724,51 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     return this.deliver(room, frame, charge, now) === "sent";
   }
 
+  private gather(body: Uint8Array, to: readonly string[]): boolean {
+    const { limits, budget } = this.ctx.link;
+    if (!limits?.byteParts) return this.pushBytes(body, to);
+    if (!this.open || !this.live || body.length < 1 || body.length > limits.byteMax) return false;
+    const targets = this.present(to);
+    if (!targets.length || targets.length > limits.targets) return false;
+    const now = this.ctx.clock.now();
+    const room = this.roomBudget(limits);
+    const { parts } = this;
+    const size = body.length;
+    const part = bytePart(targets, body);
+    if (parts.body.length >= limits.byteParts || parts.size + part.length + HEAD_BYTES > limits.frameMax) this.release();
+    for (const sid of targets) {
+      const seat = this.seat(room, sid);
+      if (!seat.bytes.fits(size, now) || !seat.frames.fits(1, now)) return false;
+    }
+    const { waiting } = this.ctx;
+    const first = parts.body.length === 0;
+    const cost = part.length + (first ? HEAD_BYTES : 0);
+    if (waiting && !budget.fits(waiting.size + cost, now, waiting.out + size * targets.length, waiting.sends + targets.length, waiting.frames + (first ? 1 : 0))) return false;
+    for (const sid of targets) {
+      const seat = this.seat(room, sid);
+      seat.bytes.take(size, now);
+      seat.frames.take(1, now);
+    }
+    parts.body.push(part);
+    parts.size += part.length;
+    parts.out += size * targets.length;
+    parts.sends += targets.length;
+    if (!waiting) return true;
+    waiting.size += cost;
+    waiting.out += size * targets.length;
+    waiting.sends += targets.length;
+    if (first) waiting.frames++;
+    return true;
+  }
+
+  private release(): void {
+    const { parts } = this;
+    if (!parts.body.length) return;
+    const frame = byteFrame(`bb ${this.key}`, Buffer.concat(parts.body, parts.size));
+    this.ctx.link.send(frame, frame.length, parts.out, parts.sends);
+    Object.assign(parts, { body: [], size: 0, out: 0, sends: 0 });
+  }
+
   private fitsWhole(bytes: number, frames: number, to: readonly string[] | null, reserve: boolean): Fit {
     const { limits, budget } = this.ctx.link;
     if (!limits) return "busy";
@@ -703,7 +807,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.keepAt = now;
   }
 
-  private mount(): void {
+  protected mount(): void {
     const def = this.ctx.world;
     if (!def || this.lane) return;
     const port: HostPort = {
@@ -724,7 +828,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.lane = world;
   }
 
-  private toWorld(fn: (world: HostWorld<D>) => void): void {
+  protected toWorld(fn: (world: HostWorld<D>) => void): void {
     const lane = this.lane;
     if (lane) attempt(() => fn(lane), (e) => this.ctx.failed(e));
   }
@@ -908,7 +1012,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
       this.toWorld((world) => world.join(player.sid));
       this.events.fire("join", { game: this, player });
     }
-    if (this.running) this.events.fire("start", { game: this });
+    if (this.running) this.events.fire("start", { game: this, room: this });
   }
 
   private present(to: readonly string[]): string[] {
@@ -1232,7 +1336,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.lang = str(frame.locale) || this.lang;
     const next = new Map<string, HostedPlayer>();
     for (const raw of list(frame.players)) {
-      const player = playerOf(raw, this.lang);
+      const player = playerOf(raw, this.lang, this.key);
       if (player) next.set(player.sid, player);
     }
     for (const sid of [...this.roster.keys()]) if (!next.has(sid)) this.leave(sid);
@@ -1260,11 +1364,11 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (started) {
       this.used.clear();
       this.noted = [];
-      this.events.fire("start", { game: this });
+      this.events.fire("start", { game: this, room: this });
       return;
     }
     this.endScope(true);
-    this.events.fire("stop", { game: this });
+    this.events.fire("stop", { game: this, room: this });
   }
 
   private setOptions(raw: unknown): void {
@@ -1272,7 +1376,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     const previous = this.values;
     if (this.ctx.options.same(options, previous)) return;
     this.values = options;
-    this.events.fire("options", { game: this, options, previous });
+    this.events.fire("options", { game: this, room: this, options, previous });
   }
 
   private join(player: HostedPlayer): void {
@@ -1321,7 +1425,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     if (!this.open) return;
     switch (t) {
       case "join": {
-        const player = playerOf(frame.p, this.lang);
+        const player = playerOf(frame.p, this.lang, this.key);
         if (player) this.join(player);
         return;
       }
@@ -1369,7 +1473,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.events.fire("submit", { game: this, player, word, typed, valid: flag(frame.ok), folded: flag(frame.fo), categories, data: frame.d });
   }
 
-  private close(reason: HostedGameClosed["reason"]): void {
+  protected close(reason: HostedGameClosed["reason"]): void {
     if (!this.open) return;
     this.open = false;
     this.live = false;
@@ -1422,6 +1526,350 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
   }
 }
 
+const NO_END = "a shared game goes on: end the match of one room with game.rooms.get(player.room)";
+const NO_KEEP = "a shared game keeps nothing over a restart of your process: save what must last in a file or database of your own";
+
+export class SharedGame<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> extends HostedGame<S, V, O, D> {
+  private readonly all = new Map<string, HostedGame<S, V, O, D>>();
+  private readonly sides = new Map<string, HostedHandle>();
+  private readonly playing = new Set<HostedGame<S, V, O, D>>();
+  private readonly people = new Map<string, HostedPlayer>();
+  private readonly waiting: Waiting = { frames: 0, size: 0, out: 0, sends: 0 };
+  private readonly heard = new Map<string, Set<(message: WireMessage<S, V, O, D>) => unknown>>();
+  private mailed = false;
+  private later = true;
+  private together = false;
+  private tongues: readonly string[] = Object.freeze([DEFAULT_LANGUAGE]);
+
+  static found<S extends object, V extends object, O extends OptionDefs, D>(ctx: HostedContext): SharedGame<S, V, O, D> {
+    return new SharedGame<S, V, O, D>(SHARED_KEY, {}, ctx);
+  }
+
+  override get started(): boolean {
+    return this.playing.size > 0;
+  }
+
+  override get players(): ReadonlyMap<string, HostedPlayer> {
+    return this.people;
+  }
+
+  override get rooms(): ReadonlyMap<string, HostedRoom<O>> {
+    return this.all;
+  }
+
+  override get seated(): HostedPlayer[] {
+    return [...this.people.values()].filter((player) => !player.spectating);
+  }
+
+  override get languages(): readonly string[] {
+    return this.tongues;
+  }
+
+  override get lateJoin(): boolean {
+    return this.later;
+  }
+
+  override set lateJoin(on: boolean) {
+    if (typeof on !== "boolean") throw invalid("lateJoin", "is true or false");
+    this.later = on;
+    for (const room of this.all.values()) room.lateJoin = on;
+  }
+
+  override get details(): readonly MatchDetail[] {
+    return [];
+  }
+
+  override set details(_next: readonly MatchDetail[]) {
+    throw new WordBombError("INVALID", "a shared game has no match details: set them on one room, game.rooms.get(player.room)");
+  }
+
+  override get state(): S {
+    return super.state;
+  }
+
+  override set state(next: S) {
+    super.state = next;
+    for (const room of this.all.values()) room.state = next;
+  }
+
+  override get kept(): Uint8Array | null {
+    return null;
+  }
+
+  override get wire(): GameWire<S, V, O, D> {
+    this.openMail();
+    this.lines ??= {
+      send: (name, data, options = {}) => {
+        const to = options.to === undefined ? [...this.people.keys()] : typeof options.to === "string" ? [options.to] : [...options.to];
+        let sent = 0;
+        for (const [room, sids] of this.split(to)) sent += room.wire.send(name, data, { ...options, to: sids });
+        return sent;
+      },
+      on: (name, fn) => {
+        if (typeof name !== "string" || !name || typeof fn !== "function") throw invalid("wire.on", "takes a message name and a function");
+        const known = this.heard.get(name);
+        const fns = known ?? new Set();
+        this.heard.set(name, fns.add(fn));
+        if (!known) for (const room of this.all.values()) this.listen(room, name);
+        return () => {
+          fns.delete(fn);
+        };
+      },
+      waiting: (sid) => {
+        if (sid !== undefined) return this.home(sid)?.wire.waiting(sid) ?? 0;
+        let most = 0;
+        for (const room of this.all.values()) most = Math.max(most, room.wire.waiting());
+        return most;
+      },
+      isOpen: (sid) => this.home(sid)?.wire.isOpen(sid) ?? false,
+    };
+    return this.lines;
+  }
+
+  override on<K extends keyof HostedGameEvents<S, V, O, D>>(event: K, fn: (payload: HostedGameEvents<S, V, O, D>[K]) => unknown): () => void {
+    if (event === "wire") this.openMail();
+    return this.events.on(event, fn);
+  }
+
+  override once<K extends keyof HostedGameEvents<S, V, O, D>>(event: K, fn: (payload: HostedGameEvents<S, V, O, D>[K]) => unknown): () => void {
+    if (event === "wire") this.openMail();
+    return this.events.once(event, fn);
+  }
+
+  override view(sid: string, next?: V): V {
+    const room = this.home(sid);
+    if (!room) throw new WordBombError("NOT_FOUND", `no player with session ${sid} in the shared game`);
+    return room.view(sid, next);
+  }
+
+  override flush(): void {
+    for (const side of this.sides.values()) side.sync(this.ctx.clock.now());
+  }
+
+  override emit(name: string, data?: unknown, options: EmitOptions = {}): boolean {
+    let sent = false;
+    if (options.to === undefined) {
+      for (const room of this.playing) sent = room.emit(name, data) || sent;
+      return sent;
+    }
+    for (const [room, sids] of this.split(targetsOf(options.to, null) ?? [])) sent = room.emit(name, data, { to: sids }) || sent;
+    return sent;
+  }
+
+  override sendBytes(data: Uint8Array | ArrayBuffer, options: EmitOptions = {}): boolean {
+    if (this.ctx.world) throw new WordBombError("INVALID", "this game's world owns its byte frames: send your own with world.send");
+    let sent = false;
+    if (options.to === undefined) {
+      for (const room of this.playing) sent = room.sendBytes(data) || sent;
+      return sent;
+    }
+    for (const [room, sids] of this.split(targetsOf(options.to, null) ?? [])) sent = room.sendBytes(data, { to: sids }) || sent;
+    return sent;
+  }
+
+  override keep(): void {
+    throw new WordBombError("INVALID", NO_KEEP);
+  }
+
+  override async end(): Promise<void> {
+    throw new WordBombError("INVALID", NO_END);
+  }
+
+  override async abort(): Promise<void> {
+    throw new WordBombError("INVALID", NO_END);
+  }
+
+  enter(key: string, frame: Record<string, unknown>, ctx: HostedContext): HostedHandle {
+    const { game: room, handle } = HostedGame.open<S, V, O, D>(key, { ...frame, resume: 0 }, { ...ctx, world: null, waiting: this.waiting });
+    this.all.set(key, room);
+    this.sides.set(key, handle);
+    room.state = this.current as S;
+    room.on("join", ({ player }) => {
+      if (this.playing.has(room)) this.come(player);
+    });
+    room.on("leave", ({ player }) => this.go(player));
+    room.on("change", ({ player, previous }) => {
+      if (!this.people.has(player.sid)) return;
+      this.people.set(player.sid, player);
+      this.toWorld((world) => world.join(player.sid, player));
+      this.events.fire("change", { game: this, player, previous });
+      this.tell();
+    });
+    room.on("start", () => this.begun(room));
+    room.on("stop", () => this.over(room));
+    room.on("close", () => {
+      this.over(room);
+      this.all.delete(key);
+      this.sides.delete(key);
+    });
+    room.on("options", ({ options, previous }) => this.events.fire("options", { game: this, room, options, previous }));
+    room.on("input", (e) => {
+      if (this.people.has(e.player.sid)) this.events.fire("input", { ...e, game: this });
+    });
+    room.on("submit", (e) => {
+      if (this.people.has(e.player.sid)) this.events.fire("submit", { ...e, game: this });
+    });
+    room.on("bytes", (e) => {
+      if (!this.people.has(e.player.sid)) return;
+      if (this.ctx.world) this.toWorld((world) => world.receive(e.player.sid, e.data));
+      else this.events.fire("bytes", { ...e, game: this });
+    });
+    if (this.mailed) this.connect(room);
+    return {
+      ...handle,
+      mount: () => {},
+      kept: () => {},
+      begin: () => {
+        if (!this.later) room.lateJoin = false;
+        if (room.started) this.begun(room);
+      },
+    };
+  }
+
+  shut(reason: HostedGameClosed["reason"]): void {
+    for (const side of [...this.sides.values()]) side.close(reason);
+    this.close(reason);
+  }
+
+  settle(): void {
+    this.mount();
+  }
+
+  protected override mount(): void {
+    const def = this.ctx.world;
+    if (!def || this.lane) return;
+    const port: HostPort = {
+      settled: this.ctx.settled,
+      now: () => this.ctx.clock.now(),
+      send: (data, to) => this.route(data, to),
+      fits: (bytes, frames, to, reserve) => this.fitsAll(bytes, frames, to, reserve === true),
+      keeps: false,
+      strict: true,
+      keep: () => {},
+      kept: () => null,
+      gather: (on) => {
+        this.together = on;
+        if (on) return;
+        for (const side of this.sides.values()) side.release();
+        Object.assign(this.waiting, { frames: 0, size: 0, out: 0, sends: 0 });
+      },
+      limits: () => {
+        const limits = this.ctx.link.limits;
+        return { frames: limits?.byteFrames ?? 0, bytes: limits?.byteMax ?? 0 };
+      },
+      wait: (ms, run) => this.ctx.clock.after(ms, run),
+    };
+    const world = hostWorld<D>(def, port);
+    world.on("error", (e) => this.ctx.failed(e));
+    this.lane = world;
+  }
+
+  private home(sid: string): HostedGame<S, V, O, D> | null {
+    const player = this.people.get(sid);
+    return player ? (this.all.get(player.room) ?? null) : null;
+  }
+
+  private split(to: Iterable<string>): Map<HostedGame<S, V, O, D>, string[]> {
+    const out = new Map<HostedGame<S, V, O, D>, string[]>();
+    for (const sid of to) {
+      const room = this.home(sid);
+      if (!room) continue;
+      const sids = out.get(room);
+      if (sids) sids.push(sid);
+      else out.set(room, [sid]);
+    }
+    return out;
+  }
+
+  private route(data: Uint8Array, to: readonly string[] | undefined): boolean {
+    const how = this.together ? "gather" : "push";
+    const only = to?.length === 1 ? this.people.get(to[0] ?? "") : undefined;
+    if (to && only) return this.sides.get(only.room)?.[how](data, to) ?? false;
+    let sent = true;
+    let any = false;
+    for (const [room, sids] of this.split(to ?? this.people.keys())) {
+      any = true;
+      sent = (this.sides.get(room.key)?.[how](data, sids) ?? false) && sent;
+    }
+    return any && sent;
+  }
+
+  private fitsAll(bytes: number, frames: number, to: readonly string[] | undefined, reserve: boolean): Fit {
+    let worst: Fit = "now";
+    for (const [room, sids] of this.split(to ?? this.people.keys())) {
+      const fit = this.sides.get(room.key)?.fits(bytes, frames, sids, reserve) ?? "busy";
+      if (FITS.indexOf(fit) > FITS.indexOf(worst)) worst = fit;
+    }
+    return worst;
+  }
+
+  private begun(room: HostedGame<S, V, O, D>): void {
+    if (this.playing.has(room)) return;
+    this.playing.add(room);
+    this.events.fire("start", { game: this, room });
+    for (const player of [...room.players.values()]) this.come(player);
+  }
+
+  private over(room: HostedGame<S, V, O, D>): void {
+    if (!this.playing.has(room)) return;
+    for (const player of [...this.people.values()]) if (player.room === room.key) this.go(player);
+    this.playing.delete(room);
+    this.events.fire("stop", { game: this, room });
+  }
+
+  private come(player: HostedPlayer): void {
+    const { sid } = player;
+    if (this.people.has(sid)) {
+      if (this.people.get(sid)?.room !== player.room) this.ctx.failed(new WordBombError("INVALID", `two rooms of the shared game have a player with session ${sid}, so the second one stays out`));
+      return;
+    }
+    this.people.set(sid, player);
+    this.toWorld((world) => world.join(sid, player));
+    this.events.fire("join", { game: this, player });
+    this.tell();
+  }
+
+  private go(player: HostedPlayer): void {
+    if (this.people.get(player.sid)?.room !== player.room) return;
+    this.people.delete(player.sid);
+    const room = this.all.get(player.room);
+    if (room?.players.has(player.sid)) room.view(player.sid, {} as V);
+    this.events.fire("leave", { game: this, player });
+    this.toWorld((world) => world.leave(player.sid));
+    this.tell();
+  }
+
+  private tell(): void {
+    const spoken = new Set<string>();
+    for (const player of this.people.values()) if (!player.spectating) spoken.add(player.language);
+    const previous = this.tongues;
+    if (spoken.size === previous.length && previous.every((language) => spoken.has(language))) return;
+    if (!spoken.size) return;
+    this.tongues = Object.freeze([...spoken].sort());
+    this.events.fire("languages", { game: this, languages: this.tongues, previous });
+  }
+
+  private openMail(): void {
+    if (this.mailed) return;
+    this.mailed = true;
+    for (const room of this.all.values()) this.connect(room);
+  }
+
+  private connect(room: HostedGame<S, V, O, D>): void {
+    room.on("wire", ({ player, again }) => {
+      if (this.people.has(player.sid)) this.events.fire("wire", { game: this, player, again });
+    });
+    for (const name of this.heard.keys()) this.listen(room, name);
+  }
+
+  private listen(room: HostedGame<S, V, O, D>, name: string): void {
+    room.wire.on(name, ({ player, data }) => {
+      if (!this.people.has(player.sid)) return;
+      for (const fn of [...(this.heard.get(name) ?? [])]) attempt(() => fn({ game: this, player, data }), (e) => this.ctx.failed(e));
+    });
+  }
+}
+
 export interface ModeLink extends GameLink, Pick<AppLink, "on" | "greet" | "use" | "hello" | "recheck" | "allowed"> {}
 
 interface HostedGamesContext {
@@ -1435,6 +1883,11 @@ interface Held {
   key: string;
   frame: Record<string, unknown>;
   timer: Timer;
+}
+
+interface Common {
+  enter(key: string, frame: Record<string, unknown>, ctx: HostedContext): HostedHandle;
+  shut(): void;
 }
 
 type Opener = (key: string, frame: Record<string, unknown>, ctx: HostedContext) => { handle: HostedHandle; start(): unknown };
@@ -1462,6 +1915,8 @@ export class HostedGames {
   private asIs = false;
   private syncMs = SYNC_MS;
   private opener: Opener | null = null;
+  private founder: ((ctx: HostedContext) => Common) | null = null;
+  private common: Common | null = null;
   private options = ModeOptions.of(undefined);
   private refusedOptions = false;
   private world: WorldDef | null = null;
@@ -1510,6 +1965,7 @@ export class HostedGames {
     if (def.world !== undefined && (typeof def.world !== "object" || def.world === null || Array.isArray(def.world))) throw invalid("world", "is the world definition your client's world.js exports");
     if (def.avatars !== undefined && typeof def.avatars !== "boolean") throw invalid("avatars", "is true or false");
     if (def.lateJoin !== undefined && typeof def.lateJoin !== "boolean") throw invalid("lateJoin", "is true or false");
+    if (def.shared !== undefined && typeof def.shared !== "boolean") throw invalid("shared", "is true or false");
     if (def.files !== undefined && (typeof def.files !== "object" || def.files === null || Array.isArray(def.files))) throw invalid("files", "maps bundle paths to files or folders on disk, like { \"lib\": new URL(\"./node_modules/x/dist/\", import.meta.url) }");
     const options = ModeOptions.of(def.options);
     const avatars = def.avatars === true;
@@ -1542,6 +1998,15 @@ export class HostedGames {
         },
       };
     };
+    if (def.shared === true) this.founder = (ctx) => {
+      const game = SharedGame.found<S, V, O, D>(ctx);
+      if (!lateJoin) game.lateJoin = false;
+      attempt(() => {
+        game.settle();
+        return handler(game);
+      }, (e) => this.ctx.failed(e));
+      return { enter: (key, frame, room) => game.enter(key, frame, room), shut: () => game.shut("closed") };
+    };
     this.ctx.link.use("bot.mode hosts games");
     this.watching = def.watch === true;
     if (this.watching && def.world) this.bare = holds(dir, codeOf(def.world)).then((yes) => void (this.asIs = yes), () => {});
@@ -1556,6 +2021,9 @@ export class HostedGames {
     if (this.publishTimer) clearTimeout(this.publishTimer);
     this.publishTimer = null;
     this.closeAll();
+    this.common?.shut();
+    this.common = null;
+    this.founder = null;
   }
 
   closeAll(): void {
@@ -1637,6 +2105,7 @@ export class HostedGames {
     const byteless = this.world !== null && !this.ctx.link.limits?.byteMax;
     if (byteless && !this.byteless) this.ctx.failed(new WordBombError("INVALID", OLD_SERVER));
     this.byteless = byteless;
+    if (this.client) this.shared();
     if (!this.unconfirmed.size) return;
     this.stopRecheck();
     this.recheckTimer = setTimeout(() => {
@@ -1714,12 +2183,23 @@ export class HostedGames {
       existing.reopen(frame);
       return;
     }
-    if (this.world && this.resuming && !released && flag(frame.resume)) {
+    if (this.world && !this.founder && this.resuming && !released && flag(frame.resume)) {
       this.hold(key, frame);
       return;
     }
     if (!this.ticker) this.tickAt = REAL_CLOCK.now();
-    const { handle, start } = opener(key, frame, {
+    const common = this.shared();
+    const ctx = this.context(() => this.drop(key, "lost"));
+    const { handle, start } = common ? { handle: common.enter(key, frame, ctx), start: () => {} } : opener(key, frame, ctx);
+    this.games.set(key, handle);
+    this.ticker ??= setInterval(() => this.tick(), this.syncMs);
+    if (kept) handle.kept(kept);
+    attempt(start, (e) => this.ctx.failed(e));
+    handle.begin();
+  }
+
+  private context(lost: () => void): HostedContext {
+    return {
       link: this.ctx.link,
       clock: REAL_CLOCK,
       differ: this.differ,
@@ -1727,15 +2207,15 @@ export class HostedGames {
       world: this.world,
       settled: !this.asIs,
       failed: (e) => this.ctx.failed(e),
-      lost: () => this.drop(key, "lost"),
+      lost,
       eventWait: () => WINDOW_MS + 2 * this.syncMs,
       ticked: () => this.aged(),
-    });
-    this.games.set(key, handle);
-    this.ticker ??= setInterval(() => this.tick(), this.syncMs);
-    if (kept) handle.kept(kept);
-    attempt(start, (e) => this.ctx.failed(e));
-    handle.begin();
+    };
+  }
+
+  private shared(): Common | null {
+    if (!this.common && this.founder) this.common = this.founder(this.context(() => {}));
+    return this.common;
   }
 
   private drop(key: string, reason: HostedGameClosed["reason"]): void {

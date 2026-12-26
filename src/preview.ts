@@ -15,6 +15,7 @@ export interface PreviewOptions {
   host?: string;
   lag?: number;
   players?: number;
+  rooms?: number;
   still?: boolean;
   avatars?: boolean;
   world?: () => Promise<Uint8Array>;
@@ -33,6 +34,8 @@ export interface Preview {
   close(): Promise<void>;
 }
 
+const MODE_PLAYERS = 32;
+const MODE_ROOMS = 40;
 const TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",
@@ -1134,7 +1137,10 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
   const lag = options.lag ?? 0;
   if (typeof lag !== "number" || !Number.isFinite(lag) || lag < 0 || lag > 2000) throw invalid("--lag", "is a trip in milliseconds, 0 to 2000");
   const players = options.players ?? 1;
-  if (!Number.isInteger(players) || players < 1 || players > PREVIEW_PLAYERS.length) throw invalid("--players", `is how many players the page has, 1 to ${PREVIEW_PLAYERS.length}`);
+  const most = options.mode === undefined ? PREVIEW_PLAYERS.length : MODE_PLAYERS;
+  if (!Number.isInteger(players) || players < 1 || players > most) throw invalid("--players", `is how many players the page has, 1 to ${most}`);
+  const rooms = options.rooms ?? 0;
+  if (!Number.isInteger(rooms) || rooms < 0 || rooms > MODE_ROOMS) throw invalid("--rooms", `is how many more rooms a shared game gets, 0 to ${MODE_ROOMS}`);
   const root = process.cwd();
   let hostUrl: string | null = null;
   if (options.host !== undefined) {
@@ -1144,7 +1150,7 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
     hostUrl = ROOT_PATH + urlPath(root, host);
   }
   if (options.mode === undefined) {
-    for (const [flag, given] of [["--words", Object.keys(options.words ?? {}).length], ["--seats", options.seats !== undefined], ["--watch", options.watched?.length], ["--no-watch", options.watch === false]] as const) if (given) throw invalid(flag, "works with --mode, which runs your game mode's handler");
+    for (const [flag, given] of [["--words", Object.keys(options.words ?? {}).length], ["--seats", options.seats !== undefined], ["--watch", options.watched?.length], ["--no-watch", options.watch === false], ["--rooms", rooms > 0]] as const) if (given) throw invalid(flag, "works with --mode, which runs your game mode's handler");
   } else if (hostUrl !== null) throw invalid("--mode", "runs your game mode's real handler and --host runs a stand-in for one, so give only one of them");
   const runtime = previewRuntime({ host: hostUrl, lag, players, still: options.still, avatars: options.avatars, room: options.mode !== undefined });
   const extraOf = (files: Readonly<Record<string, string>>): Promise<Array<{ at: string; local: string }>> =>
@@ -1166,7 +1172,7 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
   const app =
     options.mode === undefined
       ? null
-      : new PreviewApp({ file: resolve(options.mode), dir, lag, players, still: options.still === true, avatars: options.avatars === true, watch: options.watch !== false, watched: (options.watched ?? []).map((path) => resolve(path)), words: options.words ?? {}, seats: seatRange(options.seats), built: options.built ?? builtFolder() });
+      : new PreviewApp({ file: resolve(options.mode), dir, lag, players, rooms, still: options.still === true, avatars: options.avatars === true, watch: options.watch !== false, watched: (options.watched ?? []).map((path) => resolve(path)), words: options.words ?? {}, seats: seatRange(options.seats), built: options.built ?? builtFolder() });
   const loadLibrary = options.library ?? worldLibrary;
   const send = (res: ServerResponse, status: number, type: string, body: string | Uint8Array): void => {
     res.writeHead(status, { "content-type": type, "cache-control": "no-store", "content-security-policy": OWN_FILES });
