@@ -126,7 +126,7 @@ function flags(args: readonly string[]): Flags {
       continue;
     }
     if (name === "words") {
-      const m = /^([a-z]{2,3}-[A-Z]{2})=(.+)$/.exec(value);
+      const m = /^([a-z]{2,3}(?:-[A-Z]{2})?)=(.+)$/.exec(value);
       out.words[m?.[1] ?? DEFAULT_LANGUAGE] = m?.[2] ?? value;
       continue;
     }
