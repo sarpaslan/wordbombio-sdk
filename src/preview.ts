@@ -267,7 +267,13 @@ const typing = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT
 const REPLIES = ${JSON.stringify(PREVIEW_REPLIES)};
 let chatKey = "";
 let chatKeysOff = false;
-const presses = (e) => (e.code === "Enter" || e.code === "NumpadEnter" || e.code === "Space") && e.target instanceof Element && e.target.matches("button, a[href], summary, select, input, [role=button]") && e.target.matches(":focus-visible");
+let reached = null;
+if (typeof document !== "undefined") {
+  addEventListener("focusin", (e) => {
+    reached = e.target instanceof Element && e.target.matches(":focus-visible") ? e.target : null;
+  }, true);
+}
+const presses = (e) => (e.code === "Enter" || e.code === "NumpadEnter" || e.code === "Space") && e.target === reached && reached !== null && reached.matches("button, a[href], summary, select, input, [role=button]");
 let chatPress = null;
 let chatSaidAt = -Infinity;
 let chatBox = null;
