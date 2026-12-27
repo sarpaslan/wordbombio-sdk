@@ -267,6 +267,7 @@ const typing = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT
 const REPLIES = ${JSON.stringify(PREVIEW_REPLIES)};
 let chatKey = "";
 let chatKeysOff = false;
+const presses = (e) => (e.code === "Enter" || e.code === "NumpadEnter" || e.code === "Space") && e.target instanceof Element && e.target.matches("button, a[href], summary, select, input, [role=button]") && e.target.matches(":focus-visible");
 let chatPress = null;
 let chatSaidAt = -Infinity;
 let chatBox = null;
@@ -1028,7 +1029,7 @@ if (typeof document !== "undefined") {
     held = "";
     const field = typing(e.target);
     if (chatKeysOff || chat.focused || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (field && (chatPress || e.target.value !== ""))) return;
-    if (e.key !== "/" && (field || !chatKey || e.code !== chatKey)) return;
+    if (e.key !== "/" && (field || !chatKey || e.code !== chatKey || presses(e))) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     held = e.code;
