@@ -51,7 +51,7 @@ export function previewLook(user: number): string {
 const SEATS_MAX = 32;
 const KEY = "PREVIEW";
 const ROOM = /^[A-Za-z0-9_-]{1,32}$/;
-const LANGUAGE = /^[a-z]{2,3}-[A-Z]{2}$/;
+const LANGUAGE = /^[a-z]{2,3}(-[A-Z]{2})?$/;
 const LOOK_MS = 300;
 const REPLY_MS = 900;
 const SAVE_POLL_MS = 500;
