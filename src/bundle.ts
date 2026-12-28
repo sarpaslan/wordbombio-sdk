@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { statSync, watch, type FSWatcher } from "node:fs";
+import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WordBombError } from "./errors.js";
+import { watchFolder } from "./folder.js";
 import type { Session } from "./session.js";
 import { httpError, readBody } from "./util.js";
 
@@ -260,86 +261,28 @@ export function bundlePublisher(session: Session, world: () => Promise<Uint8Arra
 
 const WATCH_DEBOUNCE_MS = 1000;
 const WATCH_WAIT_MAX_MS = 3000;
-const WATCH_RETRY_MS = 1000;
-
-function identity(dir: string): string {
-  try {
-    const st = statSync(dir);
-    return st.isDirectory() ? `${st.dev}:${st.ino}:${st.birthtimeMs}` : "";
-  } catch {
-    return "";
-  }
-}
 
 export function watchBundle(dir: string, changed: () => void, failed: (e: unknown) => void = () => {}): () => void {
-  let watcher: FSWatcher | null = null;
-  let armed = "";
   let timer: ReturnType<typeof setTimeout> | null = null;
   let due = 0;
   let since = 0;
-  let stopped = false;
-  let told = false;
-  const unarm = () => {
-    watcher?.close();
-    watcher = null;
-  };
-  const later = (fn: () => void, ms: number) => {
-    if (timer) clearTimeout(timer);
-    due = 0;
-    timer = setTimeout(() => {
-      timer = null;
-      due = 0;
-      if (!stopped) fn();
-    }, ms);
-  };
   const nudge = () => {
     const now = Date.now();
-    if (!due) since = now;
+    if (!timer) since = now;
     const at = Math.min(now + WATCH_DEBOUNCE_MS, since + WATCH_WAIT_MAX_MS);
-    if (at === due) return;
-    later(settle, at - now);
+    if (timer) {
+      if (at === due) return;
+      clearTimeout(timer);
+    }
     due = at;
+    timer = setTimeout(() => {
+      timer = null;
+      if (existsSync(dir)) changed();
+    }, at - now);
   };
-  const settle = () => {
-    const now = identity(dir);
-    if (!now) {
-      unarm();
-      later(settle, WATCH_RETRY_MS);
-      return;
-    }
-    if (now !== armed || !watcher) arm();
-    if (watcher) changed();
-  };
-  const arm = () => {
-    unarm();
-    armed = identity(dir);
-    if (!armed) return;
-    try {
-      const next = watch(dir, { recursive: true }, nudge);
-      next.on("error", (e) => {
-        if (watcher !== next) return;
-        unarm();
-        if (identity(dir) && !told) {
-          told = true;
-          failed(new WordBombError("INVALID", `watching ${dir} failed (${e.message}), watching it again`));
-        }
-        later(settle, WATCH_RETRY_MS);
-      });
-      watcher = next;
-      told = false;
-    } catch (e) {
-      if (!told) {
-        told = true;
-        failed(new WordBombError("INVALID", `can't watch ${dir} (${e instanceof Error ? e.message : String(e)}), trying again`));
-      }
-      later(settle, WATCH_RETRY_MS);
-    }
-  };
-  arm();
-  if (!watcher) later(settle, WATCH_RETRY_MS);
+  const stop = watchFolder(dir, true, nudge, (e) => failed(new WordBombError("INVALID", `can't watch ${dir} (${e instanceof Error ? e.message : String(e)}), trying again`)));
   return () => {
-    stopped = true;
+    stop();
     if (timer) clearTimeout(timer);
-    unarm();
   };
 }

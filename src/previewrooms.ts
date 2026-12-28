@@ -1,11 +1,12 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, statSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DEFAULT_LANGUAGE } from "./env.js";
 import { invalid } from "./errors.js";
 import { upperFor } from "./feed.js";
+import { watchFolder } from "./folder.js";
 import type { Hello } from "./link.js";
 import { Window } from "./pace.js";
 import type { FromApp, PreviewAppConfig, SdkPages, ToApp } from "./previewapp.js";
@@ -59,6 +60,7 @@ const SAVE_MS = 120;
 const KILL_MS = 1500;
 const RELOAD_MS = 10_000;
 const REBUILT_MS = 3000;
+const GONE_MS = 3000;
 const SECOND_MS = 1000;
 const WARN_MS = 5000;
 const USERS = 999;
@@ -630,7 +632,7 @@ export class PreviewApp {
   private runs = 0;
   private readonly rooms = new Map<string, PreviewRoom>();
   private readonly tabs = new Map<string, Tab>();
-  private readonly watchers = new Map<string, FSWatcher>();
+  private readonly watchers = new Map<string, () => void>();
   private readonly deep: string[] = [];
   refusal = "";
   private refused = "";
@@ -643,6 +645,10 @@ export class PreviewApp {
   private readonly touched = new Set<string>();
   private readonly missed = new Set<string>();
   private saving: ReturnType<typeof setTimeout> | null = null;
+  private savingAt = 0;
+  private reloadDue = false;
+  private restartDue = false;
+  private lacking: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private turns = 0;
   private failed = false;
@@ -658,9 +664,9 @@ export class PreviewApp {
       this.settled = done;
     });
     if (options.watch) {
-      this.watch(options.dir, true);
-      if (options.built) this.watch(options.built, true);
-      for (const path of options.watched) this.watch(statSync(path).isDirectory() ? path : dirname(path), statSync(path).isDirectory());
+      const folders = options.watched.filter((path) => statSync(path).isDirectory());
+      for (const dir of [options.dir, ...(options.built ? [options.built] : []), ...folders]) this.watch(dir, true);
+      for (const path of options.watched) if (!folders.includes(path)) this.watch(dirname(path), false);
     }
     this.run();
   }
@@ -786,7 +792,8 @@ export class PreviewApp {
     this.turned();
     if (this.saving) clearTimeout(this.saving);
     if (this.rebuilding) clearTimeout(this.rebuilding);
-    for (const watcher of this.watchers.values()) watcher.close();
+    if (this.lacking) clearTimeout(this.lacking);
+    for (const stop of this.watchers.values()) stop();
     for (const tab of this.tabs.values()) {
       if (tab.away) clearTimeout(tab.away);
       tab.socket?.close();
@@ -814,8 +821,9 @@ export class PreviewApp {
     this.runs++;
     this.ranAt = Date.now();
     this.aged = false;
+    const gone = [...this.uses.keys()].filter((path) => !existsSync(path));
     this.uses.clear();
-    this.uses.set(this.options.file, signOf(this.options.file));
+    for (const path of [this.options.file, ...gone]) this.uses.set(path, signOf(path));
     this.watch(dirname(this.options.file), false);
     const script = new URL(import.meta.url.endsWith(".ts") ? "./previewapp.ts" : "./previewapp.js", import.meta.url);
     const { file, dir, lag, still } = this.options;
@@ -962,6 +970,11 @@ export class PreviewApp {
   }
 
   private reload(only: readonly Tab[] | null = null): void {
+    if (this.options.watch && !existsSync(join(this.options.dir, "index.html"))) {
+      this.reloadDue = true;
+      return;
+    }
+    if (!only) this.reloadDue = false;
     for (const room of this.rooms.values()) {
       for (const tab of room.tabs.values()) {
         if (!tab.socket || (only && !only.includes(tab))) continue;
@@ -978,18 +991,20 @@ export class PreviewApp {
   private watch(dir: string, deep: boolean): void {
     if (!this.options.watch || this.watchers.has(dir) || this.deep.some((root) => inside(root, dir))) return;
     if (deep) this.deep.push(dir);
-    try {
-      const watcher = watch(dir, { recursive: deep }, (_event, name) => {
-        this.touch(name ? join(dir, name) : dir, !name);
-      });
-      watcher.on("error", () => {
-        watcher.close();
-        this.watchers.delete(dir);
-      });
-      this.watchers.set(dir, watcher);
-    } catch (e) {
-      console.error(`[preview] can't watch ${dir}:`, e instanceof Error ? e.message : e);
-    }
+    const heard = (name: string | null, again: boolean) => {
+      if (name) return this.touch(join(dir, name));
+      this.touch(dir, true);
+      for (const path of this.options.watched) if (inside(dir, path) && existsSync(path)) this.touch(path, again);
+    };
+    this.watchers.set(dir, watchFolder(dir, deep, heard, (e) => console.error(`[preview] can't watch ${dir}:`, e instanceof Error ? e.message : e)));
+  }
+
+  private shown(path: string): boolean {
+    return inside(this.options.dir, path) && !hidden(relative(this.options.dir, path));
+  }
+
+  private loaded(path: string): boolean {
+    return [...this.uses.keys(), ...this.options.watched].some((used) => inside(used, path));
   }
 
   private rebuilt(folder: string): void {
@@ -1009,18 +1024,33 @@ export class PreviewApp {
       return;
     }
     (unnamed ? this.missed : this.touched).add(path);
-    if (this.saving) clearTimeout(this.saving);
+    if (!this.saving) this.savingAt = Date.now();
+    else if (Date.now() - this.savingAt < SECOND_MS || unnamed || this.shown(path) || this.loaded(path)) clearTimeout(this.saving);
+    else return;
     this.saving = setTimeout(() => {
       this.saving = null;
       const saved = [...this.touched].filter((p) => !basename(p).startsWith(".") && this.saves.fresh(p));
       const missed = [...this.missed];
       this.touched.clear();
       this.missed.clear();
-      const client = missed.some((p) => inside(this.options.dir, p)) || saved.some((p) => inside(this.options.dir, p) && !hidden(relative(this.options.dir, p)));
-      const own = (missed.length > 0 && this.moved()) || missed.some((p) => this.options.watched.some((path) => inside(path, p))) || saved.some((p) => [...this.uses.keys(), ...this.options.watched].some((path) => inside(path, p)));
+      const client = this.reloadDue || missed.some((p) => inside(this.options.dir, p)) || saved.some((p) => this.shown(p));
+      const own = this.restartDue || (missed.length > 0 && this.moved()) || missed.some((p) => this.options.watched.some((path) => inside(path, p))) || saved.some((p) => this.loaded(p));
+      this.restartDue = own && !existsSync(this.options.file);
       if (client) this.reload();
-      if (own) this.restart();
-      else if (client) this.post({ t: "saved" });
+      if (own && !this.restartDue) this.restart();
+      else if (client && !this.reloadDue) this.post({ t: "saved" });
+      this.lack();
     }, SAVE_MS);
+  }
+
+  private lack(): void {
+    if (this.restartDue || this.reloadDue) {
+      this.lacking ??= setTimeout(() => {
+        for (const path of [this.options.file, join(this.options.dir, "index.html")]) if (!existsSync(path)) console.log(`[preview] ${path} is gone. What you save shows once it's back`);
+      }, GONE_MS);
+      return;
+    }
+    if (this.lacking) clearTimeout(this.lacking);
+    this.lacking = null;
   }
 }

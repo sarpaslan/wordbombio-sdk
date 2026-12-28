@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { appendFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Duplex } from "node:stream";
 import { after, before, describe, it } from "node:test";
 import { createContext, runInContext } from "node:vm";
 import { previewRuntime, startPreview, type Preview } from "../src/preview.js";
 import { PageSocket } from "../src/socket.js";
+import { move } from "./files.js";
 import { joinWorld } from "../src/world/index.js";
 
 type Message = Record<string, any>;
@@ -245,6 +247,62 @@ describe("preview --mode", () => {
     const again = await Tab.open(preview, "room=reload", a.last("reload").tab);
     assert.equal(again.sid, a.sid);
     assert.deepEqual(again.last("init").state.seen, [`u1:${a.sid}`]);
+  });
+
+  it("hears saves after a build deleted, remade or swapped folders, also next to a busy log", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const write = async (files: Record<string, string>) => {
+      for (const [path, text] of Object.entries(files)) {
+        await mkdir(dirname(file(path)), { recursive: true });
+        await writeFile(file(path), text);
+      }
+    };
+    const drop = (path: string) => rm(file(path), { recursive: true, force: true, maxRetries: 5 });
+    const mode = (run: number) => `import { rule } from "./rules.mjs"; export default (game) => { game.state = { run: ${run}, rule, starts: (game.resumed ? game.state.starts : 0) + 1 }; };`;
+    await write({ "dist/index.html": "1", "dist/levels/one.txt": "1", "app/mode.mjs": mode(1), "app/rules.mjs": "export const rule = 1;" });
+    const at = await startPreview({ dir: file("dist"), port: 0, mode: file("app/mode.mjs"), watched: [file("dist/levels")] });
+    let log: ReturnType<typeof setInterval> | undefined;
+    try {
+      const a = await Tab.open(at, "");
+      const count = (type: string) => a.heard.filter((m) => m.t === type).length;
+      let reloads = 0;
+      const reloaded = async () => {
+        for (let i = 0; i < 500 && count("reload") === reloads; i++) await settle(10);
+        assert.ok(count("reload") > reloads, "the pages never reloaded");
+        await settle(400);
+        reloads = count("reload");
+      };
+      for (const path of ["app/mode.mjs", "dist/index.html", "dist"]) await drop(path);
+      await settle(700);
+      assert.deepEqual([count("reload"), count("down")], [0, 0], "something started without its file");
+      await write({ "dist/index.html": "2", "dist/levels/one.txt": "1" });
+      await reloaded();
+      await write({ "dist/index.html": "3" });
+      await reloaded();
+      log = setInterval(() => appendFileSync(file("app/log.txt"), "."), 10);
+      await write({ "app/mode.mjs": mode(2) });
+      const { starts } = (await a.sees("state", (m) => m.v.run === 2)).v;
+      clearInterval(log);
+      await move(file("dist"), file("old"));
+      await write({ "dist/main.js": "", "dist/levels/one.txt": "2" });
+      await a.sees("state", (m) => m.v.starts > starts);
+      assert.equal(count("reload"), reloads, "the pages reloaded without a page");
+      await move(file("old/index.html"), file("dist/index.html"));
+      await reloaded();
+      await drop("old");
+      await move(file("app"), file("old"));
+      await write({ "app/rules.mjs": "export const rule = 2;" });
+      await settle(900);
+      await move(file("old/mode.mjs"), file("app/mode.mjs"));
+      await a.sees("state", (m) => m.v.rule === 2);
+      await drop("app/rules.mjs");
+      await a.sees("down", (m) => m.why.includes("isn't running"));
+      await write({ "app/rules.mjs": "export const rule = 3;" });
+      await a.sees("state", (m) => m.v.rule === 3);
+    } finally {
+      clearInterval(log);
+      await at.close();
+    }
   });
 
   it("restarts the handler for a watched folder, and a tab that reloads meanwhile finds the room again", async () => {

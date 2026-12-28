@@ -9,6 +9,7 @@ import { WordBombError } from "../src/errors.js";
 import { AppLink } from "../src/link.js";
 import { HostedGames } from "../src/modes.js";
 import { FakeNet, fakeSession } from "./fakes.js";
+import { move } from "./files.js";
 
 async function folder(t: TestContext, files: Record<string, string>): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "wb-bundle-"));
@@ -178,7 +179,7 @@ describe("client bundles", () => {
     assert.equal(stopped, true);
   });
 
-  it("keeps watching a client folder that's deleted and made again", async (t) => {
+  it("keeps watching a client folder that's deleted and made again, or swapped for another one", async (t) => {
     const root = await mkdtemp(join(tmpdir(), "wb-watch-"));
     t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
     const dir = join(root, "client");
@@ -189,16 +190,26 @@ describe("client bundles", () => {
     await mkdir(dir);
     await writeFile(join(dir, "index.html"), "a");
     await until(() => changes > 0);
+    const made = changes;
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
     await new Promise((resolve) => setTimeout(resolve, 1500));
-    const gone = changes;
+    assert.equal(changes, made, "a deleted folder counts as saved");
     await mkdir(dir);
     await writeFile(join(dir, "index.html"), "b");
-    await until(() => changes > gone);
+    await until(() => changes > made);
     const back = changes;
     await new Promise((resolve) => setTimeout(resolve, 400));
     await writeFile(join(dir, "main.js"), "1");
     await until(() => changes > back);
+    const old = changes;
+    await mkdir(join(root, "next"));
+    await writeFile(join(root, "next", "index.html"), "c");
+    await move(dir, join(root, "old"));
+    await move(join(root, "next"), dir);
+    await until(() => changes > old);
+    const swapped = changes;
+    await writeFile(join(dir, "main.js"), "2");
+    await until(() => changes > swapped);
     assert.deepEqual(failures, []);
   });
 

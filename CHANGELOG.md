@@ -12,6 +12,11 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 - The preview's card picks the language of a label like Word Bomb does. A label with `en` showed another language to a player with `en-US`.
 - The preview's card shows a detail that is `true` or `false` as On or Off, like Word Bomb's match history.
+- The preview still hears saves after a build deleted your client's folder and made it again, or swapped it for another one. It ignored every later save in that folder, and a deleted one on Windows also made it ignore saves of your mode and kept a processor core busy.
+- The preview waits for the client's `index.html` before it reloads your tabs, so a build that empties the folder first no longer leaves them on a missing page.
+- The preview starts your mode again when a file it loaded comes back after a build or a branch switch deleted it. The mode stayed stopped until your next save.
+- A log or a database that's written all the time next to your mode's file no longer keeps the preview from hearing saves, as long as you don't `--watch` that folder.
+- `watch: true` hears saves in a client folder that was swapped for another one.
 
 ## 5.19.0 - 2026-12-26
 
