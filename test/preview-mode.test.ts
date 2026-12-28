@@ -714,6 +714,39 @@ describe("the page of preview --mode", () => {
     assert.deepEqual(sent, [{ t: "tab", tab: "" }, { t: "in", n: "tap", d: { n: 1 } }, { t: "submit", w: "kedi" }]);
   });
 
+  it("shows every label in the player's language, or the nearest one it has", async () => {
+    const { wb, hear, context } = page();
+    await wb.ready;
+    class Element {
+      textContent = "";
+      style = {};
+      parts: unknown[] = [];
+      shadowRoot?: Element;
+      append(...parts: unknown[]): void {
+        this.parts.push(...parts);
+      }
+      replaceChildren(...parts: unknown[]): void {
+        this.parts = parts;
+      }
+      attachShadow(): Element {
+        return (this.shadowRoot = new Element());
+      }
+      setAttribute(): void {}
+      addEventListener(): void {}
+      get text(): string {
+        return this.textContent + this.parts.map((part) => (part instanceof Element ? part.text : part)).join(" ");
+      }
+    }
+    const body = new Element();
+    context.document = { body, createElement: () => new Element() };
+    const others = { ar: "first", "en-US": "american" };
+    const labels = [{ ...others, en: "english", tr: "base", "tr-TR": "own" }, { ...others, en: "english", tr: "base" }, { ...others, en: "english" }, others, { ar: "first", fr: "second" }, "plain"];
+    const details = [{ label: labels[1], value: labels[2] }, { label: "late", value: false }, { label: "runs", value: 3 }];
+    hear({ t: "room", defs: labels.map((label, i) => ({ k: `goal${i}`, type: "number", label })), started: false, result: { outcome: "win", ranking: [], details }, seated: 1, min: 1, max: 32 });
+    const card = body.parts[0] as Element;
+    assert.match(card.shadowRoot?.text ?? "", /base +english +late +Off +runs +3 +own +base +english +american +first +plain/);
+  });
+
   it("lets the room's host stop the match from the client, after asking them", async () => {
     const { wb, sent, hear, context } = page();
     await wb.ready;

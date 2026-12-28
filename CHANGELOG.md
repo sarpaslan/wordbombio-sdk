@@ -8,6 +8,11 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 - `wb.stop()` ends the match from your client, the same as Word Bomb's Stop game button: Word Bomb asks the player to confirm first. Only the room's host may, so `wb.canStop` and the `canstop` event tell you when to show the button. In the preview the first tab is the host.
 
+### Fixed
+
+- The preview's card picks the language of a label like Word Bomb does. A label with `en` showed another language to a player with `en-US`.
+- The preview's card shows a detail that is `true` or `false` as On or Off, like Word Bomb's match history.
+
 ## 5.19.0 - 2026-12-26
 
 **One world for many rooms.** With `shared: true` everyone who picks your application, in any room, plays in one game that goes on while rooms come and go. Give your kinds `near`, and each player gets what is around them, the nearest at the full rate.

@@ -33,7 +33,11 @@ socket.binaryType = "arraybuffer";
 tell = (message) => {
   if (socket.readyState === 1) socket.send(JSON.stringify(message));
 };
-const labelOf = (v) => (v && typeof v === "object" ? v[wb.language] || v["en-US"] || Object.values(v)[0] : v);
+const labelOf = (v) => {
+  if (!v || typeof v !== "object") return v;
+  const code = [wb.language, wb.language.split("-")[0], "en", "en-US"].find((c) => Object.hasOwn(v, c));
+  return code ? v[code] : Object.values(v)[0];
+};
 const make = (tag, text, more) => {
   const el = Object.assign(document.createElement(tag), more);
   if (text !== undefined) el.textContent = String(text);
@@ -107,7 +111,7 @@ const draw = () => {
       if (one.score !== undefined) line.append(make("b", one.score));
       ranking.append(line);
     }
-    box.append(ranking, ...last.details.map((d) => lineOf(labelOf(d.label), labelOf(d.value))));
+    box.append(ranking, ...last.details.map((d) => lineOf(labelOf(d.label), typeof d.value === "boolean" ? (d.value ? "On" : "Off") : labelOf(d.value))));
   }
   for (const def of room.defs) box.append(settingOf(def));
   const watching = wb.me.spectating;
