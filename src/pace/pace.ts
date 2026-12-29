@@ -16,7 +16,7 @@ export interface Pace {
   readonly wants: number;
   readonly scale: number;
   readonly ratio: number;
-  readonly mid: number;
+  readonly ms: number;
   readonly lock: number;
   readonly quiet: boolean;
   skip(now: number): boolean;
@@ -34,6 +34,7 @@ const SHARP = [1.5, 1.6, 2];
 const FRAMES = 40;
 const FEW = 8;
 const QUICK = 5;
+const MOST = 0.6;
 const SPAN = 1300;
 const AWAY = 1500;
 const LOCK_MOST = 56;
@@ -50,6 +51,7 @@ const RELAX = 60_000;
 const PAUSE = 30_000;
 const BAR = 300_000;
 const SETTLE = 4000;
+const START = 2500;
 const FULL = 9.2;
 const HALF = 26.8;
 const IDLE = 45_000;
@@ -90,8 +92,8 @@ export function createPace(options: PaceOptions = {}): Pace {
   let roof = most;
   let ratio = 1;
   let n = 0;
-  let mid = 0;
-  let wait = 0;
+  let ms = 0;
+  let wait = START;
   let lock = 0;
   let proof = Infinity;
   let doubt = false;
@@ -119,7 +121,7 @@ export function createPace(options: PaceOptions = {}): Pace {
 
   if (phone) listen();
 
-  const line = (ms: number): number => (lock ? (ms * lock) / BEAT : ms);
+  const line = (limit: number): number => (lock ? (limit * lock) / BEAT : limit);
 
   function clear(): void {
     n = probes = last.span = 0;
@@ -169,8 +171,8 @@ export function createPace(options: PaceOptions = {}): Pace {
         return false;
       }
       doubt = false;
-      if (proof < mid * FASTER) return lower(now);
-      lock = min(mid, proof);
+      if (proof < ms * FASTER) return lower(now);
+      lock = min(ms, proof);
       return misses > 0 && restore();
     }
     gaps[n++] = gap;
@@ -182,15 +184,15 @@ export function createPace(options: PaceOptions = {}): Pace {
     const length = last.span;
     gaps.fill(Infinity, n);
     gaps.sort();
-    mid = gaps[n >> 1] ?? 0;
+    ms = gaps[Math.floor(n * MOST)] ?? 0;
     n = last.span = 0;
     const quick = gaps[QUICK] ?? 0;
     if (lock && quick < lock * FASTER) lock = 0;
-    const fine = mid <= line(slow);
+    const fine = ms <= line(slow);
     if (from >= 0 && judge(now, fine)) return false;
     if (down) {
       down = false;
-      if (mid <= was * HELPED) misses = 0;
+      if (ms <= was * HELPED) misses = 0;
       else {
         misses++;
         proof = Infinity;
@@ -199,7 +201,7 @@ export function createPace(options: PaceOptions = {}): Pace {
     if (fine) return ease(now, length);
     if (++late < 2) return false;
     proof = min(proof, quick);
-    if (mid >= LOCK_MOST || proof < mid * FASTER) return lower(now);
+    if (ms >= LOCK_MOST || proof < ms * FASTER) return lower(now);
     if (!skips) return false;
     doubt = true;
     probes = PROBES;
@@ -208,7 +210,7 @@ export function createPace(options: PaceOptions = {}): Pace {
   }
 
   function judge(now: number, fine: boolean): boolean {
-    if (fine || mid <= start * TIER_HELPED) {
+    if (fine || ms <= start * TIER_HELPED) {
       from = -1;
       if (why === LOWER) settleFor(tier, 0);
       return false;
@@ -233,7 +235,7 @@ export function createPace(options: PaceOptions = {}): Pace {
   function ease(now: number, length: number): boolean {
     floor = misses = 0;
     proof = Infinity;
-    if (mid >= line(slow) * 0.9) {
+    if (ms >= line(slow) * 0.9) {
       calm = 0;
       return false;
     }
@@ -288,12 +290,12 @@ export function createPace(options: PaceOptions = {}): Pace {
       return false;
     }
     if (!misses) top = scale;
-    const next = scale * max(0.76, min(0.94, sqrt(line(16) / mid)));
+    const next = scale * max(0.76, min(0.94, sqrt(line(16) / ms)));
     return step(next < least + 0.06 ? least : next);
   }
 
   function step(next: number): boolean {
-    was = mid;
+    was = ms;
     down = true;
     scale = next;
     return true;
@@ -307,9 +309,9 @@ export function createPace(options: PaceOptions = {}): Pace {
   }
 
   function tire(now: number): void {
-    if (mid <= line(tired) || tier === 0 || now < barred) return;
+    if (ms <= line(tired) || tier === 0 || now < barred) return;
     floor = 0;
-    if (from < 0 && why !== LOWER) start = mid;
+    if (from < 0 && why !== LOWER) start = ms;
     settleFor(tier - 1, LOWER);
   }
 
@@ -348,7 +350,7 @@ export function createPace(options: PaceOptions = {}): Pace {
     frame,
     size,
     grade,
-    rest: (ms) => void (wait = max(wait, ms)),
+    rest: (time) => void (wait = max(wait, time)),
     wake: stir,
     get tier() {
       return tier;
@@ -362,8 +364,8 @@ export function createPace(options: PaceOptions = {}): Pace {
     get ratio() {
       return ratio;
     },
-    get mid() {
-      return mid;
+    get ms() {
+      return ms;
     },
     get lock() {
       return lock;

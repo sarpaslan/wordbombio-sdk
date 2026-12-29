@@ -111,7 +111,7 @@ describe("the picture's resolution", () => {
 
   it("goes down until a slow graphics chip keeps up, then stays about there", () => {
     for (const queue of [1, 2]) {
-      for (const [ms, fps] of [[30, 45], [60, 45], [200, 14]] as const) {
+      for (const [ms, fps] of [[24, 48], [30, 45], [60, 45], [200, 14]] as const) {
         const { pace, run, scales } = device({ gpu: (scale) => ms * scale * scale, queue, follow: false });
         const before = run(3).fps;
         run(60);
@@ -157,7 +157,7 @@ describe("the picture's resolution", () => {
 
   it("keeps its picture through a recorded loading, and goes down on recorded slow frames", () => {
     assert.deepEqual(replay(createPace({ phone: false }), recorded.boot), []);
-    for (const slow of [recorded.gpu, recorded.cpu]) assert.deepEqual(replay(createPace({ phone: false }), [...slow, ...slow]).slice(0, 1), [0.76]);
+    for (const slow of [recorded.gpu, recorded.cpu]) assert.deepEqual(replay(createPace({ phone: false }), [...slow, ...slow, ...slow]).slice(0, 1), [0.76]);
   });
 });
 
