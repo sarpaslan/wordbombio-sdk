@@ -4,7 +4,7 @@ Bug fixes and small improvements are welcome as pull requests. For a new feature
 
 ## Setup
 
-You need Node 22.12 or newer.
+You need Node 22.16 or newer. The package itself runs on 22.12, but its tests and build load the player store, which needs 22.16.
 
 ```sh
 git clone https://github.com/sarpaslan/wordbombio-sdk.git
