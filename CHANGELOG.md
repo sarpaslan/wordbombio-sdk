@@ -16,6 +16,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 ### Changed
 
 - The preview reads words like a room does: `corazón` arrives as `CORAZON` in Spanish, and characters that are no letter of the player's language are left out. A `--words` file is read the same way.
+- Space types a space in the preview when you open it with `?language=vi`, as in a room. It typed a hyphen there too.
 - The preview catches the mouse again after chat like a room does: once Escape is up, and with the options your page asked for. It asked while the key was still down, so the browser let go of the mouse again.
 - In the preview an error in a `requestAnimationFrame` loop costs a frame and not the loop, and there is no WebRTC, as in a room.
 - The preview's simulated players have Word Bomb's own language codes: `vi`, `ja`, `ru` and `ar`, not `vi-VN`, `ja-JP`, `ru-RU` and `ar-SA`.

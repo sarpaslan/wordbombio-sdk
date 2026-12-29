@@ -138,6 +138,7 @@ const heardRoom = {
     down = "";
     offset = m.now - Date.now();
     seatPlayers(m.players);
+    if (/^vi(-|$)/.test(wb.language)) wb.keys = Object.freeze({ ".": "'" });
     Object.assign(wb, { started: m.started, online: true, state: m.state, view: m.view, options: optionsOf(m.options) });
     room = { started: m.started };
     isReady = true;

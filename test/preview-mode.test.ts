@@ -772,6 +772,14 @@ describe("the page of preview --mode", () => {
     assert.deepEqual(sent, [{ t: "tab", tab: "" }, { t: "in", n: "tap", d: { n: 1 } }, { t: "submit", w: "kedi" }]);
   });
 
+  it("leaves Space alone in a language whose words have spaces", async () => {
+    const { wb, hear } = page();
+    await wb.ready;
+    assert.equal(wb.keys[" "], "-");
+    hear({ ...INIT(), players: [{ ...INIT().players[0], language: "vi" }] });
+    assert.equal(JSON.stringify(wb.keys), `{".":"'"}`);
+  });
+
   it("shows every label in the player's language, or the nearest one it has", async () => {
     const { wb, hear, context } = page();
     await wb.ready;
