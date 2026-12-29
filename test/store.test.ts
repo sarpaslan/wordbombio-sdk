@@ -45,9 +45,24 @@ function wipe(file: string, text: string): void {
   writeFileSync(file, bytes);
 }
 
+function hurt(file: string, text: string, from: number, damage: string): void {
+  const bytes = readFileSync(file);
+  const at = bytes.indexOf(text);
+  assert.ok(at > 0, text);
+  bytes.write(damage, at + from, "latin1");
+  writeFileSync(file, bytes);
+}
+
+function age(file: string, day: string): void {
+  const copies = join(file, "..", "copies");
+  for (const name of readdirSync(copies)) if (name > "players-2002") renameSync(join(copies, name), join(copies, `players-${day}.db`));
+}
+
 const long = (user: string, coins: number) => ({ coins, pad: "x".repeat(1_500), end: `${user} has ${coins}` });
 
 const around = (file: string, sub = ".") => readdirSync(join(file, "..", sub)).sort();
+
+const damaged = (file: string) => around(file).filter((name) => name.includes("damaged"));
 
 async function filled(file: string, coins: number): Promise<void> {
   const store = openStore<Save>(file);
@@ -70,6 +85,7 @@ describe("the player store", () => {
     const again = open(t, file).store;
     assert.deepEqual(again.load("ann"), { coins: 1 });
     assert.equal(again.load("bob"), null);
+    assert.throws(() => again.save("ann\0", ann), /no control characters/);
     assert.throws(() => store.save("ann", ann), /closed/);
   });
 
@@ -208,7 +224,7 @@ describe("a damaged player store", () => {
     assert.deepEqual(["p7", "new", "p6", "p29", "p70"].map((key) => store.load(key)?.coins ?? 0), [1, 0, 2, 2, 0]);
     assert.equal(errors.length, 1);
     assert.match(errors[0] ?? "", /Back to the newest good copy: p7\. Starting over: new$/);
-    const aside = around(file).filter((name) => name.includes("damaged"));
+    const aside = damaged(file);
     assert.equal(aside.length, 1);
     const kept = new DatabaseSync(join(file, "..", aside[0] ?? ""), { readOnly: true });
     assert.deepEqual(kept.prepare("SELECT user FROM people WHERE NOT json_valid(data) ORDER BY user").all().map((row) => row.user), ["new", "p7"]);
@@ -217,32 +233,77 @@ describe("a damaged player store", () => {
     assert.deepEqual(open(t, file).errors, []);
   });
 
-  it("gives a player whose key was damaged too their copy back, and tells it once", async (t) => {
-    const player = "player-17";
-    for (const [intact, byte] of [[8, 0], [8, 0xff], [2, 0xff]] as const) {
+  it("gives everybody whose key was damaged too their copy back, whoever's key it looks like now, and tells it once", async (t) => {
+    const everybody = ["player-1", ...Array.from({ length: 30 }, (_, i) => `player-${i + 10}`), "zoe-12"];
+    const cases: (readonly [user: string, from: number, damage: string])[][] = [
+      [["player-17", 8, "\0".repeat(92)]],
+      [["player-17", 8, "\xff".repeat(92)]],
+      [["player-17", 2, "\xff".repeat(98)]],
+      [["player-30", 7, "0"]],
+      [["player-17", 30, "\0".repeat(30)], ["player-18", 7, "\0\0"], ["player-25", 7, "3"], ["zoe-12", 4, '99","x":1}']],
+    ];
+    for (const hurts of cases) {
       const file = place();
       const first = open(t, file).store;
-      const everybody = Array.from({ length: 30 }, (_, i) => `player-${i}`);
       for (const user of everybody) first.save(user, long(user, 1));
       await first.copy();
       for (const user of everybody) first.save(user, long(user, 2));
       first.close();
-      const copies = join(file, "..", "copies");
-      renameSync(join(copies, around(file, "copies")[0] ?? ""), join(copies, "players-2001-01-01.db"));
-      const bytes = readFileSync(file);
-      const at = bytes.indexOf(`${player}{"coins":2`);
-      assert.ok(at > 0);
-      writeFileSync(file, bytes.fill(byte, at + intact, at + 100));
+      age(file, "2001-01-01");
+      for (const [user, from, damage] of hurts) hurt(file, `${user}{"coins":2`, from, damage);
       const { store, errors } = open(t, file);
-      for (const user of everybody) assert.equal(store.load(user)?.coins, user === player ? 1 : 2, user);
+      const back = hurts.map(([user]) => user);
+      for (const user of everybody) assert.deepEqual(store.load(user), long(user, back.includes(user) ? 1 : 2));
       await store.copy();
       store.close();
       errors.push(...open(t, file).errors);
       assert.equal(errors.length, 1);
-      assert.match(errors[0] ?? "", /Back to the newest good copy: player-17$/);
-      assert.equal(around(file).filter((name) => name.includes("damaged")).length, 1);
+      assert.ok(errors[0]?.endsWith(`keeps them. Back to the newest good copy: ${back.join(", ")}`), errors[0]);
+      assert.equal(damaged(file).length, 1);
       assert.equal(around(file, "copies").length, 2);
     }
+  });
+
+  it("starts a new player over and never brings somebody back who was removed", async (t) => {
+    for (const [from, damage, copies, told] of [[20, "\0".repeat(40), 1, "new"], [3, "\0\0", 1, "new"], [1, "\0\xff", 2, "n?"]] as const) {
+      const file = place();
+      const first = open(t, file).store;
+      for (const user of ["ann", "mia", "zed"]) first.save(user, long(user, 1));
+      await first.copy();
+      first.forget("mia");
+      if (copies === 2) {
+        age(file, "2001-01-01");
+        await first.copy();
+      }
+      first.save("new", long("new", 2));
+      first.close();
+      hurt(file, 'new{"coins":2', from, damage);
+      const { store, errors } = open(t, file);
+      assert.deepEqual(["ann", "mia", "new", "zed"].map((user) => store.load(user)?.coins ?? 0), [1, 0, 0, 1]);
+      assert.equal(errors.length, 1);
+      assert.ok(errors[0]?.endsWith(`keeps them. Starting over: ${told}`), errors[0]);
+    }
+  });
+
+  it("leaves nothing behind when it can't write the repair, and does it later", async (t) => {
+    const file = place();
+    t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1, 12) });
+    const first = open(t, file).store;
+    for (let i = 0; i < 30; i++) first.save(`p${i}`, long(`p${i}`, 1));
+    await first.copy();
+    first.close();
+    const { store } = open(t, file);
+    wipe(file, "p7 has 1");
+    t.mock.timers.tick(86_400_000);
+    const other = new DatabaseSync(file);
+    other.exec("BEGIN IMMEDIATE");
+    await assert.rejects(store.copy(), /locked/);
+    assert.deepEqual(damaged(file), []);
+    other.exec("COMMIT");
+    other.close();
+    await store.copy();
+    assert.equal(damaged(file).length, 1);
+    assert.equal(store.load("p7")?.coins, 1);
   });
 
   it("starts empty only when no copy can be read", async (t) => {
@@ -265,7 +326,7 @@ describe("a damaged player store", () => {
     assert.throws(() => openStore(file, { onError: () => {} }), /locked/);
     other.exec("COMMIT");
     other.close();
-    assert.deepEqual(around(file).filter((name) => name.includes("damaged")), []);
+    assert.deepEqual(damaged(file), []);
   });
 });
 

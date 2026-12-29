@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
@@ -40,10 +41,14 @@ interface Row {
   at: number;
 }
 
+interface Found extends Row {
+  key: Uint8Array;
+}
+
 interface Gap {
-  after: string;
-  before: string | null;
-  users: string[];
+  after: Found | null;
+  before: Found | null;
+  lost: Found[];
 }
 
 const KEEP = 7;
@@ -61,7 +66,10 @@ const SIDES = ["", "-wal", "-shm", "-journal"];
 const TABLE = "CREATE TABLE IF NOT EXISTS people(user TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID";
 const ANYBODY = "SELECT 1 FROM people LIMIT 1";
 const EVERYBODY = "SELECT user, data, at FROM people";
-const SUSPECT = "SELECT user, data FROM people WHERE NOT json_valid(data)";
+const FOUND = "SELECT CAST(user AS BLOB) AS key, data, at FROM people";
+const SUSPECT = "SELECT CAST(user AS BLOB) AS key, CASE WHEN typeof(data) = 'text' AND json_valid(data) THEN NULL ELSE data END AS data FROM people";
+const CONTROL = /\p{Cc}/u;
+const BEGUN = /^(?:$|[\0{[])/;
 const NAMED = 10;
 
 class Damage extends Error {}
@@ -76,10 +84,12 @@ function pathOf(value: unknown, what: string): string {
   return resolve(value);
 }
 
+const isKey = (key: unknown): key is string => typeof key === "string" && key !== "" && !CONTROL.test(key);
+
 function keyOf(player: StorePlayer): string | null {
   if (typeof player !== "string" && player.guest) return null;
   const key = typeof player === "string" ? player : player.userId;
-  if (typeof key !== "string" || !key) throw invalid("player", "must be a player with a userId or a key that isn't empty");
+  if (!isKey(key)) throw invalid("player", "must be a player with a userId, or a key that isn't empty and has no control characters");
   return key;
 }
 
@@ -103,8 +113,17 @@ function isJson(text: unknown): text is string {
   }
 }
 
-function brokenIn(db: DatabaseSync): string[] {
-  return db.prepare(SUSPECT).all().filter((row) => !isJson(row.data)).map((row) => String(row.user));
+const textOf = (key: Uint8Array) => Buffer.from(key.buffer, key.byteOffset, key.length).toString();
+
+const isIntact = (key: Uint8Array) => isUtf8(key) && isKey(textOf(key));
+
+function isSound(db: DatabaseSync): boolean {
+  let last: Uint8Array = new Uint8Array();
+  for (const { key, data } of db.prepare(SUSPECT).iterate() as unknown as Iterable<Pick<Found, "key"> & { data: unknown }>) {
+    if (!isIntact(key) || Buffer.compare(last, key) >= 0 || (data !== null && !isJson(data))) return false;
+    last = key;
+  }
+  return true;
 }
 
 function together(db: DatabaseSync, run: () => void): void {
@@ -171,8 +190,7 @@ async function copyTo(file: string, fresh: string): Promise<void> {
   try {
     made.exec("PRAGMA journal_mode=DELETE");
     verify(made);
-    const broken = brokenIn(made);
-    if (broken.length) throw new Damage(`the saves of ${names(broken)} can't be read`);
+    if (!isSound(made)) throw new Damage("it has saves that can't be read");
   } finally {
     made.close();
   }
@@ -202,38 +220,79 @@ function start(place: Place, failed: (text: string) => void): DatabaseSync {
   }
 }
 
-function split(db: DatabaseSync): { good: Row[]; gaps: Gap[] } {
-  const good: Row[] = [];
+function inOrder(rows: readonly Found[]): Set<Found> {
+  const ends: Found[] = [];
+  const before = new Map<Found, Found | undefined>();
+  for (const row of rows) {
+    if (!isIntact(row.key)) continue;
+    let low = 0;
+    let high = ends.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const end = ends[mid];
+      if (end && Buffer.compare(end.key, row.key) < 0) low = mid + 1;
+      else high = mid;
+    }
+    before.set(row, ends[low - 1]);
+    ends[low] = row;
+  }
+  const kept = new Set<Found>();
+  for (let row = ends.at(-1); row; row = before.get(row)) kept.add(row);
+  return kept;
+}
+
+function split(db: DatabaseSync): { good: Found[]; gaps: Gap[] } {
+  const rows = db.prepare(FOUND).all() as unknown as Found[];
+  for (const row of rows) row.user = textOf(row.key);
+  const kept = inOrder(rows.filter((row) => isJson(row.data)));
+  const good: Found[] = [];
   const gaps: Gap[] = [];
   let gap: Gap | null = null;
-  for (const row of db.prepare(EVERYBODY).all() as unknown as Row[]) {
-    if (isJson(row.data)) {
-      if (gap) gap.before = row.user;
+  for (const row of rows) {
+    if (kept.has(row)) {
+      if (gap) gap.before = row;
       gap = null;
       good.push(row);
     } else {
-      if (!gap) gaps.push((gap = { after: good.at(-1)?.user ?? "", before: null, users: [] }));
-      gap.users.push(String(row.user));
+      if (!gap) gaps.push((gap = { after: good.at(-1) ?? null, before: null, lost: [] }));
+      gap.lost.push(row);
     }
   }
   return { good, gaps };
 }
 
-function fill(gaps: readonly Gap[], place: Place): Map<string, Row> {
-  const back = new Map<string, Row>();
+function isNamed({ key, data }: Found, { after, before }: Gap): boolean {
+  if (!isIntact(key) || (after && Buffer.compare(after.key, key) >= 0) || (before && Buffer.compare(key, before.key) >= 0)) return false;
+  return typeof data === "string" && BEGUN.test(data);
+}
+
+function fill(good: readonly Row[], gaps: readonly Gap[], place: Place): Row[] {
+  const back: Row[] = [];
+  const has = new Set(good.map((row) => row.user));
   const fresh = `${place.file}.new`;
-  const take = (row: Row | undefined) => row !== undefined && !back.has(row.user) && isJson(row.data) && back.set(row.user, row).size > 0;
+  const take = (row: Row | undefined): boolean => {
+    if (!row || has.has(row.user) || !isJson(row.data)) return false;
+    has.add(row.user);
+    back.push(row);
+    return true;
+  };
   let newest = true;
   for (const copy of copiesOf(place)) {
-    if (!gaps.some((gap) => gap.users.length)) break;
+    if (!gaps.some((gap) => gap.lost.length)) break;
     if (!usable(copy, fresh)) continue;
     const old = new DatabaseSync(fresh);
-    const between = old.prepare(`${EVERYBODY} WHERE user > ? AND (? IS NULL OR user < ?)`);
-    for (const gap of gaps) {
-      if (!gap.users.length) continue;
-      const here = between.all(gap.after, gap.before, gap.before) as unknown as Row[];
-      gap.users = gap.users.filter((user) => !take(here.find((row) => row.user === user)));
-      if (newest && gap.users.length) gap.users.splice(0, here.filter(take).length);
+    const exact = old.prepare(`${EVERYBODY} WHERE user = ?`);
+    for (const gap of gaps) gap.lost = gap.lost.filter((row) => !take(exact.get(row.user) as Row | undefined));
+    if (newest) {
+      const between = old.prepare(`${EVERYBODY} WHERE user > ? AND (? IS NULL OR user < ?)`);
+      for (const gap of gaps) {
+        const nameless = gap.lost.filter((row) => !isNamed(row, gap));
+        if (!nameless.length) continue;
+        const before = gap.before?.user ?? null;
+        const here = between.all(gap.after?.user ?? "", before, before) as unknown as Row[];
+        const found = new Set(nameless.slice(0, here.filter(take).length));
+        gap.lost = gap.lost.filter((row) => !found.has(row));
+      }
     }
     newest = false;
     old.close();
@@ -243,24 +302,24 @@ function fill(gaps: readonly Gap[], place: Place): Map<string, Row> {
 }
 
 function mend(db: DatabaseSync, place: Place, failed: (text: string) => void): void {
-  if (!brokenIn(db).length) return;
+  if (isSound(db)) return;
   const { file } = place;
   const aside = asideOf(file);
   const { good, gaps } = split(db);
-  const back = fill(gaps, place);
+  const back = fill(good, gaps, place);
+  const lost = gaps.flatMap((gap) => gap.lost.map((row) => row.user));
   const put = db.prepare("INSERT INTO people(user, data, at) VALUES(?, ?, ?) ON CONFLICT(user) DO NOTHING");
   try {
     db.prepare("VACUUM INTO ?").run(aside);
     together(db, () => {
       db.exec("DELETE FROM people");
-      for (const { user, data, at } of [...good, ...back.values()]) put.run(user, data, at);
+      for (const { user, data, at } of [...good, ...back]) put.run(user, data, at);
     });
   } catch (e) {
     drop(aside);
     throw e;
   }
-  const lost = gaps.flatMap((gap) => gap.users);
-  const again = back.size ? `. Back to the newest good copy: ${names([...back.keys()])}` : "";
+  const again = back.length ? `. Back to the newest good copy: ${names(back.map((row) => row.user))}` : "";
   const over = lost.length ? `. Starting over: ${names(lost)}` : "";
   failed(`${file} had saves that can't be read, and ${aside} keeps them${again}${over}`);
 }
@@ -291,7 +350,7 @@ function takeOver(db: DatabaseSync, file: string, sql: string | undefined, faile
   let taken = 0;
   try {
     for (const [user, data] of oldRows(file, sql)) {
-      if (typeof user !== "string" || !user || !isJson(data)) throw new Error(`every row needs a user and its data as JSON text, and the row of ${String(user)} doesn't have both`);
+      if (!isKey(user) || !isJson(data)) throw new Error(`every row needs a user and its data as JSON text, and the row of ${String(user)} doesn't have both`);
       taken += Number(add.run(user, data, at).changes);
     }
   } catch (e) {

@@ -702,13 +702,14 @@ bot.stopWith(() => store.close());
 
 It needs Node 22.16 or newer. Only one process may use a file, and the folder stays out of your client folder and out of git.
 
-- `store.load(player)` returns what was saved last, or null. `store.save(player, data)` replaces it with anything JSON can hold. Both take a `HostedPlayer`, or a key of your own, like `season`, or `<userId>/moon` for a second entry of a player. Guests have nothing to come back to: `load` returns null for them and `save` does nothing.
+- `store.load(player)` returns what was saved last, or null. `store.save(player, data)` replaces it with anything JSON can hold. Both take a `HostedPlayer`, or a key of your own, like `season`, or `<userId>/moon` for a second entry of a player. A key can't be empty or hold control characters. Guests have nothing to come back to: `load` returns null for them and `save` does nothing.
 - `save` returns at once. Everything saved within a second is written together, and `load` sees it right away. A killed process loses that second at most, and never leaves half a write. A process that exits by itself writes what waits.
 - A write that fails, on a full disk for example, loses nothing: it is tried again after 2 seconds, then less and less often, up to once a minute. `store.flush()` writes now and returns whether everything is on the disk.
 - `store.forget(player)` removes a player and every key under theirs, like that `<userId>/moon`. The daily copies keep them until they are replaced.
 - `store.expire(prefix, ms)` removes the entries whose key starts with `prefix` and that weren't saved for that long.
 - Every day (UTC) the store puts a checked copy into a `copies` folder next to the file, like `players-2026-12-29.db`, and keeps the last 7. `await store.copy()` makes today's now if there is none. They are on the same disk, so copy that folder somewhere else if you want to survive losing it. Never copy only the file itself while your process runs: the newest saves can still be in `players.db-wal`.
-- A file that is damaged, empty or gone when you open it is replaced by the newest good copy, and the damaged one stays next to it as `players.db.damaged-<time>`. Without a good copy everybody starts over. When only some players' data is damaged, only they go back to the newest copy that still has theirs, or start over when none has. To start over on purpose, delete `copies` too.
+- A file that is damaged, empty or gone when you open it is replaced by the newest good copy, and the damaged one stays next to it as `players.db.damaged-<time>`. Without a good copy everybody starts over. When only some players' data is damaged, only they go back to the newest copy that still has theirs, or start over when none has. A player whose key was damaged too is found by their place between the others in the newest copy, so somebody you removed from that place since then can come back as well. To start over on purpose, delete `copies` too.
+- Damage that leaves something the store can still read, like another number in a save, goes unnoticed, and later copies have it too.
 - All of that goes to `onError`, an option of `openStore` that gets an `Error`. Without it, it goes to `console.error`.
 - `load` throws when the file can't be read while you run, so a game never takes a player for a new one. After `store.close()`, `load` and `save` throw too.
 
