@@ -89,6 +89,7 @@ export interface BoardSetOptions {
 interface Batch {
   id: string;
   items: Pending[];
+  due?: number;
 }
 
 interface Pending {
@@ -316,7 +317,11 @@ export class Boards {
   }
 
   async close(): Promise<void> {
-    this.closing = true;
+    if (!this.closing) {
+      this.closing = true;
+      if (this.again) this.again.due = this.next;
+      this.next = 0;
+    }
     await this.flush();
   }
 
@@ -379,7 +384,7 @@ export class Boards {
 
   private schedule(): void {
     if (this.timer || this.sending || !this.waiting()) return;
-    const wait = this.closing ? 0 : Math.max(this.urgent ? 0 : this.timing.gatherMs, this.next - Date.now());
+    const wait = Math.max(this.urgent || this.closing ? 0 : this.timing.gatherMs, this.next - Date.now());
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.send();
@@ -387,11 +392,11 @@ export class Boards {
   }
 
   private async send(): Promise<void> {
-    const batch = this.again ?? { id: randomUUID(), items: this.queue.splice(0, BATCH) };
+    const batch: Batch = this.again ?? { id: randomUUID(), items: this.queue.splice(0, BATCH) };
     this.again = null;
     if (!batch.items.length) return this.settle();
     this.sending = true;
-    this.next = Date.now() + this.timing.gapMs;
+    this.next = this.closing ? 0 : Date.now() + this.timing.gapMs;
     try {
       const body = { batch: batch.id, scores: batch.items.map((p) => ({ board: p.board, ...(p.variant ? { variant: p.variant } : {}), user: p.user, value: p.value })) };
       const r = record(await this.http.post("player", "/apps/me/scores", body));
@@ -408,6 +413,13 @@ export class Boards {
   }
 
   private retry(batch: Batch, e: WordBombError): void {
+    const { due } = batch;
+    if (due !== undefined && retryable(e)) {
+      batch.due = undefined;
+      this.again = batch;
+      this.next = Math.max(due, Date.now() + (e.retryAfterMs ?? 0));
+      return;
+    }
     const tries = (batch.items[0]?.tries ?? 0) + 1;
     for (const p of batch.items) p.tries = tries;
     if (this.closing || !retryable(e) || tries >= TRIES) {

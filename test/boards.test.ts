@@ -193,6 +193,27 @@ describe("Boards", () => {
     assert.equal(failed[0]?.code, "HTTP");
   });
 
+  it("tries a batch that waits for its retry at once when it closes, and again at its own time", async (t) => {
+    const at: number[] = [];
+    const calls = serve(t, (call) => {
+      if (at.push(performance.now()) < 3) return new Response("down", { status: 503 });
+      return Response.json({ results: (call.body as { scores: unknown[] }).scores.map(() => "saved") });
+    });
+    const failed: WordBombError[] = [];
+    const b = new Boards(new Http(fakeSession()), fakeSession(), (e) => failed.push(e), { gapMs: 60_000, gatherMs: 5, retryMs: 300 });
+    const first = b.submit("wins", ALICE, 1);
+    while (!calls.length) await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const second = b.submit("wins", BOB, 2);
+    await b.close();
+    assert.deepEqual(await Promise.all([first, second]), ["saved", "saved"]);
+    const bodies = calls.map((c) => c.body as { batch: string; scores: Array<{ value: number }> });
+    assert.deepEqual(bodies.map((x) => x.scores.map((s) => s.value)), [[1], [1], [1], [2]]);
+    assert.equal(new Set(bodies.slice(0, 3).map((x) => x.batch)).size, 1);
+    assert.ok((at[2] ?? 0) - (at[0] ?? 0) >= 290, `${at}`);
+    assert.deepEqual(failed, []);
+  });
+
   it("retries the same batch with the same id and nothing new in it", async (t) => {
     let n = 0;
     const calls = serve(t, (call) => {
