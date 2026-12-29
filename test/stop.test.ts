@@ -20,16 +20,16 @@ function run(...args: string[]): Promise<{ code: number | null; lines: string[];
 }
 
 describe("stopping a process", { concurrency: true }, () => {
-  it("sends the scores on their way, still waiting and submitted while closing, then saves once, then exits", async () => {
+  it("closes the games, sends the scores on their way, still waiting and submitted while closing, saves once, then exits", async () => {
     const { code, lines, ms } = await run("clean");
-    assert.deepEqual(lines, ["signal", "scores 1", "scores 2", "scores 3", "save"]);
+    assert.deepEqual(lines, ["signal", "games close", "scores 1", "scores 2,3", "save"]);
     assert.equal(code, 0);
     assert.ok(ms < 900, `${ms}`);
   });
 
-  it("still saves and exits within the limit when Word Bomb doesn't answer", async () => {
+  it("still closes the games, saves and exits within the limit when Word Bomb doesn't answer", async () => {
     const { code, lines, ms } = await run("silent", "1000");
-    assert.deepEqual([lines[0], lines[1]?.includes("closing the bot"), lines[2]], ["signal", true, "save"]);
+    assert.deepEqual([lines[0], lines[1], lines[2]?.includes("closing the bot"), lines[3]], ["signal", "games close", true, "save"]);
     assert.equal(code, 1);
     assert.ok(ms < 3_000, `${ms}`);
   });

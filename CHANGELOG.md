@@ -14,7 +14,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 ### Changed
 
 - `target: "local"` uploads clients to a modes Worker on `http://127.0.0.1:8791` instead of the live one. It is for Word Bomb staff only.
-- `bot.close()` sends waiting scores at once. It could take a second longer when some had just gone out. Scores your games submit in their `close` go out too, and a second call waits for the first.
+- `bot.close()` closes your games first, before it waits for any answer, and sends waiting scores at once. It could take a second longer when some had just gone out. Scores your games submit in their `close` go out too, and a second call waits for the first.
 
 ## 5.20.0 - 2026-12-28
 

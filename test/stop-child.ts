@@ -33,7 +33,10 @@ bot.stopWith(
   ms ? { ms: Number(ms) } : undefined,
 );
 
-bot["link"].on("closed", () => void bot.boards.submit("wins", ALICE, 3));
+bot["link"].on("closed", () => {
+  told("games close");
+  void bot.boards.submit("wins", ALICE, 3);
+});
 void bot.boards.submit("wins", ALICE, 1);
 if (scene === "clean") await new Promise((done) => setTimeout(done, 250));
 void bot.boards.submit("wins", ALICE, 2);

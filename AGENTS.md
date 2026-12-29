@@ -74,9 +74,9 @@ bot.stopWith(async () => {
 });
 ```
 
-`bot.stopWith(save?, { ms })` ends your process cleanly when it's told to stop, by `SIGINT`, `SIGTERM` or `SIGHUP`: Ctrl+C, pm2, Docker, systemd. It closes the bot, which sends the scores still waiting and closes your games, then runs `save` and exits. The package listens for these signals only when you call it, and a second signal doesn't cut it short.
+`bot.stopWith(save?, { ms })` ends your process cleanly when it's told to stop, by `SIGINT`, `SIGTERM` or `SIGHUP`: Ctrl+C, pm2, Docker, systemd. It closes the bot, which closes your games and sends the scores still waiting, then runs `save` and exits. The package listens for these signals only when you call it, and a second signal doesn't cut it short.
 
-- `save` runs last, so whatever your games did in their `close` is in it. It can return a promise. It runs also when closing the bot failed or took too long.
+- Your games close first and `save` runs last, so whatever your games did in their `close` is in it. It can return a promise. It runs also when closing the bot failed or took too long.
 - `ms` is the longest all of it may take: 500 to 600,000, default 1500. Closing the bot gets 80% of it. What isn't done by then is left out, `error` fires with `TIMEOUT` or with what went wrong, and the exit code is 1.
 - Keep `ms` below what your process manager waits before it kills the process: 1600 ms in pm2 unless the app sets `kill_timeout`, 10 seconds in Docker, 90 in systemd. Closing the bot takes about as long as Word Bomb needs for two answers, so the default is enough for most applications. To save a lot, or to wait for a slow answer, set `kill_timeout: 5000` in pm2 and pass `{ ms: 4500 }`.
 - Several calls, or several bots in one process, all run at the same time, and the process exits once every one is done.

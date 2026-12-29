@@ -266,10 +266,10 @@ export class WordBomb extends Emitter<BotEvents> {
 
   private async shut(): Promise<void> {
     for (const game of this.chatGames.all) game.leave();
+    this.link.close();
     await Promise.all([this.registry.leaveAll().catch(() => {}), this.boards.close()]);
     this.realtime?.close();
     this.watched.closeAll();
-    this.link.close();
     await this.boards.close();
     this.session.close();
   }
