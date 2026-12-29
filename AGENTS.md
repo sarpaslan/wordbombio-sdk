@@ -702,10 +702,10 @@ bot.stopWith(() => store.close());
 
 It needs Node 22.16 or newer. Only one process may use a file, and the folder stays out of your client folder and out of git.
 
-- `store.load(player)` returns what was saved last, or null. `store.save(player, data)` replaces it with anything JSON can hold. Both take a `HostedPlayer`, or a key of your own like `"season"` or `\`${player.userId}/moon\``. Guests have nothing to come back to: `load` returns null for them and `save` does nothing.
+- `store.load(player)` returns what was saved last, or null. `store.save(player, data)` replaces it with anything JSON can hold. Both take a `HostedPlayer`, or a key of your own, like `season`, or `<userId>/moon` for a second entry of a player. Guests have nothing to come back to: `load` returns null for them and `save` does nothing.
 - `save` returns at once. Everything saved within a second is written together, and `load` sees it right away. A killed process loses that second at most, and never leaves half a write. A process that exits by itself writes what waits.
 - A write that fails, on a full disk for example, loses nothing: it is tried again after 2 seconds, then less and less often, up to once a minute. `store.flush()` writes now and returns whether everything is on the disk.
-- `store.forget(player)` removes a player and every key under theirs, like `<userId>/moon`. The daily copies keep them until they are replaced.
+- `store.forget(player)` removes a player and every key under theirs, like that `<userId>/moon`. The daily copies keep them until they are replaced.
 - `store.expire(prefix, ms)` removes the entries whose key starts with `prefix` and that weren't saved for that long.
 - Every day (UTC) the store puts a checked copy into a `copies` folder next to the file, like `players-2026-12-29.db`, and keeps the last 7. `await store.copy()` makes today's now if there is none. They are on the same disk, so copy that folder somewhere else if you want to survive losing it. Never copy only the file itself while your process runs: the newest saves can still be in `players.db-wal`.
 - A file that is damaged, empty or gone when you open it is replaced by the newest good copy, and the damaged one stays next to it as `players.db.damaged-<time>`. Without a good copy everybody starts over. To start over on purpose, delete `copies` too.
