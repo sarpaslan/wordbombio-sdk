@@ -46,6 +46,10 @@
       "types": "./dist/store.d.ts",
       "default": "./dist/store.js"
     },
+    "./look": {
+      "types": "./dist/look.d.ts",
+      "default": "./dist/look.js"
+    },
     "./wordbomb": {
       "types": "./wordbomb.d.ts"
     },

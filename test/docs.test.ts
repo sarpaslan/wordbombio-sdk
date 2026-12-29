@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import * as sdk from "../src/index.js";
+import * as look from "../src/look/index.js";
 import * as store from "../src/store.js";
 import * as testing from "../src/testing.js";
 import * as wire from "../src/wire/index.js";
@@ -16,6 +17,7 @@ const ENTRIES: Record<string, { path: string; values: string[] }> = {
   __sdk: { path: "src/index.ts", values: Object.keys(sdk) },
   __store: { path: "src/store.ts", values: Object.keys(store) },
   __testing: { path: "src/testing.ts", values: Object.keys(testing) },
+  __look: { path: "src/look/index.ts", values: Object.keys(look) },
   __wire: { path: "src/wire/index.ts", values: Object.keys(wire) },
   __pace: { path: "src/pace/index.ts", values: Object.keys(pace) },
   __world: { path: "src/world/index.ts", values: Object.keys(world) },
@@ -37,6 +39,7 @@ const ROOTS: Record<string, string> = {
   btn: "__sdk.ButtonInteraction",
   invite: "__sdk.ChatGameInvite",
   regen: "__sdk.Regen",
+  look: "__look.Look",
   pace: "__pace.Pace",
   t: "__Either<__testing.TestGame, __testing.TestFeed>",
 };

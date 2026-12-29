@@ -6,6 +6,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ### Added
 
+- `_sdk/look.js`, `@wordbombio/sdk/look`: `createLook` for first-person games. It catches the mouse and asks again when a browser refuses, turns the view with the mouse or a finger next to a floating stick, slows down with your field of view, takes a mouse plugged in later, and lets go of everything when the page loses focus. See First-person games.
 - `_sdk/pace.js` and `@wordbombio/sdk/pace` pick the picture quality of a WebGL game: a first guess from the graphics chip, a resolution that goes down and up while people play, a hint when your game should lower its own quality, half the frames on a phone nobody touches, and a `?stats` readout. A frame rate lock like a battery saver lowers nothing. See Picture quality.
 - `bot.stopWith(save)` ends your process cleanly on Ctrl+C and when pm2, Docker or systemd stops it: it closes the bot, so waiting scores go out, runs your last save and exits, all within 1.5 seconds or the `ms` you give. See Stopping.
 - `@wordbombio/sdk/store` keeps what your players earned in a file: `openStore(path)` gives `load`, `save`, `forget`, `expire`, `flush`, `copy` and `close`. It gathers writes for a second and tries failed ones again, makes a copy every day and keeps 7, goes back to the newest good one when the file is damaged, and takes your players over from an older JSON or SQLite file. It needs Node 22.16. See Saving player data.

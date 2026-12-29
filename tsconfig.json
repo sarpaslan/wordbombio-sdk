@@ -27,6 +27,9 @@
       "@wordbombio/sdk/store": [
         "./src/store.ts"
       ],
+      "@wordbombio/sdk/look": [
+        "./src/look/index.ts"
+      ],
       "@wordbombio/sdk/testing": [
         "./src/testing.ts"
       ],
