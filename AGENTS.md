@@ -18,7 +18,7 @@ Read this file top to bottom before writing application code. Everything here is
    - It appends a pointer to this file to `AGENTS.md`.
 4. Fill in `.env`:
    - `WORDBOMB_KEY`: the key.
-   - `WORDBOMB_TARGET`: `prod` (default) or `local` (a Word Bomb game server on localhost with the live services, for Word Bomb staff).
+   - `WORDBOMB_TARGET`: `prod` (default) or `local` (a Word Bomb game server on localhost and a modes Worker on port 8791, with the other services live, for Word Bomb staff).
    - `WORDBOMB_LANGUAGE`: the language the application plays and joins rooms in, default `en-US`.
    - `WORDBOMB_WORDS` and `WORDBOMB_MCP_CHANNEL` are read by the MCP server only (see MCP server).
 5. `npm install`, then `npm start`.

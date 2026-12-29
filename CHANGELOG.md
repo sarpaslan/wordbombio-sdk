@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Changed
+
+- `target: "local"` uploads clients to a modes Worker on `http://127.0.0.1:8791` instead of the live one. It is for Word Bomb staff only.
+
 ## 5.20.0 - 2026-12-28
 
 ### Added

@@ -14,7 +14,7 @@ export const TARGETS = {
     social: "https://social.wordbomb.io",
     player: "https://player.wordbomb.io",
     ws2: "wss://ws2.wordbomb.io",
-    modes: "https://modes.wordbomb.io",
+    modes: "http://127.0.0.1:8791",
   },
   prod: {
     game: "https://io.wordbomb.io",
