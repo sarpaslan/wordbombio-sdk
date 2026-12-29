@@ -1248,7 +1248,7 @@ requestAnimationFrame(frame);
 - When the page loses focus or hides, or the mouse gets free, `look` lets go of everything held: `onup` and `onbutton` fire with `"lost"` and `true`, `input.release()` runs, and then `onclear()`, where you forget your own keys.
 - Every press on the canvas or a held button gives your page the keyboard back. `input: world.input` lets the world's inputs go together with the rest. Don't call `world.input.bind` with the same canvas, or both take its fingers. For its keys alone, bind an element that isn't in the page: `world.input.bind(document.createElement("div"))`.
 - `look.touched` is true while the player plays by touch, for showing your buttons, and `ontouch(touched)` fires when it changes: a touch makes it true, a click with a mouse false, also with a mouse plugged into a tablet later. `mouse: false` treats a mouse as a finger, to try your touch controls on a computer.
-- `look.clear()` lets go of everything, and `look.close()` also frees the mouse and removes every listener.
+- `look.clear()` lets go of everything, and `look.close()` also frees the mouse and removes every listener. After that `look.grab()` and `look.hold()` do nothing.
 - The package adds `_sdk/look.js` (about 3 KB on the wire) to your client when one of its `.js`, `.mjs` or `.html` files names `_sdk/look.js`. If you bundle your client, import `@wordbombio/sdk/look` instead, from the same package version.
 
 ### Real-time worlds

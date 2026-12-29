@@ -368,5 +368,13 @@ describe("first-person look", () => {
     p.click();
     assert.equal(p.look.yaw, 0);
     assert.equal(p.look.down(0), false);
+    p.page.lock(null);
+    p.look.grab();
+    await p.pass(50);
+    assert.equal(p.look.locked, false);
+    const pad = new EventTarget();
+    pad.addEventListener("pointerdown", (e) => p.look.hold(e as PointerEvent, "fire"));
+    p.fire(pad, "pointerdown", { pointerId: 9, pointerType: "touch" });
+    assert.deepEqual([p.look.held("fire"), p.look.touched, p.look.waiting, p.chatters.size], [false, false, false, 0]);
   });
 });

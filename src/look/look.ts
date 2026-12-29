@@ -236,12 +236,14 @@ class PageLook implements Look {
 
   hold(event: PointerEvent, name: string, options: LookHoldOptions = {}): LookFinger {
     const mouse = event.pointerType === "mouse";
-    event.preventDefault();
-    event.stopPropagation();
-    this.typing = false;
-    if (!mouse) this.touch(true);
-    this.focus();
-    keep(event.currentTarget, event.pointerId);
+    if (!this.cut.signal.aborted) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.typing = false;
+      if (!mouse) this.touch(true);
+      this.focus();
+      keep(event.currentTarget, event.pointerId);
+    }
     return this.begin(event, event.pointerId, mouse, name, false, options.looks ?? true, options.slip ?? this.slip);
   }
 
@@ -288,7 +290,7 @@ class PageLook implements Look {
   }
 
   private able(): boolean {
-    return !document.hidden && !this.typing && (this.o.able?.() ?? true);
+    return !this.cut.signal.aborted && !document.hidden && !this.typing && (this.o.able?.() ?? true);
   }
 
   private async ask(): Promise<void> {
@@ -472,6 +474,7 @@ class PageLook implements Look {
     const x = e.clientX;
     const y = e.clientY;
     const finger: Finger = { id, name, stick, mouse, x, y, startX: x, startY: y, at: e.timeStamp, last: e.timeStamp, looks: looks && !stick, moved: slip <= 0, slip };
+    if (this.cut.signal.aborted) return finger;
     this.fingers.push(finger);
     if (stick) {
       const s = this.stick;
