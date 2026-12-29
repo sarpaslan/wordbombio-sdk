@@ -19,7 +19,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
   - A page whose large WebGL canvas lost its context loads again when it doesn't handle `webglcontextlost`.
   - `devicePixelRatio` has a ceiling once your page shows a large WebGL or WebGPU canvas.
 - `fetch` with a `signal`, with a plain `Request` or inside a worker keeps your own files in the player's browser cache too. They downloaded again on every open.
-- Word Bomb may open your page before the first match, hidden, while players wait, so the match begins without a loading wait. `wb.ready` resolves then with `wb.started` false, and `start` fires when your page shows. Start music and countdowns on `start`. See Your client.
+- Word Bomb may open your page before the first match, hidden, while players wait, so the match begins without a loading wait. `wb.ready` resolves then with `wb.started` false, and `start` fires when your page shows. Until then a field you `focus()` waits for the keyboard and a `wb.playLoop` waits to play. Start music and countdowns on `start`. See Your client.
 - `target: "local"` uploads clients to a modes Worker on `http://127.0.0.1:8791` instead of the live one. It is for Word Bomb staff only.
 - `bot.close()` closes your games first, before it waits for any answer, and sends waiting scores at once. It could take a second longer when some had just gone out. Scores whose request had failed are tried at once, and once more at their own time. Scores your games submit in their `close` go out too, and a second call waits for the first.
 
