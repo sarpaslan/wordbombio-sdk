@@ -19,10 +19,10 @@ export const PREVIEW_PLAYERS: readonly { name: string; language: string; look: s
   { name: "You", language: "en-US", look: "5.2.0.1" },
   { name: "Ay\u015fe", language: "tr-TR", look: "1.3.0.0" },
   { name: "Jos\u00e9", language: "es-ES", look: "2.0.1.2" },
-  { name: "\u0110\u1ee9c", language: "vi-VN", look: "7.5.0.3" },
-  { name: "\u3055\u304f\u3089", language: "ja-JP", look: "3.1.2.0" },
-  { name: "\u041e\u043b\u044c\u0433\u0430", language: "ru-RU", look: "0.4.0.1" },
-  { name: "\u0645\u062d\u0645\u062f", language: "ar-SA", look: "6.0.3.2" },
+  { name: "\u0110\u1ee9c", language: "vi", look: "7.5.0.3" },
+  { name: "\u3055\u304f\u3089", language: "ja", look: "3.1.2.0" },
+  { name: "\u041e\u043b\u044c\u0433\u0430", language: "ru", look: "0.4.0.1" },
+  { name: "\u0645\u062d\u0645\u062f", language: "ar", look: "6.0.3.2" },
   { name: "Zo\u00eb", language: "fr-FR", look: "4.6.1.0" },
 ];
 
