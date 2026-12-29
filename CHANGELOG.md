@@ -22,7 +22,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 - You no longer take accents off before `wb.submit`. Word Bomb's server does it in the player's language.
 - Word Bomb looks after four more things in every hosted client, without an update of the package. See Your client.
   - Sound a phone call or a locked screen stopped comes back on the next tap or key, or when the page is visible again.
-  - A page that lost one of its script files loads again, twice at most.
+  - A page that lost one of its script files on the way loads again, twice at most.
   - A page whose large WebGL canvas lost its context loads again when it doesn't handle `webglcontextlost`.
   - `devicePixelRatio` has a ceiling once your page shows a large WebGL or WebGPU canvas.
 - `fetch` with a `signal`, with a plain `Request` or inside a worker keeps your own files in the player's browser cache too. They downloaded again on every open.
