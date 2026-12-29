@@ -477,9 +477,10 @@ const soundBuffer = (url) => {
   return load;
 };
 const soundFailed = (name) => (e) => console.error("wb: the sound " + name.slice(0, 200) + " didn't load", e);
+const levelKey = (music) => (music === true ? "musicVolume" : typeof music === "number" ? "masterVolume" : "volume");
 const busOf = (music) => {
   const { ctx, buses } = audio;
-  const level = music === true ? "musicVolume" : typeof music === "number" ? "masterVolume" : "volume";
+  const level = levelKey(music);
   if (!buses[level]) {
     buses[level] = ctx.createGain();
     buses[level].gain.value = wb[level];
@@ -488,42 +489,39 @@ const busOf = (music) => {
   return buses[level];
 };
 const levelIn = (volume, music) => (typeof music === "number" ? volume * music : volume);
-const fadeLevel = (level, volume, ms, from = level.gain.value) => {
-  const now = audio.ctx.currentTime;
-  level.gain.cancelScheduledValues(now);
-  level.gain.setValueAtTime(from, now);
-  if (ms > 0) level.gain.linearRampToValueAtTime(volume, now + ms / 1000);
-  else level.gain.setValueAtTime(volume, now);
-};
-const voiceOf = (buffer, volume, rate, pan, music) => {
-  const bus = busOf(music);
+const voiceOf = (buffer, volume, rate, pan, out) => {
   const node = audio.ctx.createBufferSource();
   const level = audio.ctx.createGain();
   node.buffer = buffer;
   node.playbackRate.value = rate;
-  level.gain.value = levelIn(volume, music);
+  level.gain.value = volume;
   if (pan && audio.ctx.createStereoPanner) {
     const side = audio.ctx.createStereoPanner();
     side.pan.value = pan;
     if (buffer.numberOfChannels === 1) level.gain.value *= Math.SQRT2;
-    node.connect(level).connect(side).connect(bus);
-  } else node.connect(level).connect(bus);
+    node.connect(level).connect(side).connect(out);
+  } else node.connect(level).connect(out);
   return { node, level };
 };
-const turnLoop = (loop, o) => {
-  const { level } = loop;
-  const before = level && busOf(loop.music);
+const loopLevel = ({ from, to, start, end }) => {
+  const now = audio.ctx.currentTime;
+  return now < end ? from + (to - from) * (now - start) / (end - start) : to;
+};
+const turnLoop = (loop, from, ms) => {
+  const { gain, volume, music } = loop;
+  const now = audio.ctx.currentTime;
+  const end = now + ms / 1000;
+  const to = levelIn(volume, music) * wb[levelKey(music)];
+  if (ms > 0) gain.linearRampToValueAtTime(from, now);
+  else gain.setValueAtTime(to, now);
+  if (loop.end > now) gain.cancelScheduledValues(loop.end);
+  if (ms > 0) gain.linearRampToValueAtTime(to, end);
+  Object.assign(loop, { from, to, start: now, end });
+};
+const changeLoop = (loop, o) => {
   loop.volume = o.volume ?? loop.volume;
   loop.music = o.music ?? loop.music;
-  if (!level) return;
-  const bus = busOf(loop.music);
-  let from = level.gain.value;
-  if (bus !== before) {
-    if (bus.gain.value > 0) from *= before.gain.value / bus.gain.value;
-    level.disconnect();
-    level.connect(bus);
-  }
-  fadeLevel(level, levelIn(loop.volume, loop.music), o.fade ?? 0, from);
+  if (loop.gain) turnLoop(loop, loopLevel(loop), o.fade ?? 0);
 };
 const refusal = (field, rule, code = "INVALID") => Object.assign(new Error(field + " " + rule), { name: "WordBombError", code });
 const copyOf = (data) => (data === undefined ? undefined : JSON.parse(JSON.stringify(data)));
@@ -878,7 +876,7 @@ const wb = {
       if (!soundAsks.delete(ask)) return;
       const same = voices.filter((v) => v.url === url);
       if (same.length >= 8) same[0].node.stop();
-      const { node, level } = voiceOf(buffer, o.volume ?? 1, o.rate ?? 1, o.pan, o.music);
+      const { node, level } = voiceOf(buffer, levelIn(o.volume ?? 1, o.music), o.rate ?? 1, o.pan, busOf(o.music));
       const voice = { url, node, level };
       voices.push(voice);
       node.onended = () => voices.splice(voices.indexOf(voice), 1);
@@ -893,8 +891,10 @@ const wb = {
     const url = soundUrl(name);
     for (const ask of soundAsks) if (ask.url === url) soundAsks.delete(ask);
     for (const { node, level } of voices.filter((v) => v.url === url)) {
-      fadeLevel(level, 0, 20);
-      node.stop(audio.ctx.currentTime + 0.02);
+      const now = audio.ctx.currentTime;
+      level.gain.setValueAtTime(level.gain.value, now);
+      level.gain.linearRampToValueAtTime(0, now + 0.02);
+      node.stop(now + 0.02);
     }
   },
   playLoop(name, options) {
@@ -904,15 +904,17 @@ const wb = {
     const url = soundUrl(name);
     const playing = loops.get(url);
     if (playing) {
-      if (o.volume !== undefined || o.music !== undefined) turnLoop(playing, o);
+      if (o.volume !== undefined || o.music !== undefined) changeLoop(playing, o);
       return;
     }
     if (loops.size >= 8) return;
-    const loop = { node: null, level: null, volume: o.volume ?? 1, music: o.music };
+    const loop = { node: null, gain: null, volume: o.volume ?? 1, music: o.music, from: 0, to: 0, start: 0, end: 0 };
     loops.set(url, loop);
     soundBuffer(url).then((buffer) => {
       if (loops.get(url) !== loop) return;
-      Object.assign(loop, voiceOf(buffer, loop.volume, 1, 0, loop.music));
+      const { node, level } = voiceOf(buffer, 0, 1, 0, audio.ctx.destination);
+      Object.assign(loop, { node, gain: level.gain });
+      turnLoop(loop, 0, 0);
       loop.node.loop = true;
       const end = Math.min(o.end ?? buffer.duration, buffer.duration);
       if (end > (o.start ?? 0)) {
