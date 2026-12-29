@@ -35,6 +35,9 @@
       ],
       "@wordbombio/sdk/wire": [
         "./src/wire/index.ts"
+      ],
+      "@wordbombio/sdk/pace": [
+        "./src/pace/index.ts"
       ]
     }
   },

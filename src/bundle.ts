@@ -24,7 +24,7 @@ const SDK_DIR = "_sdk";
 const WORLD_FILE = `${SDK_DIR}/world.js`;
 const CODE = /\.(?:m?js|html)$/;
 
-export const PAGE_FILES = ["wire.js"] as const;
+export const PAGE_FILES = ["wire.js", "pace.js"] as const;
 
 export type PageFile = (typeof PAGE_FILES)[number];
 

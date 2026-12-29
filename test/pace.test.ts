@@ -1,0 +1,253 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+import { createPace, guess, type Pace, type PaceOptions } from "../src/pace/index.js";
+
+const recorded = JSON.parse(readFileSync(new URL("./pace-frames.json", import.meta.url), "utf8")) as { hz: number; boot: number[]; gpu: number[]; cpu: number[] };
+
+const page = new EventTarget();
+Object.assign(globalThis, { devicePixelRatio: 1, addEventListener: page.addEventListener.bind(page), location: { search: "" } });
+
+type Load = (scale: number, tier: number) => number;
+
+interface Device {
+  hz?: number;
+  lock?: (seconds: number) => number;
+  gpu?: Load;
+  cpu?: Load;
+  queue?: number;
+  uneven?: number;
+  options?: PaceOptions;
+  follow?: boolean;
+}
+
+function device({ hz = 60, lock = () => 0, gpu = () => 2, cpu = () => 1, queue = 2, uneven = 0, options = {}, follow = true }: Device = {}) {
+  const pace = createPace({ phone: false, tier: 2, ...options });
+  const done: number[] = [];
+  const scales: number[] = [];
+  const tiers: number[] = [];
+  let now = 5000;
+  let free = 0;
+  let seed = 7;
+  const about = () => 1 + uneven * ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648 - 0.5);
+  function run(seconds: number, before: (now: number) => void = () => {}) {
+    const until = now + seconds * 1000;
+    let drawn = 0;
+    let low = 0;
+    while (now < until) {
+      before(now);
+      let end = now + 0.1;
+      if (!pace.skip(now)) {
+        drawn++;
+        if (pace.frame(now)) scales.push(pace.scale);
+        if (follow && pace.wants !== pace.tier) {
+          tiers.push(pace.wants);
+          pace.grade(pace.wants);
+        }
+        end = now + cpu(pace.scale, pace.tier) * about();
+        free = Math.max(free, end) + gpu(pace.scale, pace.tier) * about();
+        done.push(free);
+      }
+      const beat = Math.max(1000 / hz, lock((now - 5000) / 1000));
+      let next = now + beat;
+      while (next < Math.max(end, done.length < queue ? 0 : (done[done.length - queue] ?? 0))) next += beat;
+      if (pace.scale < (options.scale ?? 1)) low += next - now;
+      now = next;
+    }
+    return { fps: drawn / seconds, low: low / 1000 };
+  }
+  return { pace, run, scales, tiers };
+}
+
+function replay(pace: Pace, beats: readonly number[]): number[] {
+  const scales: number[] = [];
+  let now = 5000;
+  let skipped = false;
+  for (const beat of beats) {
+    now += ((skipped ? 1 : beat) * 1000) / recorded.hz;
+    skipped = pace.skip(now);
+    if (!skipped && pace.frame(now)) scales.push(pace.scale);
+  }
+  return scales;
+}
+
+const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 0.6, `${a} is not ${b}`);
+
+describe("the picture's resolution", () => {
+  it("climbs to full on a device that keeps up, at 60 and at 120, and stays there", () => {
+    for (const hz of [60, 120]) {
+      const { pace, run, scales, tiers } = device({ hz, options: { scale: 0.7 } });
+      near(run(120).fps, hz);
+      assert.equal(pace.scale, 1);
+      assert.deepEqual(tiers, []);
+      assert.ok(scales.every((scale, i) => scale > (scales[i - 1] ?? 0.7)));
+    }
+  });
+
+  it("is never lowered by a frame rate lock, from the start or later, and the tier neither", () => {
+    for (const ms of [1000 / 30, 25, 50]) {
+      for (const from of [0, 41.3]) {
+        for (const uneven of [0, 0.6]) {
+          const { pace, run, scales, tiers } = device({ lock: (seconds) => (seconds >= from ? ms : 0), cpu: () => 12, uneven });
+          run(400);
+          assert.deepEqual([scales, tiers, pace.scale], [[], [], 1], `${ms} ms from ${from}`);
+          near(pace.lock, ms);
+        }
+      }
+    }
+  });
+
+  it("knows when a lock ends, and that a locked device can still be too slow", () => {
+    const freed = device({ lock: (seconds) => (seconds < 60 ? 1000 / 30 : 0) });
+    freed.run(50);
+    near(freed.pace.lock, 1000 / 30);
+    freed.run(20);
+    assert.equal(freed.pace.lock, 0);
+    const slow = device({ lock: () => 1000 / 30, gpu: (scale) => 60 * scale * scale, queue: 1 });
+    slow.run(60);
+    assert.ok(slow.run(20).fps > 29);
+    assert.ok(slow.pace.scale < 0.8);
+  });
+
+  it("goes down until a slow graphics chip keeps up, then stays about there", () => {
+    for (const queue of [1, 2]) {
+      for (const [ms, fps] of [[30, 45], [60, 45], [200, 14]] as const) {
+        const { pace, run, scales } = device({ gpu: (scale) => ms * scale * scale, queue, follow: false });
+        const before = run(3).fps;
+        run(60);
+        const settled = scales.length;
+        const after = run(300).fps;
+        assert.ok(after > fps && after > before, `${ms} ms: ${before} to ${after}`);
+        assert.ok(pace.scale >= 0.5 && pace.scale < 1);
+        assert.ok(scales.length - settled <= 6, `${scales.length - settled} changes in five minutes`);
+      }
+    }
+  });
+
+  it("goes back to full when that doesn't help, and tries less and less often", () => {
+    const { pace, run, scales } = device({ cpu: () => 25, options: { tier: 0 } });
+    assert.ok(run(12).low < 8);
+    assert.equal(pace.scale, 1);
+    run(600);
+    assert.ok(scales.length <= 12, `${scales.length} changes`);
+    assert.equal(pace.scale, 1);
+  });
+
+  it("reaches a device that draws five frames a second within ten seconds", () => {
+    const { pace, run } = device({ gpu: (scale) => 200 * scale * scale, options: { tier: 0 } });
+    run(10);
+    assert.equal(pace.scale, 0.5);
+  });
+
+  it("ignores spikes, a hidden tab and a pause", () => {
+    const { pace, run, scales } = device();
+    run(20);
+    let now = 1e6;
+    for (let i = 0; i < 4000; i++) {
+      now += i % 9 === 0 ? 180 : i % 700 === 0 ? 40_000 : 1000 / 60;
+      if (!pace.skip(now)) pace.frame(now);
+    }
+    pace.rest(3000);
+    for (let i = 0; i < 28; i++) {
+      now += 100;
+      if (!pace.skip(now)) pace.frame(now);
+    }
+    assert.deepEqual([scales, pace.scale, pace.wants], [[], 1, 2]);
+  });
+
+  it("keeps its picture through a recorded loading, and goes down on recorded slow frames", () => {
+    assert.deepEqual(replay(createPace({ phone: false }), recorded.boot), []);
+    for (const slow of [recorded.gpu, recorded.cpu]) assert.deepEqual(replay(createPace({ phone: false }), [...slow, ...slow]).slice(0, 1), [0.76]);
+  });
+});
+
+describe("the tier a pace wants", () => {
+  it("goes down when resolution isn't enough, and stays down when that helps", () => {
+    const { pace, run, tiers } = device({ cpu: (_, tier) => (tier === 2 ? 40 : 10) });
+    run(50);
+    assert.deepEqual(tiers, [1]);
+    assert.equal(pace.scale, 1);
+    near(run(10).fps, 60);
+  });
+
+  it("comes back when no tier helps", () => {
+    const { pace, run, tiers } = device({ cpu: () => 40 });
+    run(900);
+    assert.deepEqual(tiers.slice(0, 3), [1, 0, 2]);
+    assert.ok(tiers.length <= 6, `${tiers.length} changes`);
+    assert.equal(pace.scale, 1);
+  });
+
+  it("goes up again after a slow spell, and waits longer each time that was too early", () => {
+    let slow = true;
+    const passed = device({ cpu: (_, tier) => (slow && tier === 2 ? 40 : 10) });
+    passed.run(50);
+    slow = false;
+    passed.run(80);
+    assert.equal(passed.pace.tier, 2);
+    const never = device({ cpu: (_, tier) => (tier === 2 ? 40 : 10) });
+    never.run(3600);
+    assert.equal(never.pace.tier, 1);
+    assert.ok(never.tiers.length <= 9, `${never.tiers.length} changes in an hour`);
+  });
+
+  it("keeps the scale that helped when it moves a tier, and starts over with a tier the game picks", () => {
+    const { pace, run, tiers } = device({ gpu: (scale, tier) => (tier + 1) * 80 * scale * scale, options: { scale: 0.9 } });
+    run(12);
+    assert.deepEqual([tiers, pace.tier, pace.scale], [[1], 1, 0.5]);
+    pace.grade(0);
+    assert.deepEqual([pace.tier, pace.wants, pace.scale], [0, 0, 0.9]);
+  });
+
+  it("steps through levels alone when the resolution is fixed", () => {
+    const levels = { least: 1, tired: 20, climb: 12_000 };
+    const slow = device({ gpu: (_, tier) => [8, 14, 30][tier] ?? 0, queue: 1, options: levels });
+    slow.run(8);
+    assert.deepEqual([slow.tiers, slow.scales], [[1], []]);
+    const locked = device({ lock: () => 1000 / 30, options: levels });
+    locked.run(180);
+    assert.deepEqual(locked.tiers, []);
+  });
+});
+
+describe("drawing less on a phone", () => {
+  const touch = () => page.dispatchEvent(new Event("pointermove"));
+
+  it("draws at 60 on a faster screen and at 30 when nobody plays, without lowering anything", () => {
+    for (const [hz, full, calm] of [[60, 60, 30], [90, 90, 30], [120, 60, 30]] as const) {
+      let wait = 45_000;
+      const { pace, run, scales, tiers } = device({ hz, options: { phone: true, idle: () => wait } });
+      near(run(4, touch).fps, full);
+      wait = 700;
+      run(1);
+      assert.equal(pace.quiet, true);
+      near(run(120).fps, calm);
+      near(run(4, touch).fps, full);
+      wait = Infinity;
+      near(run(60).fps, full);
+      assert.deepEqual([scales, tiers], [[], []]);
+    }
+  });
+
+  it("leaves a computer alone", () => {
+    near(device({ hz: 144, options: { phone: false, idle: () => 0 } }).run(10).fps, 144);
+  });
+});
+
+describe("guess", () => {
+  it("rates graphics chips and takes a game's own scales", () => {
+    Object.assign(globalThis, { matchMedia: () => ({ matches: true }) });
+    const chip = (name: string, scales?: number[]) => {
+      const gl = { RENDERER: 1, getExtension: () => null, getParameter: () => name } as unknown as WebGL2RenderingContext;
+      const { tier, scale } = guess({ gl, scales });
+      return [tier, scale];
+    };
+    assert.deepEqual(chip("ANGLE (Intel, Intel(R) UHD Graphics 600 Direct3D11)"), [0, 0.85]);
+    assert.deepEqual(chip("ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11)"), [1, 0.85]);
+    assert.deepEqual(chip("Adreno (TM) 506"), [0, 0.7]);
+    assert.deepEqual(chip("Adreno (TM) 750"), [1, 0.9]);
+    assert.deepEqual(chip("Mali-G52"), [0, 0.85]);
+    assert.deepEqual(chip("Mali-G710"), [1, 0.85]);
+    assert.deepEqual(chip("Adreno (TM) 506", [0.6, 0.8, 1, 1, 1]), [0, 0.8]);
+  });
+});

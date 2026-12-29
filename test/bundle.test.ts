@@ -91,7 +91,7 @@ describe("client bundles", () => {
     await assert.rejects(packBundle(await folder(t, files)), /321 files in .*limit is 300\. Most are in img\/blocks \(200\), sounds \(120\), the top folder \(1\)$/);
   });
 
-  it("adds _sdk/wire.js only when a page's code names it", async (t) => {
+  it("adds _sdk/wire.js and _sdk/pace.js only when a page's code names them", async (t) => {
     const wire = async () => new Uint8Array([1]);
     const names = async (files: Record<string, string>, extra: Array<{ p: string; data: Uint8Array }> = []) => (await sdkFiles(await folder(t, files), extra, null, wire)).map((f) => f.p);
     const code = 'import { createWire } from "./_sdk/wire.js";';
@@ -100,6 +100,9 @@ describe("client bundles", () => {
     assert.deepEqual(await names({ "index.html": "", "lib/net.js": code }), ["_sdk/wire.js"]);
     assert.deepEqual(await names({ "index.html": "" }, [{ p: "lib/net.js", data: new TextEncoder().encode(code) }]), ["_sdk/wire.js"]);
     assert.deepEqual(await names({ "index.html": code, "_sdk/wire.js": "" }), [], "a client's own file stays");
+    const more = 'import { guess } from "./_sdk/pace.js";';
+    assert.deepEqual(await names({ "index.html": "", "main.js": more }), ["_sdk/pace.js"]);
+    assert.deepEqual(await names({ "index.html": code, "main.js": more }), ["_sdk/wire.js", "_sdk/pace.js"]);
   });
 
   it("adds the world library as _sdk/world.js and refuses a client folder with its own _sdk", async (t) => {

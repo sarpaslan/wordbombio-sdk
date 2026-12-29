@@ -1142,6 +1142,59 @@ Input data players send passes the chat filter before it reaches your game. Your
 
 Complete modes built this way, one repo each: [Meteor Shower](https://github.com/sarpaslan/wordbombio-meteor-shower) (real-time canvas co-op, with prediction), [Imposter](https://github.com/sarpaslan/wordbombio-imposter) (hidden roles with private views) and [Letter Planet](https://github.com/sarpaslan/wordbombio-letter-planet) (a 3D planet in WebGL).
 
+### Picture quality
+
+A game that draws with WebGL pays for every pixel, and a phone has up to nine of them for each CSS pixel. `_sdk/pace.js` picks how many to draw for the player's device, lowers and raises that while they play, and draws less often on a phone nobody is playing on.
+
+```js
+import { createPace, guess, readout } from "./_sdk/pace.js";
+
+const canvas = document.querySelector("canvas");
+const pace = createPace({ ...guess(), idle: () => (menu.open ? 700 : 45_000) });
+const gl = canvas.getContext("webgl2", { antialias: pace.tier > 1 });
+const stats = readout(gl, pace);
+let resized = true;
+
+function resize() {
+  resized = false;
+  const [w, h] = pace.size(canvas.clientWidth, canvas.clientHeight);
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+}
+
+new ResizeObserver(() => (resized = true)).observe(canvas);
+requestAnimationFrame(function frame(now) {
+  requestAnimationFrame(frame);
+  if (pace.skip(now)) return;
+  if (pace.frame(now) || resized) resize();
+  draw(now);
+  stats?.frame(now);
+});
+```
+
+- `guess()` reads the name of the graphics chip and returns `{ tier, scale, name }`: `tier` 0 is a weak device, 1 a middle one, 2 a strong one, and `scale` is the share of the resolution to start with. `guess({ gl })` uses your context instead of making one for a moment, and `guess({ scales })` takes your own five scales, from software drawing to a strong chip (`[0.55, 0.7, 0.85, 0.9, 1]`). `?tier=0` and `?scale=0.5` in the page's address win over the guess, to try a weak device.
+- `pace.size(width, height)` turns CSS pixels into the size to draw at, `[w, h]`. It returns the same array every time, so read it at once. `pace.ratio` is the pixel ratio of the last call.
+- `pace.skip(now)` comes first in every `requestAnimationFrame`, with its time. When it returns true, draw nothing in this one. A phone with a faster screen draws 60 times a second, and half as often once nobody has touched it for as long as `idle` says. Return `Infinity` from `idle` while a gamepad plays or a scene must stay smooth, and call `pace.wake()` when something else than the player's input should end the rest. A computer never rests.
+- `pace.frame(now)` measures the frames you draw. It returns true when the resolution changed, so resize then. It goes down when frames take longer than `slow`, and up again after 6.5 good seconds. When a lower resolution doesn't make frames faster it goes back, and waits longer before the next try.
+- A frame rate that is locked, by a battery saver for example, never lowers anything. To tell it from a slow device `skip` drops three single frames: a slow device is faster without them, a locked one isn't. So call `skip` before every `frame`, or a device that is steady at 30 counts as locked. `pace.lock` is the time of a locked frame in milliseconds, or 0.
+- `pace.wants` is the tier the game should run at. It drops below `pace.tier` when a lower resolution isn't enough or doesn't help, and rises again after `climb` good milliseconds, or at once when no lower tier helped. It never goes above the tier you started with. Change your shadows, view distance and particles when it suits the game, then call `pace.grade(tier)` and resize. A game without tiers of its own can leave it alone. When players pick a quality themselves, call `pace.grade` with it and ignore `wants` until they pick automatic again.
+- `pace.grade(tier, settle)` measures nothing for `settle` milliseconds (4000) while the new tier loads. `pace.rest(ms)` does the same after a loading screen or a big change of scene.
+- `readout(gl, pace, () => "your own text")` shows frame time, script time, size, tier, draw calls and triangles when the page's address has `?stats`, else it is null. Call its `frame(now)` after drawing. `ms`, `work`, `draws` and `tris` hold the numbers of the last half second.
+
+| Option of `createPace` | Default | What it does |
+|---|---|---|
+| `tier`, `scale` | 1, 1 | Where to start, usually from `guess()` |
+| `pixels` | `[620_000, 1_250_000, 2_500_000]` | The most pixels to draw, for each tier |
+| `sharp` | `[1.5, 1.6, 2]` | The highest pixel ratio, for each tier |
+| `least` | 0.5 | The lowest scale. With 1 the resolution stays, and only `wants` moves |
+| `slow` | 20 | Milliseconds a frame may take before the resolution goes down |
+| `tired` | 28 | Milliseconds a frame may take before `wants` goes down |
+| `climb` | 60000 | Good milliseconds before `wants` goes up again |
+| `idle` | `() => 45_000` | How many milliseconds without input before a phone rests |
+| `phone` | touch screens | False leaves out everything about phones |
+
+The package adds the file (about 3 KB on the wire) to your client when one of its `.js`, `.mjs` or `.html` files names `_sdk/pace.js`. If you bundle your client, import `@wordbombio/sdk/pace` instead.
+
 ### Real-time worlds
 
 A mode with `world` gives every game a real-time world where players move with no delay on their own screen: see Real-time multiplayer below.
@@ -1782,4 +1835,4 @@ An agent loop that works: call `status`, then `events` with `wait_seconds: 30`, 
 
 Values: `WordBomb`, `WordBombError`, `WordList`, `solves`, `MODES`, `modeName`, `COSMETIC_KINDS`, `CHAT_GAME_KINDS`, `avatarUrl`, `VERSION`.
 
-Everything else is a type. The objects you reach through `bot` (`GameRoom`, `WatchedRoom`, `HostedGame`, `Rooms`, `Commands`, `Users`, `Dms`, `Friends`, `Comments`, `OwnProfile`, `Notifications`, `Matches`, `Leaderboards`, `Boards`, `Clans`, `Cosmetics`, `Words`, `ChatGames`, `ChatGame`, `Autoplayer`, `ImageSlot`) are exported as types only and have no public constructors. Payload and option types include `Room`, `Player`, `Turn`, `SubmitOutcome`, `PlayOptions`, `Typing`, `AutoplayOptions`, `Friend`, `BotEvents`, `ConnectOptions`, `StopOptions`, `CommandDef`, `CommandInteraction`, `ButtonInteraction`, `BotEmbed`, `BotSelect`, `MessageInput`, `BotReply`, `DirectMessage`, `Profile`, `ProfilePage`, `Match`, `MatchSummary`, `LeaderboardRow`, `Board`, `BoardDef`, `BoardVariant`, `BoardFormat`, `BoardOrder`, `BoardKeep`, `BoardPeriod`, `BoardPlayer`, `BoardSubmitOptions`, `BoardResult`, `BoardQuery`, `BoardRankQuery`, `BoardPage`, `BoardEntry`, `BoardRank`, `Clan`, `ChatGameState`, `ChatGameAction`, `ModeDef`, `ModeHandler`, `HostedPlayer`, `HostedGameEvents`, `HostedSubmit`, `HostedBytes`, `HostedOptionsChange`, `HostedLanguagesChange`, `MatchResult`, `OptionDefs`, `OptionDef`, `OptionChoice`, `OptionLabel`, `OptionValues`, `EmitOptions`, `HostedWire`, `GameWire`, `WireMessage`, `WireSend`, `PromptFeeder`, `PromptAsk`, `FedPrompt`, `FedSyllable`, `FedQuestion`, `FeedMatch`, `LanguageDef`, `LetterCase`, `WordCheck`, `WordChecker`, `SyllableQuery`, `SyllableRoll`, `WordRange`, `PoolQuery`, `SyllablePool`, `AnchorQuery`, `AnchorRoll`, `PickQuery`, `CountQuery`, `WordsInfo`, `WorldDef`, `HostWorld` and `ErrorCode`. The game client's runtime types are a separate entry, `@wordbombio/sdk/wordbomb` (see Your client), so is the world library, `@wordbombio/sdk/world` (see Real-time multiplayer), so is the player store, `@wordbombio/sdk/store` with `openStore` and the types `Store`, `StoreOptions`, `StoreSource` and `StorePlayer` (see Saving player data), so is the page's wire, `@wordbombio/sdk/wire` with `createWire` and the types `Wire`, `WireOptions` and `WireSendOptions` (see Messages that arrive), and so is the testing kit, `@wordbombio/sdk/testing`, with the values `createTestGame`, `createTestFeed` and `createTestWords` and the types `TestGame`, `TestGameOptions`, `TestFeed`, `TestFeedOptions`, `TestPlayer`, `TestEvent`, `TestResult`, `TestSubmit`, `TestWords`, `TestWordsOptions`, `TestWordsCall`, `TestPage` and `TestWorldClient` (see Testing a mode).
+Everything else is a type. The objects you reach through `bot` (`GameRoom`, `WatchedRoom`, `HostedGame`, `Rooms`, `Commands`, `Users`, `Dms`, `Friends`, `Comments`, `OwnProfile`, `Notifications`, `Matches`, `Leaderboards`, `Boards`, `Clans`, `Cosmetics`, `Words`, `ChatGames`, `ChatGame`, `Autoplayer`, `ImageSlot`) are exported as types only and have no public constructors. Payload and option types include `Room`, `Player`, `Turn`, `SubmitOutcome`, `PlayOptions`, `Typing`, `AutoplayOptions`, `Friend`, `BotEvents`, `ConnectOptions`, `StopOptions`, `CommandDef`, `CommandInteraction`, `ButtonInteraction`, `BotEmbed`, `BotSelect`, `MessageInput`, `BotReply`, `DirectMessage`, `Profile`, `ProfilePage`, `Match`, `MatchSummary`, `LeaderboardRow`, `Board`, `BoardDef`, `BoardVariant`, `BoardFormat`, `BoardOrder`, `BoardKeep`, `BoardPeriod`, `BoardPlayer`, `BoardSubmitOptions`, `BoardResult`, `BoardQuery`, `BoardRankQuery`, `BoardPage`, `BoardEntry`, `BoardRank`, `Clan`, `ChatGameState`, `ChatGameAction`, `ModeDef`, `ModeHandler`, `HostedPlayer`, `HostedGameEvents`, `HostedSubmit`, `HostedBytes`, `HostedOptionsChange`, `HostedLanguagesChange`, `MatchResult`, `OptionDefs`, `OptionDef`, `OptionChoice`, `OptionLabel`, `OptionValues`, `EmitOptions`, `HostedWire`, `GameWire`, `WireMessage`, `WireSend`, `PromptFeeder`, `PromptAsk`, `FedPrompt`, `FedSyllable`, `FedQuestion`, `FeedMatch`, `LanguageDef`, `LetterCase`, `WordCheck`, `WordChecker`, `SyllableQuery`, `SyllableRoll`, `WordRange`, `PoolQuery`, `SyllablePool`, `AnchorQuery`, `AnchorRoll`, `PickQuery`, `CountQuery`, `WordsInfo`, `WorldDef`, `HostWorld` and `ErrorCode`. The game client's runtime types are a separate entry, `@wordbombio/sdk/wordbomb` (see Your client), so is the world library, `@wordbombio/sdk/world` (see Real-time multiplayer), so is the player store, `@wordbombio/sdk/store` with `openStore` and the types `Store`, `StoreOptions`, `StoreSource` and `StorePlayer` (see Saving player data), so is the page's wire, `@wordbombio/sdk/wire` with `createWire` and the types `Wire`, `WireOptions` and `WireSendOptions` (see Messages that arrive), so is the picture quality, `@wordbombio/sdk/pace` with `createPace`, `guess` and `readout` and the types `Pace`, `PaceOptions`, `Guess`, `GuessOptions` and `Readout` (see Picture quality), and so is the testing kit, `@wordbombio/sdk/testing`, with the values `createTestGame`, `createTestFeed` and `createTestWords` and the types `TestGame`, `TestGameOptions`, `TestFeed`, `TestFeedOptions`, `TestPlayer`, `TestEvent`, `TestResult`, `TestSubmit`, `TestWords`, `TestWordsOptions`, `TestWordsCall`, `TestPage` and `TestWorldClient` (see Testing a mode).

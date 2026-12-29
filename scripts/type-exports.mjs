@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 const dist = new URL("../dist-next/", import.meta.url);
 const lists = /^export \{ (.+) \}( from '[^']+')?;$/gm;
 
-for (const entry of ["index", "testing", "store", "world", "wire"]) {
+for (const entry of ["index", "testing", "store", "world", "wire", "pace"]) {
   const file = new URL(`${entry}.d.ts`, dist);
   const values = new Set(Object.keys(await import(new URL(`${entry}.js`, dist).href)));
   const dts = await readFile(file, "utf8");

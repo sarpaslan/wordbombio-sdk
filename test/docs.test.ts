@@ -7,6 +7,7 @@ import * as sdk from "../src/index.js";
 import * as store from "../src/store.js";
 import * as testing from "../src/testing.js";
 import * as wire from "../src/wire/index.js";
+import * as pace from "../src/pace/index.js";
 import * as world from "../src/world/index.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url)).replace(/\\/g, "/");
@@ -16,6 +17,7 @@ const ENTRIES: Record<string, { path: string; values: string[] }> = {
   __store: { path: "src/store.ts", values: Object.keys(store) },
   __testing: { path: "src/testing.ts", values: Object.keys(testing) },
   __wire: { path: "src/wire/index.ts", values: Object.keys(wire) },
+  __pace: { path: "src/pace/index.ts", values: Object.keys(pace) },
   __world: { path: "src/world/index.ts", values: Object.keys(world) },
 };
 const FREE = new Set([2304, 2552, 2582, 2593, 18004]);
@@ -35,6 +37,7 @@ const ROOTS: Record<string, string> = {
   btn: "__sdk.ButtonInteraction",
   invite: "__sdk.ChatGameInvite",
   regen: "__sdk.Regen",
+  pace: "__pace.Pace",
   t: "__Either<__testing.TestGame, __testing.TestFeed>",
 };
 const CODE_ROOTS: Record<string, string> = { ...ROOTS, room: "__sdk.GameRoom", game: "__sdk.HostedGame" };

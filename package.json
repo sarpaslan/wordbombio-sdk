@@ -38,6 +38,10 @@
       "types": "./dist/wire.d.ts",
       "default": "./dist/wire.js"
     },
+    "./pace": {
+      "types": "./dist/pace.d.ts",
+      "default": "./dist/pace.js"
+    },
     "./store": {
       "types": "./dist/store.d.ts",
       "default": "./dist/store.js"

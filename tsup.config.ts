@@ -11,8 +11,8 @@ export default defineConfig([
     target: "node22",
     removeNodeProtocol: false,
     splitting: true,
-    clean: ["!world.js", "!worldpage.js", "!wire.js"],
-    dts: { entry: { index: "src/index.ts", testing: "src/testing.ts", store: "src/store.ts", world: "src/world/index.ts", wire: "src/wire/index.ts" } },
+    clean: ["!world.js", "!worldpage.js", "!wire.js", "!pace.js"],
+    dts: { entry: { index: "src/index.ts", testing: "src/testing.ts", store: "src/store.ts", world: "src/world/index.ts", wire: "src/wire/index.ts", pace: "src/pace/index.ts" } },
     define,
   },
   {
@@ -27,7 +27,7 @@ export default defineConfig([
     define,
   },
   {
-    entry: { worldpage: "src/world/page.ts", wire: "src/wire/index.ts" },
+    entry: { worldpage: "src/world/page.ts", wire: "src/wire/index.ts", pace: "src/pace/index.ts" },
     outDir: "dist-next",
     format: "esm",
     platform: "neutral",
