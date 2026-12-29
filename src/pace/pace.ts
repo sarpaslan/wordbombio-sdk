@@ -85,6 +85,7 @@ export function createPace(options: PaceOptions = {}): Pace {
   const phone = options.phone ?? matchMedia("(pointer:coarse)").matches;
   const most = max(1, first);
   const patience = first > least ? 3 : 1;
+  const even = max(slow, SLOW);
   const gaps = new Float32Array(FRAMES);
   const box: [number, number] = [1, 1];
   const last = { asked: -Infinity, drawn: -Infinity, tuned: -Infinity, touched: 0, quiet: 0, span: 0 };
@@ -105,6 +106,7 @@ export function createPace(options: PaceOptions = {}): Pace {
   let wait = START;
   let lock = 0;
   let proof = Infinity;
+  let slowest = 0;
   let proven = 0;
   let spent = 0;
   let swift = 0;
@@ -136,7 +138,8 @@ export function createPace(options: PaceOptions = {}): Pace {
   if (phone) listen();
 
   const line = (limit: number): number => (lock ? (limit * lock) / BEAT : limit);
-  const good = (): number => line(lock ? max(slow, SLOW) : slow);
+  const good = (): number => line(lock ? even : slow);
+  const over = (): number => min(lock * ENDED, even);
 
   function clear(): void {
     n = probes = last.span = 0;
@@ -151,6 +154,7 @@ export function createPace(options: PaceOptions = {}): Pace {
       if (missed) {
         missed = false;
         proof = min(proof, gap);
+        slowest = max(slowest, gap);
         probes--;
         hold = BETWEEN;
       } else if (--hold < 0) return (missed = true);
@@ -188,6 +192,7 @@ export function createPace(options: PaceOptions = {}): Pace {
       doubt = false;
       proven = now;
       spent = ms;
+      if (slowest < over()) lock = 0;
       if (proof < ms * FASTER) return lower(now);
       lock = ms;
       swift = proof;
@@ -209,7 +214,7 @@ export function createPace(options: PaceOptions = {}): Pace {
     mean = sum / n;
     n = last.span = 0;
     const quick = gaps[QUICK] ?? 0;
-    if (lock && quick < swift * ENDED) lock = 0;
+    if (lock && (quick < swift * ENDED || ms < over())) lock = 0;
     const fine = ms <= good();
     if (from >= 0 && !why && judge(now)) return false;
     if (down) {
@@ -230,6 +235,7 @@ export function createPace(options: PaceOptions = {}): Pace {
     if (!skips) return false;
     doubt = true;
     proof = quick;
+    slowest = 0;
     probes = PROBES;
     hold = BETWEEN;
     return false;

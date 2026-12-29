@@ -104,6 +104,13 @@ describe("the picture's resolution", () => {
     near(freed.pace.lock, 1000 / 30);
     freed.run(20);
     assert.equal(freed.pace.lock, 0);
+    let gpu = 2;
+    const uneven = device({ lock: (seconds) => (seconds < 60 ? 1000 / 30 : 0), gpu: (scale) => gpu * scale * scale, uneven: 0.6, queue: 1 });
+    uneven.run(60);
+    gpu = 18;
+    uneven.run(60);
+    assert.equal(uneven.pace.lock, 0);
+    assert.ok(uneven.run(60).fps > 45);
     const slow = device({ lock: () => 1000 / 30, gpu: (scale) => 60 * scale * scale, queue: 1 });
     slow.run(60);
     assert.ok(slow.run(20).fps > 29);
@@ -118,6 +125,39 @@ describe("the picture's resolution", () => {
       run(40);
       assert.deepEqual([pace.lock, pace.scale], [0, 1]);
     }
+  });
+
+  it("doesn't go on believing in a lock that started right after fast frames, however they fall", () => {
+    for (const hz of [45, 48]) {
+      for (let frames = 0; frames < 40; frames += 3) {
+        const from = 6.4 + frames / 60;
+        const { pace, run } = device({ lock: (seconds) => (seconds < 5 || seconds > from + 60 ? 0 : seconds < 6.4 ? 1000 / 30 : seconds < from ? 0 : 1000 / hz), options: { scale: 0.85 } });
+        run(from + 40);
+        near(pace.lock, 1000 / hz);
+        run(60);
+        assert.deepEqual([pace.lock, pace.scale], [0, 1], `${hz}, ${frames} frames`);
+      }
+    }
+  });
+
+  it("lowers the tier of a device that gets slow at the moment its lock ends", () => {
+    for (const hz of [40, 45, 48]) {
+      let heavy = false;
+      const { pace, run } = device({ lock: (seconds) => (seconds < 60 ? 1000 / hz : 0), cpu: (_, tier) => (heavy ? (tier === 2 ? 24 : 12) : 3) });
+      run(60);
+      near(pace.lock, 1000 / hz);
+      heavy = true;
+      run(60);
+      assert.deepEqual([pace.lock, pace.tier], [0, 1], `${hz}`);
+      near(run(10).fps, 60);
+    }
+  });
+
+  it("checks a lock no more often when its frames take turns between two lengths", () => {
+    let i = 0;
+    const { run, scales, tiers } = device({ hz: 144, lock: () => ((++i % 5 === 0) === (i % 400 < 200) ? 4000 : 5000) / 144 });
+    assert.ok(run(600).drops <= 6);
+    assert.deepEqual([scales, tiers], [[], []]);
   });
 
   it("notices a lock that starts while a slow device waits for its next try", () => {
