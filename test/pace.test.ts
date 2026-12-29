@@ -451,4 +451,15 @@ describe("guess", () => {
     assert.deepEqual(chip("Mali-G710"), [1, 0.85]);
     assert.deepEqual(chip("Adreno (TM) 506", [0.6, 0.8, 1, 1, 1]), [0, 0.8]);
   });
+
+  it("takes a browser that keeps its memory to itself for a small phone or a usual computer", () => {
+    const rate = (coarse: boolean, name: string, deviceMemory?: number) => {
+      Object.assign(globalThis, { matchMedia: () => ({ matches: coarse }) });
+      Object.defineProperty(globalThis, "navigator", { value: { hardwareConcurrency: 8, deviceMemory }, configurable: true });
+      return guess({ gl: { RENDERER: 1, getExtension: () => null, getParameter: () => name } as unknown as WebGL2RenderingContext }).tier;
+    };
+    const geforce = "ANGLE (NVIDIA, NVIDIA GeForce GTX 980 Direct3D11 vs_5_0 ps_5_0), or similar";
+    assert.deepEqual([rate(false, geforce), rate(false, geforce, 8), rate(false, geforce, 4)], [2, 2, 1]);
+    assert.deepEqual([rate(true, "Samsung Xclipse 920"), rate(true, "Samsung Xclipse 920", 8)], [0, 1]);
+  });
 });

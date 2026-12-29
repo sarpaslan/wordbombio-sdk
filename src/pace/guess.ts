@@ -46,7 +46,7 @@ function rate(name: string): [tier: number, power: number] {
   if (/intel/.test(name)) return /arc|xe/.test(name) ? [1, STRONG] : [/uhd|iris/.test(name) ? 1 : 0, FAIR];
   const coarse = matchMedia("(pointer:coarse)").matches;
   const cores = navigator.hardwareConcurrency || 4;
-  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory || 4;
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory || (coarse ? 4 : 8);
   if (/nvidia|geforce|quadro|radeon rx|radeon pro/.test(name)) return [memory >= 8 && cores > 4 ? 2 : 1, STRONG];
   if (/apple/.test(name)) return [coarse ? 1 : 2, STRONG];
   return [coarse && (cores < 8 || memory < 6) ? 0 : 1, coarse ? FAIR : GOOD];
