@@ -222,19 +222,18 @@ function split(db: DatabaseSync): { good: Row[]; gaps: Gap[] } {
 function fill(gaps: readonly Gap[], place: Place): Map<string, Row> {
   const back = new Map<string, Row>();
   const fresh = `${place.file}.new`;
-  const take = (row: Row | undefined) => row !== undefined && isJson(row.data) && back.set(row.user, row).size > 0;
+  const take = (row: Row | undefined) => row !== undefined && !back.has(row.user) && isJson(row.data) && back.set(row.user, row).size > 0;
   let newest = true;
   for (const copy of copiesOf(place)) {
     if (!gaps.some((gap) => gap.users.length)) break;
     if (!usable(copy, fresh)) continue;
     const old = new DatabaseSync(fresh);
-    const one = old.prepare(`${EVERYBODY} WHERE user = ?`);
     const between = old.prepare(`${EVERYBODY} WHERE user > ? AND (? IS NULL OR user < ?)`);
     for (const gap of gaps) {
-      gap.users = gap.users.filter((user) => !take(one.get(user) as unknown as Row | undefined));
-      if (!newest || !gap.users.length) continue;
-      const others = (between.all(gap.after, gap.before, gap.before) as unknown as Row[]).filter((row) => !back.has(row.user));
-      gap.users.splice(0, others.filter(take).length);
+      if (!gap.users.length) continue;
+      const here = between.all(gap.after, gap.before, gap.before) as unknown as Row[];
+      gap.users = gap.users.filter((user) => !take(here.find((row) => row.user === user)));
+      if (newest && gap.users.length) gap.users.splice(0, here.filter(take).length);
     }
     newest = false;
     old.close();
