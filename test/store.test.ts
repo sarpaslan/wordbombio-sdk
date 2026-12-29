@@ -306,6 +306,27 @@ describe("a damaged player store", () => {
     }
   });
 
+  it("sends a player back whose save is a number that lost its last digits, past a copy that lost them too", async (t) => {
+    const file = place();
+    const store = openStore<number>(file, { onError: () => {} });
+    for (const [day, coins] of [["2001-01-01", 11_111_111], ["2001-01-02", 22_222_222], ["", 33_333_333]] as const) {
+      for (const user of ["ann", "bob", "cat"]) store.save(user, coins);
+      if (!day) continue;
+      await store.copy();
+      const [today = ""] = around(file, "copies").reverse();
+      renameSync(join(file, "..", "copies", today), join(file, "..", "copies", `players-${day}.db`));
+    }
+    store.close();
+    hurt(file, "bob33333333", 5, "\0".repeat(6));
+    hurt(join(file, "..", "copies", "players-2001-01-02.db"), "bob22222222", 5, "\0".repeat(6));
+    const errors: string[] = [];
+    const again = openStore<number>(file, { onError: (e) => errors.push(e.message) });
+    assert.deepEqual(["ann", "bob", "cat"].map((user) => again.load(user)), [33_333_333, 11_111_111, 33_333_333]);
+    assert.match(errors.join(), /Back to the newest good copy: bob$/);
+    await again.copy();
+    again.close();
+  });
+
   it("starts a new player over and never brings somebody back who was removed", async (t) => {
     for (const [from, damage, copies, told] of [[20, "\0".repeat(40), 1, "new"], [3, "\0\0", 1, "new"], [1, "\0\xff", 2, "n?"]] as const) {
       const file = place();

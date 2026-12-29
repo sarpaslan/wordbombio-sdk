@@ -65,10 +65,10 @@ const DAY = /^\d{4}-\d\d-\d\d$/;
 const SIDES = ["", "-wal", "-shm", "-journal"];
 const TABLE = "CREATE TABLE IF NOT EXISTS people(user TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID";
 const ANYBODY = "SELECT 1 FROM people LIMIT 1";
-const EVERYBODY = "SELECT user, data, at FROM people";
+const COPIED = "SELECT user, data, at FROM people WHERE instr(data, char(0)) = 0 AND";
 const bytesOf = (column: string) => `CASE WHEN typeof(${column}) IN ('text', 'blob') THEN CAST(${column} AS BLOB) ELSE x'' END`;
 const FOUND = `SELECT ${bytesOf("user")} AS key, ${bytesOf("data")} AS body, at FROM people`;
-const SUSPECT = "SELECT CASE WHEN typeof(user) = 'text' THEN CAST(user AS BLOB) ELSE x'' END AS key, CASE WHEN typeof(data) = 'text' AND json_valid(data) THEN NULL ELSE data END AS data FROM people";
+const SUSPECT = "SELECT CASE WHEN typeof(user) = 'text' THEN CAST(user AS BLOB) ELSE x'' END AS key, CASE WHEN typeof(data) <> 'text' OR instr(data, char(0)) THEN '' WHEN json_valid(data) THEN NULL ELSE data END AS data FROM people";
 const CONTROL = /\p{Cc}/u;
 const BEGUN = /^(?:$|[\0{[])/;
 const NAMED = 10;
@@ -286,10 +286,10 @@ function fill(good: readonly Row[], gaps: readonly Gap[], place: Place): Row[] {
     if (!gaps.some((gap) => gap.lost.length)) break;
     if (!usable(copy, fresh)) continue;
     const old = new DatabaseSync(fresh);
-    const exact = old.prepare(`${EVERYBODY} WHERE user = ?`);
+    const exact = old.prepare(`${COPIED} user = ?`);
     for (const gap of gaps) gap.lost = gap.lost.filter((row) => !take(exact.get(row.user) as Row | undefined));
     if (newest) {
-      const between = old.prepare(`${EVERYBODY} WHERE user > ? AND (? IS NULL OR user < ?)`);
+      const between = old.prepare(`${COPIED} user > ? AND (? IS NULL OR user < ?)`);
       for (const gap of gaps) {
         const nameless = gap.lost.filter((row) => !isNamed(row, gap));
         if (!nameless.length) continue;
