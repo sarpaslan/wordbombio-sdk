@@ -1,5 +1,4 @@
 import { invalid, WordBombError } from "./errors.js";
-import { upperFor } from "./feed.js";
 import { fitsText, rulesOf, shapeText, type LanguageDef, type Rules } from "./language.js";
 import { attempt, HostedGame, SharedGame, type GameLink, type HostedContext, type HostedHandle, type HostedPlayer, type HostedRoom, type ModeHandler } from "./modes.js";
 import { ModeOptions, type OptionDefs, type OptionValues } from "./options.js";
@@ -7,6 +6,7 @@ import { AppBudget, Window, WINDOW_MS } from "./pace.js";
 import { Differ } from "./patch.js";
 import { MATCHES, type FedPrompt, type FeedMatch, type PromptFeeder } from "./prompts.js";
 import { byteRecord, inputData, keyOf, outcomeOf, RoomLog, SERVER_LIMITS, UNSENDABLE, type MatchOutcome } from "./roomside.js";
+import { wordReader } from "./spell.js";
 import { strictWorld } from "./strict.js";
 import { list, REAL_CLOCK, str, wholeNumber, type GameClock } from "./util.js";
 import { UP_NAME } from "./wire/core.js";
@@ -55,6 +55,8 @@ const POOL_SEED = 1;
 const FRAME_MS = 16;
 const SECOND_MS = 1000;
 const INPUTS = 60;
+
+const { spell } = wordReader();
 
 export interface TestPlayer {
   name: string;
@@ -560,9 +562,9 @@ class TestHost<S extends object, V extends object, O extends OptionDefs, D> impl
     const player = this.player(sid);
     if (typeof typed !== "string" || !typed.trim()) throw invalid("typed", "is a word, and the runtime sends nothing for an empty one");
     if (typed.trim().length > WORD_MAX || UNSENDABLE.test(typed.trim())) throw invalid("typed", `is at most ${WORD_MAX} characters with no control characters, as wb.submit takes`);
-    const word = verdict.word ?? upperFor(typed.trim(), player.language);
+    const word = verdict.word ?? spell(typed, player.language);
     this.count(sid, "wb.submit");
-    this.roomOf(sid).handle.receive("submit", { k: player.room, s: sid, w: typed.trim(), rw: word, ok: verdict.valid ?? true, fo: verdict.folded ?? false, cat: verdict.categories ?? [], d: inputData(verdict.data) });
+    this.roomOf(sid).handle.receive("submit", { k: player.room, s: sid, w: typed.trim(), rw: word, ok: verdict.valid ?? word !== "", fo: verdict.folded ?? false, cat: verdict.categories ?? [], d: inputData(verdict.data) });
   }
 
   view(sid: string): V | null {

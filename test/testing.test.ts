@@ -406,13 +406,17 @@ describe("@wordbombio/sdk/testing", () => {
     const t = createTestGame((game) => {
       game.on("submit", ({ player, game: _game, ...rest }) => submits.push([player.sid, rest]));
       game.on("input", ({ name, data }) => inputs.push([name, data]));
-    }, { players: [{ name: "Ayşe", language: "tr-TR" }] });
+    }, { players: [{ name: "Ayşe", language: "tr-TR" }, { name: "Eva", language: "es-ES" }] });
     t.submit("s1", " istanbul ");
+    t.submit("s2", "coraz\u00f3n!");
+    t.submit("s2", "?");
     t.submit("s1", "kedi", { word: "KEDİ", valid: false, folded: true, categories: ["animals"], data: { aim: 2 } });
     t.input("s1", "aim", { at: new Date(0), skip: undefined });
     t.input("s1", "ping");
     assert.deepEqual(submits, [
       ["s1", { word: "İSTANBUL", typed: "istanbul", valid: true, folded: false, categories: [], data: undefined }],
+      ["s2", { word: "CORAZON", typed: "coraz\u00f3n!", valid: true, folded: false, categories: [], data: undefined }],
+      ["s2", { word: "", typed: "?", valid: false, folded: false, categories: [], data: undefined }],
       ["s1", { word: "KEDİ", typed: "kedi", valid: false, folded: true, categories: ["animals"], data: { aim: 2 } }],
     ]);
     assert.deepEqual(inputs, [["aim", { at: "1970-01-01T00:00:00.000Z" }], ["ping", undefined]]);
