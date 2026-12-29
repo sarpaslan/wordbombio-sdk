@@ -298,6 +298,7 @@ class PageLook implements Look {
     const own = (this.asking = ++this.asked);
     const on = (): boolean => own === this.asking && (!this.locked || freeing) && this.able();
     let refused = "";
+    let caught = false;
     let tries = 0;
     for (; tries < TRIES && on(); tries++) {
       if (this.locked) {
@@ -311,6 +312,7 @@ class PageLook implements Look {
       try {
         await this.canvas.requestPointerLock();
         refused = "";
+        caught = this.locked;
       } catch (e) {
         refused = (e as { name?: string }).name ?? "Error";
       }
@@ -322,6 +324,7 @@ class PageLook implements Look {
     if (locked) {
       this.once = true;
       if ((dropped && own === this.asked) || !this.able()) this.free();
+      else if (caught && !dropped) freeing = false;
     } else if (tries === TRIES && !this.once && refused && refused !== "NotAllowedError" && document.hasFocus()) this.refused = true;
   }
 

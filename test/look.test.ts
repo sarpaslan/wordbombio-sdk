@@ -288,6 +288,36 @@ describe("first-person look", () => {
     }
   });
 
+  it("never says that the player left when the browser takes long to free the mouse", async (t) => {
+    const heard: string[] = [];
+    const p = open(t, { onlock: (locked, left) => heard.push(`${locked} ${left}`) });
+    p.page.exitPointerLock = () => void setTimeout(() => p.page.lock(null), 400);
+    await p.catch();
+    p.look.free();
+    p.look.grab();
+    await p.pass(1000);
+    assert.deepEqual(heard, ["true false", "false false"]);
+  });
+
+  it("still says when the player left after a helper closed while its request was on the way", async (t) => {
+    const heard: string[] = [];
+    const p = open(t);
+    p.page.late = 20;
+    p.page.exitPointerLock = () => void p.page.lock(null);
+    p.canvas.requestPointerLock = () => new Promise<void>((done) => setTimeout(() => done(), 40)).then(() => p.page.lock(p.canvas));
+    p.look.grab();
+    await p.pass(10);
+    p.look.close();
+    const next = createLook(p.canvas as unknown as HTMLElement, { onlock: (locked, left) => heard.push(`${locked} ${left}`) });
+    next.grab();
+    await p.pass(1000);
+    assert.equal(next.locked, true);
+    p.page.lock(null);
+    await p.pass(50);
+    assert.deepEqual(heard, ["true false", "false true"]);
+    next.close();
+  });
+
   it("looks by dragging where the browser never gives the mouse, unless a menu opened or the page lacked focus", async (t) => {
     const buttons: string[] = [];
     let menu = false;
