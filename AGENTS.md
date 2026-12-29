@@ -25,7 +25,7 @@ Read this file top to bottom before writing application code. Everything here is
 6. `npx @wordbombio/sdk whoami` checks the key and prints which toggles are on, and `npx @wordbombio/sdk version` prints the package version.
 7. `npx @wordbombio/sdk preview client` serves a game mode's client folder with a stand-in `wb`, to see it in a browser without a room, and with `--mode preview.ts` plays the whole mode there with your real handler (see Previewing a mode). It needs no key.
 
-Node 22.12 or newer. The package is ESM only: load it with `import`, from `.mjs` files or a project with `"type": "module"`. `require` is not supported.
+Node 22.12 or newer, and 22.16 for `@wordbombio/sdk/store`. The package is ESM only: load it with `import`, from `.mjs` files or a project with `"type": "module"`. `require` is not supported.
 
 ## Connecting
 
@@ -596,7 +596,7 @@ bot.mode({ client: new URL("./client/", import.meta.url), world, shared: true },
 - Rooms stop as usual: when the host stops, when the last seated player leaves, and at the latest 2 hours after the start. Players then see Word Bomb's results, and the host's Start brings them back with the same `sid`s. Their page can stay loaded meanwhile: it stands still, and gets the world of the moment when the next match starts.
 - `view(sid)`, `emit` with `to` (any number of `sid`s), `wire`, `sendBytes` and `world` take players of all rooms. `emit` without `to` goes to every room whose match runs. A player's view starts empty at each `join`.
 - `game.state` goes to every room, whole for each new one, so keep it tiny: a phase, a clock. What belongs to one player goes in their view, what belongs to a place in the world.
-- Nothing is kept for a restart of your process, neither state and views nor the world: save what must last yourself, by `userId`. After a restart the rooms come back and their players `join` the new game with the same `sid`s.
+- Nothing is kept for a restart of your process, neither state and views nor the world: save what must last yourself, by `userId` (see Saving player data). After a restart the rooms come back and their players `join` the new game with the same `sid`s.
 - One person can be there twice, from two devices or while moving to another room, when the new `join` can come before the old `leave`. The `userId` is the same and the `sid`s differ. To let the newest one play, `world.give` them the hero and tell the older page in its view.
 - Give every kind that belongs to a place `near` (see Real-time multiplayer), or everyone gets all of it. In a shared game a player with nothing controlled and no `world.focus` sees only the kinds without `near`.
 - A crowd slows down with distance. In a shared game whose world has a `near` kind each player gets about 8 KB of it a second (`budget` in the world definition, in KB). When more moves around them than fits, the nearest things stay at the full rate and the rest comes at a half, a quarter or an eighth of it, drawn that much later and just as smooth. What a player's own `step` moves, and anything they ride or that carries a cue, is never slowed. When all players together reach what your application may send (see Rules and limits), far things get slower first too. Only when that isn't enough, like 200 people in one spot, everything around them comes a little less often, at least 4 times a second. `step` reads slowed ones where the player saw them, so hits stay fair.
@@ -674,6 +674,54 @@ await game.abort();
 - `holdMs` (0 to 10,000) keeps the match running that long before it ends and the results show, for a last moment on screen like a final explosion or the winner's lap: events, timers, inputs and your world all go on during it, and the promise resolves once the match has ended. When leaving players bring the seated ones down to one, the hold ends early and the results go out at once, because the room stops the match without results when the last one leaves. A newer game server also keeps the results during the hold: if everyone leaves at once or your process goes away, the match still ends with them, and the promise resolves. Otherwise a match that stops during the hold sends no results and that promise rejects with `INVALID`: the match was stopped for you, the game closed, or you called `end` or `abort` again, which ends it at once (if that call is still being tried when the hold is over, the held one settles with it).
 
 Results show like any match's, but App mode still gives no rewards (see Rules and limits). An older game server takes the ranking and ignores `outcome` and `scores`, so there `{ ranking: [], outcome: "loss" }` aborts the match with no results.
+
+### Saving player data
+
+`game.state` lasts as long as the room. What players earn over many matches belongs in a file of yours, and `@wordbombio/sdk/store` is a small store for it on Node's own SQLite:
+
+```ts
+import { WordBomb } from "@wordbombio/sdk";
+import { openStore } from "@wordbombio/sdk/store";
+
+interface Progress {
+  words: number;
+}
+
+const store = openStore<Progress>(new URL("./data/players.db", import.meta.url));
+const bot = await WordBomb.connect();
+bot.mode({ client: new URL("./client", import.meta.url) }, (game) => {
+  game.on("submit", ({ player, valid }) => {
+    if (!valid) return;
+    const progress = store.load(player) ?? { words: 0 };
+    progress.words++;
+    store.save(player, progress);
+  });
+});
+bot.stopWith(() => store.close());
+```
+
+It needs Node 22.16 or newer. Only one process may use a file, and the folder stays out of your client folder and out of git.
+
+- `store.load(player)` returns what was saved last, or null. `store.save(player, data)` replaces it with anything JSON can hold. Both take a `HostedPlayer`, or a key of your own like `"season"` or `\`${player.userId}/moon\``. Guests have nothing to come back to: `load` returns null for them and `save` does nothing.
+- `save` returns at once. Everything saved within a second is written together, and `load` sees it right away. A killed process loses that second at most, and never leaves half a write. A process that exits by itself writes what waits.
+- A write that fails, on a full disk for example, loses nothing: it is tried again after 2 seconds, then less and less often, up to once a minute. `store.flush()` writes now and returns whether everything is on the disk.
+- `store.forget(player)` removes a player and every key under theirs, like `<userId>/moon`. The daily copies keep them until they are replaced.
+- `store.expire(prefix, ms)` removes the entries whose key starts with `prefix` and that weren't saved for that long.
+- Every day (UTC) the store puts a checked copy into a `copies` folder next to the file, like `players-2026-12-29.db`, and keeps the last 7. `await store.copy()` makes today's now if there is none. They are on the same disk, so copy that folder somewhere else if you want to survive losing it. Never copy only the file itself while your process runs: the newest saves can still be in `players.db-wal`.
+- A file that is damaged, empty or gone when you open it is replaced by the newest good copy, and the damaged one stays next to it as `players.db.damaged-<time>`. Without a good copy everybody starts over. To start over on purpose, delete `copies` too.
+- All of that goes to `onError`, an option of `openStore` that gets an `Error`. Without it, it goes to `console.error`.
+- `load` throws when the file can't be read while you run, so a game never takes a player for a new one. After `store.close()`, `load` and `save` throw too.
+
+**Coming from another file:** `from` names the file you used before, and its players are taken over once.
+
+```ts
+openStore("./data/players.db", { from: { file: "./data/saves.json" } });
+openStore("./data/players.db", { from: { file: "./data/old.db", sql: "SELECT id AS user, data FROM people" } });
+```
+
+- Without `sql` the old file is JSON: an object with one entry for each player, by user id. With `sql` it's an SQLite file, and the query gives a `user` and `data`, the player's JSON as text, for each one.
+- All players come over or none: an old file that can't be read to its end makes `openStore` throw. The old file is only read, and stays as it is. Later starts don't read it again.
+- Players the store already has keep what they have there. `store.imported` says how many came over at this start.
 
 ### Options
 
@@ -1734,4 +1782,4 @@ An agent loop that works: call `status`, then `events` with `wait_seconds: 30`, 
 
 Values: `WordBomb`, `WordBombError`, `WordList`, `solves`, `MODES`, `modeName`, `COSMETIC_KINDS`, `CHAT_GAME_KINDS`, `avatarUrl`, `VERSION`.
 
-Everything else is a type. The objects you reach through `bot` (`GameRoom`, `WatchedRoom`, `HostedGame`, `Rooms`, `Commands`, `Users`, `Dms`, `Friends`, `Comments`, `OwnProfile`, `Notifications`, `Matches`, `Leaderboards`, `Boards`, `Clans`, `Cosmetics`, `Words`, `ChatGames`, `ChatGame`, `Autoplayer`, `ImageSlot`) are exported as types only and have no public constructors. Payload and option types include `Room`, `Player`, `Turn`, `SubmitOutcome`, `PlayOptions`, `Typing`, `AutoplayOptions`, `Friend`, `BotEvents`, `ConnectOptions`, `StopOptions`, `CommandDef`, `CommandInteraction`, `ButtonInteraction`, `BotEmbed`, `BotSelect`, `MessageInput`, `BotReply`, `DirectMessage`, `Profile`, `ProfilePage`, `Match`, `MatchSummary`, `LeaderboardRow`, `Board`, `BoardDef`, `BoardVariant`, `BoardFormat`, `BoardOrder`, `BoardKeep`, `BoardPeriod`, `BoardPlayer`, `BoardSubmitOptions`, `BoardResult`, `BoardQuery`, `BoardRankQuery`, `BoardPage`, `BoardEntry`, `BoardRank`, `Clan`, `ChatGameState`, `ChatGameAction`, `ModeDef`, `ModeHandler`, `HostedPlayer`, `HostedGameEvents`, `HostedSubmit`, `HostedBytes`, `HostedOptionsChange`, `HostedLanguagesChange`, `MatchResult`, `OptionDefs`, `OptionDef`, `OptionChoice`, `OptionLabel`, `OptionValues`, `EmitOptions`, `HostedWire`, `GameWire`, `WireMessage`, `WireSend`, `PromptFeeder`, `PromptAsk`, `FedPrompt`, `FedSyllable`, `FedQuestion`, `FeedMatch`, `LanguageDef`, `LetterCase`, `WordCheck`, `WordChecker`, `SyllableQuery`, `SyllableRoll`, `WordRange`, `PoolQuery`, `SyllablePool`, `AnchorQuery`, `AnchorRoll`, `PickQuery`, `CountQuery`, `WordsInfo`, `WorldDef`, `HostWorld` and `ErrorCode`. The game client's runtime types are a separate entry, `@wordbombio/sdk/wordbomb` (see Your client), so is the world library, `@wordbombio/sdk/world` (see Real-time multiplayer), so is the page's wire, `@wordbombio/sdk/wire` with `createWire` and the types `Wire`, `WireOptions` and `WireSendOptions` (see Messages that arrive), and so is the testing kit, `@wordbombio/sdk/testing`, with the values `createTestGame`, `createTestFeed` and `createTestWords` and the types `TestGame`, `TestGameOptions`, `TestFeed`, `TestFeedOptions`, `TestPlayer`, `TestEvent`, `TestResult`, `TestSubmit`, `TestWords`, `TestWordsOptions`, `TestWordsCall`, `TestPage` and `TestWorldClient` (see Testing a mode).
+Everything else is a type. The objects you reach through `bot` (`GameRoom`, `WatchedRoom`, `HostedGame`, `Rooms`, `Commands`, `Users`, `Dms`, `Friends`, `Comments`, `OwnProfile`, `Notifications`, `Matches`, `Leaderboards`, `Boards`, `Clans`, `Cosmetics`, `Words`, `ChatGames`, `ChatGame`, `Autoplayer`, `ImageSlot`) are exported as types only and have no public constructors. Payload and option types include `Room`, `Player`, `Turn`, `SubmitOutcome`, `PlayOptions`, `Typing`, `AutoplayOptions`, `Friend`, `BotEvents`, `ConnectOptions`, `StopOptions`, `CommandDef`, `CommandInteraction`, `ButtonInteraction`, `BotEmbed`, `BotSelect`, `MessageInput`, `BotReply`, `DirectMessage`, `Profile`, `ProfilePage`, `Match`, `MatchSummary`, `LeaderboardRow`, `Board`, `BoardDef`, `BoardVariant`, `BoardFormat`, `BoardOrder`, `BoardKeep`, `BoardPeriod`, `BoardPlayer`, `BoardSubmitOptions`, `BoardResult`, `BoardQuery`, `BoardRankQuery`, `BoardPage`, `BoardEntry`, `BoardRank`, `Clan`, `ChatGameState`, `ChatGameAction`, `ModeDef`, `ModeHandler`, `HostedPlayer`, `HostedGameEvents`, `HostedSubmit`, `HostedBytes`, `HostedOptionsChange`, `HostedLanguagesChange`, `MatchResult`, `OptionDefs`, `OptionDef`, `OptionChoice`, `OptionLabel`, `OptionValues`, `EmitOptions`, `HostedWire`, `GameWire`, `WireMessage`, `WireSend`, `PromptFeeder`, `PromptAsk`, `FedPrompt`, `FedSyllable`, `FedQuestion`, `FeedMatch`, `LanguageDef`, `LetterCase`, `WordCheck`, `WordChecker`, `SyllableQuery`, `SyllableRoll`, `WordRange`, `PoolQuery`, `SyllablePool`, `AnchorQuery`, `AnchorRoll`, `PickQuery`, `CountQuery`, `WordsInfo`, `WorldDef`, `HostWorld` and `ErrorCode`. The game client's runtime types are a separate entry, `@wordbombio/sdk/wordbomb` (see Your client), so is the world library, `@wordbombio/sdk/world` (see Real-time multiplayer), so is the player store, `@wordbombio/sdk/store` with `openStore` and the types `Store`, `StoreOptions`, `StoreSource` and `StorePlayer` (see Saving player data), so is the page's wire, `@wordbombio/sdk/wire` with `createWire` and the types `Wire`, `WireOptions` and `WireSendOptions` (see Messages that arrive), and so is the testing kit, `@wordbombio/sdk/testing`, with the values `createTestGame`, `createTestFeed` and `createTestWords` and the types `TestGame`, `TestGameOptions`, `TestFeed`, `TestFeedOptions`, `TestPlayer`, `TestEvent`, `TestResult`, `TestSubmit`, `TestWords`, `TestWordsOptions`, `TestWordsCall`, `TestPage` and `TestWorldClient` (see Testing a mode).

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import * as sdk from "../src/index.js";
+import * as store from "../src/store.js";
 import * as testing from "../src/testing.js";
 import * as wire from "../src/wire/index.js";
 import * as world from "../src/world/index.js";
@@ -12,6 +13,7 @@ const root = fileURLToPath(new URL("..", import.meta.url)).replace(/\\/g, "/");
 const DOCS = ["AGENTS.md", "README.md"];
 const ENTRIES: Record<string, { path: string; values: string[] }> = {
   __sdk: { path: "src/index.ts", values: Object.keys(sdk) },
+  __store: { path: "src/store.ts", values: Object.keys(store) },
   __testing: { path: "src/testing.ts", values: Object.keys(testing) },
   __wire: { path: "src/wire/index.ts", values: Object.keys(wire) },
   __world: { path: "src/world/index.ts", values: Object.keys(world) },
@@ -28,6 +30,7 @@ const ROOTS: Record<string, string> = {
   game: "__Either<__sdk.HostedGame, __sdk.ChatGame>",
   world: "__Either<__world.HostWorld, __world.ClientWorld>",
   w: "__world.StepWorld",
+  store: "__store.Store<unknown>",
   cmd: "__sdk.CommandInteraction",
   btn: "__sdk.ButtonInteraction",
   invite: "__sdk.ChatGameInvite",

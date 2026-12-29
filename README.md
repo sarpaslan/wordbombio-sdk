@@ -230,6 +230,17 @@ void bot.boards.submit("fastest", player, 61_234);
 const { entries } = await bot.boards.top("fastest", { limit: 5 });
 ```
 
+**Saving what players earned:** a small store in a file of yours, with a copy every day. It needs Node 22.16.
+
+```ts
+import { openStore } from "@wordbombio/sdk/store";
+
+const store = openStore<{ words: number }>("./data/players.db");
+const progress = store.load(player) ?? { words: 0 };
+store.save(player, { words: progress.words + 1 });
+bot.stopWith(() => store.close());
+```
+
 **Feeding prompts to the classic game:** no client needed.
 
 ```ts

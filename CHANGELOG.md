@@ -7,6 +7,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 ### Added
 
 - `bot.stopWith(save)` ends your process cleanly on Ctrl+C and when pm2, Docker or systemd stops it: it closes the bot, so waiting scores go out, runs your last save and exits, all within 1.5 seconds or the `ms` you give. See Stopping.
+- `@wordbombio/sdk/store` keeps what your players earned in a file: `openStore(path)` gives `load`, `save`, `forget`, `expire`, `flush`, `copy` and `close`. It gathers writes for a second and tries failed ones again, makes a copy every day and keeps 7, goes back to the newest good one when the file is damaged, and takes your players over from an older JSON or SQLite file. It needs Node 22.16. See Saving player data.
 
 ### Changed
 
