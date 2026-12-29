@@ -198,8 +198,8 @@ describe("preview --mode", () => {
 
   it("judges words by the list, with their categories", async () => {
     const a = await Tab.open(preview, "room=words");
-    a.say("submit", { w: "Apple" });
-    assert.deepEqual(await a.sees("verdict", () => true), { t: "verdict", typed: "Apple", word: "APPLE", valid: true, categories: ["foods", "fruit"] });
+    a.say("submit", { w: "Appl\u00e9" });
+    assert.deepEqual(await a.sees("verdict", () => true), { t: "verdict", typed: "Appl\u00e9", word: "APPLE", valid: true, categories: ["foods", "fruit"] });
     await a.sees("state", (m) => m.v.word?.valid);
     assert.deepEqual(a.last("state").v.word, { word: "APPLE", valid: true, categories: ["foods", "fruit"] });
     a.say("submit", { w: "zzz" });

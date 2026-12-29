@@ -190,6 +190,8 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   event<T = unknown>(name: string, fn: (data: T) => void): () => void;
   player(sid: string): WbPlayer | null;
   solves(word: string, prompt: string, match?: WbMatch): boolean;
+  spell(text: string, language?: string): string;
+  letters(word: string): string[];
   categoryName(id: string): string;
   languageName(code: string): string;
   direction(code?: string): "ltr" | "rtl";

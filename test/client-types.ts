@@ -62,8 +62,9 @@ export async function typedClient(): Promise<number> {
     return previous === null || previous.rounds !== next.rounds ? `${level}${next.rounds}${next.timer}` : "";
   });
   const solved: boolean = wb.solves("WALKING", "ALK") && wb.solves("WALKING", "WAL", "starts") && wb.solves("WALKING", "ING", "ends");
+  const tiles: string[] = wb.letters(wb.spell("ALK") + wb.spell("alk", "tr-TR"));
   const dir: "ltr" | "rtl" = wb.direction();
-  const named = `${wb.languageName("fr-FR")}${wb.direction("ar-SA")}${dir}${solved}${checks.length}`;
+  const named = `${wb.languageName("fr-FR")}${wb.direction("ar-SA")}${dir}${solved}${tiles.length}${checks.length}`;
   wb.once("start", () => {});
   wb.event<{ word: string }>("nope", ({ word }) => word.length);
   wb.send("aim", { x: 1 });

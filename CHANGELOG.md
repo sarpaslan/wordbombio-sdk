@@ -6,6 +6,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ### Added
 
+- `wb.spell(text)` reads a typed word like Word Bomb's server does, in any of its languages, and `wb.letters(word)` cuts one into its tiles, so your page can show and check a word before the verdict: `wb.solves(wb.spell(typed), prompt)`. See Your client.
 - `_sdk/look.js`, `@wordbombio/sdk/look`: `createLook` for first-person games. It catches the mouse and asks again when a browser refuses, turns the view with the mouse or a finger next to a floating stick, slows down with your field of view, takes a mouse plugged in later, and lets go of everything when the page loses focus. See First-person games.
 - `_sdk/pace.js` and `@wordbombio/sdk/pace` pick the picture quality of a WebGL game: a first guess from the graphics chip, a resolution that goes down and up while people play, a hint when your game should lower its own quality, half the frames on a phone nobody touches, and a `?stats` readout. A frame rate lock like a battery saver lowers nothing. See Picture quality.
 - `bot.stopWith(save)` ends your process cleanly on Ctrl+C and when pm2, Docker or systemd stops it: it closes the bot, so waiting scores go out, runs your last save and exits, all within 1.5 seconds or the `ms` you give. See Stopping.
@@ -13,6 +14,8 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ### Changed
 
+- The preview reads words like a room does: `corazón` arrives as `CORAZON` in Spanish, and characters that are no letter of the player's language are left out. A `--words` file is read the same way.
+- You no longer take accents off before `wb.submit`. Word Bomb's server does it in the player's language.
 - Word Bomb looks after four more things in every hosted client, without an update of the package. See Your client.
   - Sound a phone call or a locked screen stopped comes back on the next tap or key, or when the page is visible again.
   - A page that lost one of its script files loads again, twice at most.

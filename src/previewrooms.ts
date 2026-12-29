@@ -5,7 +5,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DEFAULT_LANGUAGE } from "./env.js";
 import { invalid } from "./errors.js";
-import { upperFor } from "./feed.js";
 import { watchFolder } from "./folder.js";
 import type { Hello } from "./link.js";
 import { Window } from "./pace.js";
@@ -13,6 +12,7 @@ import type { FromApp, PreviewAppConfig, SdkPages, ToApp } from "./previewapp.js
 import { byteRecord, inputData, keyOf, kindOf, outcomeOf, RoomLog, SERVER_LIMITS, type AppFrame, type MatchOutcome } from "./roomside.js";
 import { fnv } from "./world/codec.js";
 import type { PageSocket } from "./socket.js";
+import { wordReader } from "./spell.js";
 import { list, REAL_CLOCK, record, str } from "./util.js";
 
 export const PREVIEW_PLAYERS: readonly { name: string; language: string; look: string }[] = [
@@ -78,6 +78,8 @@ export function seatRange(text: string | undefined): { min: number; max: number 
 
 type Verdict = { word: string; valid: boolean; categories: string[] };
 
+const { spell } = wordReader();
+
 class WordLists {
   private readonly lists = new Map<string, Map<string, string[]>>();
 
@@ -87,17 +89,18 @@ class WordLists {
       if (!existsSync(path)) throw invalid("preview: --words", `names ${path}, which doesn't exist`);
       const words = new Map<string, string[]>();
       for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
-        const [word = "", categories = ""] = line.split("\t");
-        if (word.trim()) words.set(upperFor(word.trim(), language), categories.split(/[\s,]+/).filter(Boolean));
+        const [typed = "", categories = ""] = line.split("\t");
+        const word = spell(typed, language);
+        if (word) words.set(word, categories.split(/[\s,]+/).filter(Boolean));
       }
       this.lists.set(language, words);
     }
   }
 
   judge(typed: string, language: string): Verdict {
-    const word = upperFor(typed, language);
+    const word = spell(typed, language);
     const words = this.lists.get(language);
-    return { word, valid: !words || words.has(word), categories: words?.get(word) ?? [] };
+    return { word, valid: word !== "" && (!words || words.has(word)), categories: words?.get(word) ?? [] };
   }
 }
 

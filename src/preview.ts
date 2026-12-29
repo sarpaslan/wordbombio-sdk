@@ -8,6 +8,7 @@ import { WordBombError } from "./errors.js";
 import { ROOM_PAGE, SOCKET_PATH } from "./previewpage.js";
 import { PREVIEW_PLAYERS, PREVIEW_REPLIES, PreviewApp, seatRange } from "./previewrooms.js";
 import { PageSocket } from "./socket.js";
+import { wordReader } from "./spell.js";
 
 export interface PreviewOptions {
   dir: string;
@@ -154,6 +155,8 @@ export function previewRuntime(config: { host: string | null; lag: number; playe
   const roster = seats.map((p, i) => ({ sid: `s${i + 1}`, id: `u${i + 1}`, name: p.name, language: p.language, spectating: false, look: "" }));
   return `(() => {
 "use strict";
+const __name = (fn) => fn;
+const words = (${wordReader})();
 const config = ${JSON.stringify({ host: config.host, lag: config.lag, still: config.still === true, looks, world: WORLD_PATH, library: LIBRARY_PATH })};
 const storage = ${config.room === true} ? window.sessionStorage : null;
 let tell = null;
@@ -650,6 +653,14 @@ const wb = {
     if (match === "contains") return text.includes(part);
     throw new TypeError("wb.solves: match is contains, starts or ends");
   },
+  spell(text, language = wb.language) {
+    if (typeof text !== "string" || typeof language !== "string") throw new TypeError("wb.spell takes the word and the language code as strings");
+    return words.spell(text, language);
+  },
+  letters(word) {
+    if (typeof word !== "string") throw new TypeError("wb.letters takes the word as a string");
+    return words.letters(word);
+  },
   categoryName: (id) => id,
   languageName: (code) => code,
   direction: (code = wb.language) => (/^(ar|he|fa|ur)(-|$)/.test(String(code)) ? "rtl" : "ltr"),
@@ -674,7 +685,8 @@ const wb = {
     return inLine("wb.submit", () => {
       if (tell) return tell({ t: "submit", w: word, d: copy });
       console.info("[preview] wb.submit", word, copy);
-      if (hostGame) hostGame.receive("submit", { word: word.toLocaleUpperCase(wb.language), typed: word, valid: true, folded: false, categories: [], data: copy });
+      const read = words.spell(word, wb.language);
+      if (hostGame) hostGame.receive("submit", { word: read, typed: word, valid: read !== "", folded: false, categories: [], data: copy });
     });
   },
   sendBytes(data) {

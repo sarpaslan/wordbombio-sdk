@@ -176,6 +176,31 @@ describe("preview", () => {
     assert.equal(wb.direction("ar-SA"), "rtl");
   });
 
+  it("reads a typed word like Word Bomb's server and splits it into its tiles", async () => {
+    const context = createContext({ console, performance, queueMicrotask, TextEncoder });
+    context.window = context;
+    runInContext(previewRuntime({ host: null, lag: 0 }), context);
+    const wb = context.wb;
+    const read: [string, string, string][] = [
+      ["en-US", " na\u00efve! ", "NAIVE"],
+      ["es-ES", "coraz\u00f3n", "CORAZON"],
+      ["de-DE", "stra\u00dfe", "STRASSE"],
+      ["fr-FR", "aujourd\u2019hui", "AUJOURD'HUI"],
+      ["tr-TR", "ka\u011f\u0131t i\u015fi", "KA\u011eIT\u0130\u015e\u0130"],
+      ["ru", "\u0451\u043b\u043a\u0430", "\u0415\u041b\u041a\u0410"],
+      ["sr", "\u0459\u0443\u0431\u0430\u0432", "LJUBAV"],
+      ["ja", "shinkansen", "\u3057\u3093\u304b\u3093\u305b\u3093"],
+      ["ja", "\uff76\uff9e\uff71", "\u304c\u3042"],
+      ["ko", "\ud55c\uad6d".normalize("NFD"), "\ud55c\uad6d"],
+      ["vi", "ho\u00e0", "H\u00d2A"],
+      ["ar", "\u0623\u064e\u062d\u0645\u0640\u062f", "\u0627\u062d\u0645\u062f"],
+      ["fa", "\u0643\u062a\u0627\u0628\u064a", "\u06a9\u062a\u0627\u0628\u06cc"],
+    ];
+    for (const [language, typed, word] of read) assert.equal(wb.spell(typed, language), word, language);
+    const tiles: string[][] = [["B", "I\u0307"], ["\u0915\u094d\u0937", "\u092e\u093e"], ["\u0e19\u0e49\u0e33", "\u0e1b"], ["\u0643\u062a\u0627\u0628"]];
+    for (const pieces of tiles) assert.deepEqual([...wb.letters(pieces.join(""))], pieces);
+  });
+
   it("puts Word Bomb's bars and the phone's safe area in wb.safe while the page is fullscreen", async () => {
     const styles: Record<string, string> = {};
     const env: Record<string, string> = {};
@@ -339,9 +364,9 @@ describe("preview", () => {
     assert.deepEqual(JSON.parse(JSON.stringify(heard.splice(0))), [[null, 1], ["welcome", null, 1], "late listener"]);
     assert.equal(wb.view.card, "ace");
     wb.send("open", { door: 3 });
-    wb.submit("apple");
+    wb.submit("p\u00e2t\u00e9");
     run(world, 1000);
-    assert.deepEqual(JSON.parse(JSON.stringify(log)), [["open", "You", { door: 3 }], ["APPLE", "apple"]]);
+    assert.deepEqual(JSON.parse(JSON.stringify(log)), [["open", "You", { door: 3 }], ["PATE", "p\u00e2t\u00e9"]]);
     assert.deepEqual(JSON.parse(JSON.stringify(heard)), [["opened", { door: 3 }, 1], [1, 2]]);
     world.dispose();
     advance(1000);
