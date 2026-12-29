@@ -430,6 +430,17 @@ describe("drawing less on a phone", () => {
     }
   });
 
+  it("draws every frame of a fast phone for a game that asks for it, and still rests", () => {
+    let wait = 45_000;
+    const { run, scales, tiers } = device({ hz: 120, options: { phone: true, fast: true, idle: () => wait } });
+    near(run(4, touch).fps, 120);
+    wait = 700;
+    run(1);
+    near(run(60).fps, 30);
+    near(run(20, touch).fps, 120);
+    assert.deepEqual([scales, tiers], [[], []]);
+  });
+
   it("leaves a computer alone", () => {
     near(device({ hz: 144, options: { phone: false, idle: () => 0 } }).run(10).fps, 144);
   });

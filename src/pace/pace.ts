@@ -8,6 +8,7 @@ export interface PaceOptions {
   tired?: number;
   climb?: number;
   phone?: boolean;
+  fast?: boolean;
   idle?: () => number;
 }
 
@@ -81,7 +82,7 @@ function listen(): void {
 const pick = (list: readonly number[], i: number): number => list[min(i, list.length - 1)] ?? Infinity;
 
 export function createPace(options: PaceOptions = {}): Pace {
-  const { scale: first = 1, tier: high = 1, pixels = PIXELS, sharp = SHARP, least = 0.5, slow = SLOW, tired = 28, climb = 60_000, idle = () => IDLE } = options;
+  const { scale: first = 1, tier: high = 1, pixels = PIXELS, sharp = SHARP, least = 0.5, slow = SLOW, tired = 28, climb = 60_000, fast = false, idle = () => IDLE } = options;
   const phone = options.phone ?? matchMedia("(pointer:coarse)").matches;
   const most = max(1, first);
   const patience = first > least ? 3 : 1;
@@ -165,7 +166,7 @@ export function createPace(options: PaceOptions = {}): Pace {
       last.touched = now;
     }
     half = now - last.touched > idle();
-    if (now - last.drawn < (half ? HALF : FULL)) return true;
+    if (now - last.drawn < (half ? HALF : fast ? 0 : FULL)) return true;
     last.drawn = now;
     return false;
   }
