@@ -34,6 +34,18 @@ interface Place {
   end: string;
 }
 
+interface Row {
+  user: string;
+  data: string;
+  at: number;
+}
+
+interface Gap {
+  after: string;
+  before: string | null;
+  users: string[];
+}
+
 const KEEP = 7;
 const GATHER_MS = 1_000;
 const RETRY_MS = 2_000;
@@ -48,6 +60,7 @@ const DAY = /^\d{4}-\d\d-\d\d$/;
 const SIDES = ["", "-wal", "-shm", "-journal"];
 const TABLE = "CREATE TABLE IF NOT EXISTS people(user TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID";
 const ANYBODY = "SELECT 1 FROM people LIMIT 1";
+const EVERYBODY = "SELECT user, data, at FROM people";
 const SUSPECT = "SELECT user, data FROM people WHERE NOT json_valid(data)";
 const NAMED = 10;
 
@@ -74,7 +87,7 @@ const holds = (file: string) => existsSync(file) && statSync(file).size > 0;
 
 const asideOf = (file: string) => `${file}.damaged-${new Date().toISOString().replace(/[:.]/g, "-")}`;
 
-const names = (users: readonly string[]) => users.slice(0, NAMED).join(", ") + (users.length > NAMED ? ` and ${users.length - NAMED} more` : "");
+const names = (users: readonly string[]) => users.slice(0, NAMED).map((user) => user.replace(/[\p{C}\ufffd]+/gu, "?")).join(", ") + (users.length > NAMED ? ` and ${users.length - NAMED} more` : "");
 
 function drop(file: string): void {
   for (const side of SIDES) rmSync(file + side, { force: true });
@@ -189,39 +202,68 @@ function start(place: Place, failed: (text: string) => void): DatabaseSync {
   }
 }
 
-function mend(db: DatabaseSync, place: Place, failed: (text: string) => void): void {
-  const broken = brokenIn(db);
-  if (!broken.length) return;
-  const { file } = place;
-  const aside = asideOf(file);
-  const fresh = `${file}.new`;
-  const found = new Map<string, string>();
-  db.prepare("VACUUM INTO ?").run(aside);
+function split(db: DatabaseSync): { good: Row[]; gaps: Gap[] } {
+  const good: Row[] = [];
+  const gaps: Gap[] = [];
+  let gap: Gap | null = null;
+  for (const row of db.prepare(EVERYBODY).all() as unknown as Row[]) {
+    if (isJson(row.data)) {
+      if (gap) gap.before = row.user;
+      gap = null;
+      good.push(row);
+    } else {
+      if (!gap) gaps.push((gap = { after: good.at(-1)?.user ?? "", before: null, users: [] }));
+      gap.users.push(String(row.user));
+    }
+  }
+  return { good, gaps };
+}
+
+function fill(gaps: readonly Gap[], place: Place): Map<string, Row> {
+  const back = new Map<string, Row>();
+  const fresh = `${place.file}.new`;
+  const take = (row: Row | undefined) => row !== undefined && isJson(row.data) && back.set(row.user, row).size > 0;
+  let newest = true;
   for (const copy of copiesOf(place)) {
-    if (found.size === broken.length) break;
+    if (!gaps.some((gap) => gap.users.length)) break;
     if (!usable(copy, fresh)) continue;
     const old = new DatabaseSync(fresh);
-    const read = old.prepare("SELECT data FROM people WHERE user = ?");
-    for (const user of broken) {
-      const data = found.has(user) ? undefined : read.get(user)?.data;
-      if (isJson(data)) found.set(user, data);
+    const one = old.prepare(`${EVERYBODY} WHERE user = ?`);
+    const between = old.prepare(`${EVERYBODY} WHERE user > ? AND (? IS NULL OR user < ?)`);
+    for (const gap of gaps) {
+      gap.users = gap.users.filter((user) => !take(one.get(user) as unknown as Row | undefined));
+      if (!newest || !gap.users.length) continue;
+      const others = (between.all(gap.after, gap.before, gap.before) as unknown as Row[]).filter((row) => !back.has(row.user));
+      gap.users.splice(0, others.filter(take).length);
     }
+    newest = false;
     old.close();
   }
   drop(fresh);
-  const put = db.prepare("UPDATE people SET data = ? WHERE user = ?");
-  const remove = db.prepare("DELETE FROM people WHERE user = ?");
-  together(db, () => {
-    for (const user of broken) {
-      const data = found.get(user);
-      if (data === undefined) remove.run(user);
-      else put.run(data, user);
-    }
-  });
-  const lost = broken.filter((user) => !found.has(user));
-  const back = found.size ? `. Back to the newest good copy: ${names([...found.keys()])}` : "";
+  return back;
+}
+
+function mend(db: DatabaseSync, place: Place, failed: (text: string) => void): void {
+  if (!brokenIn(db).length) return;
+  const { file } = place;
+  const aside = asideOf(file);
+  const { good, gaps } = split(db);
+  const back = fill(gaps, place);
+  const put = db.prepare("INSERT INTO people(user, data, at) VALUES(?, ?, ?) ON CONFLICT(user) DO NOTHING");
+  try {
+    db.prepare("VACUUM INTO ?").run(aside);
+    together(db, () => {
+      db.exec("DELETE FROM people");
+      for (const { user, data, at } of [...good, ...back.values()]) put.run(user, data, at);
+    });
+  } catch (e) {
+    drop(aside);
+    throw e;
+  }
+  const lost = gaps.flatMap((gap) => gap.users);
+  const again = back.size ? `. Back to the newest good copy: ${names([...back.keys()])}` : "";
   const over = lost.length ? `. Starting over: ${names(lost)}` : "";
-  failed(`${file} had saves that can't be read, and ${aside} keeps them${back}${over}`);
+  failed(`${file} had saves that can't be read, and ${aside} keeps them${again}${over}`);
 }
 
 function* oldRows(file: string, sql: string | undefined): Generator<[user: unknown, data: unknown]> {

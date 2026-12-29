@@ -194,14 +194,17 @@ describe("a damaged player store", () => {
     const file = place();
     const first = open(t, file).store;
     for (let i = 0; i < 30; i++) first.save(`p${i}`, long(`p${i}`, 1));
+    first.save("p70", { coins: 1 });
     await first.copy();
+    first.forget("p70");
     for (let i = 0; i < 30; i++) first.save(`p${i}`, long(`p${i}`, 2));
     first.save("new", long("new", 2));
     first.close();
     wipe(file, "p7 has 2");
     wipe(file, "new has 2");
     const { store, errors } = open(t, file);
-    assert.deepEqual(["p7", "new", "p6", "p29"].map((key) => store.load(key)?.coins ?? 0), [1, 0, 2, 2]);
+    store.expire("p", 3_600_000);
+    assert.deepEqual(["p7", "new", "p6", "p29", "p70"].map((key) => store.load(key)?.coins ?? 0), [1, 0, 2, 2, 0]);
     assert.equal(errors.length, 1);
     assert.match(errors[0] ?? "", /Back to the newest good copy: p7\. Starting over: new$/);
     const aside = around(file).filter((name) => name.includes("damaged"));
@@ -211,6 +214,34 @@ describe("a damaged player store", () => {
     kept.close();
     store.close();
     assert.deepEqual(open(t, file).errors, []);
+  });
+
+  it("gives a player whose key was damaged too their copy back, and tells it once", async (t) => {
+    const player = "player-17";
+    for (const [intact, byte] of [[8, 0], [8, 0xff], [2, 0xff]] as const) {
+      const file = place();
+      const first = open(t, file).store;
+      const everybody = Array.from({ length: 30 }, (_, i) => `player-${i}`);
+      for (const user of everybody) first.save(user, long(user, 1));
+      await first.copy();
+      for (const user of everybody) first.save(user, long(user, 2));
+      first.close();
+      const copies = join(file, "..", "copies");
+      renameSync(join(copies, around(file, "copies")[0] ?? ""), join(copies, "players-2001-01-01.db"));
+      const bytes = readFileSync(file);
+      const at = bytes.indexOf(`${player}{"coins":2`);
+      assert.ok(at > 0);
+      writeFileSync(file, bytes.fill(byte, at + intact, at + 100));
+      const { store, errors } = open(t, file);
+      for (const user of everybody) assert.equal(store.load(user)?.coins, user === player ? 1 : 2, user);
+      await store.copy();
+      store.close();
+      errors.push(...open(t, file).errors);
+      assert.equal(errors.length, 1);
+      assert.match(errors[0] ?? "", /Back to the newest good copy: player-17$/);
+      assert.equal(around(file).filter((name) => name.includes("damaged")).length, 1);
+      assert.equal(around(file, "copies").length, 2);
+    }
   });
 
   it("starts empty only when no copy can be read", async (t) => {
