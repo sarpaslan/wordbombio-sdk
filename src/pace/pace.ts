@@ -39,9 +39,10 @@ const SPAN = 1300;
 const AWAY = 1500;
 const LOCK_MOST = 56;
 const FASTER = 0.75;
-const HELPED = 0.95;
-const TIER_HELPED = 0.92;
-const TIER_LOOKS = 3;
+const HELPED = 0.82;
+const CLEARLY = 0.75;
+const BARELY = 0.92;
+const LOOKS = 3;
 const PROBES = 3;
 const BETWEEN = 4;
 const RAISE = 0.08;
@@ -90,9 +91,13 @@ export function createPace(options: PaceOptions = {}): Pace {
   let top = first;
   let prior = first;
   let roof = most;
+  let cap = 0;
+  let raised = false;
   let ratio = 1;
   let n = 0;
   let ms = 0;
+  let mid = 0;
+  let mean = 0;
   let wait = START;
   let lock = 0;
   let proof = Infinity;
@@ -110,10 +115,12 @@ export function createPace(options: PaceOptions = {}): Pace {
   let late = 0;
   let calm = 0;
   let pause = PAUSE;
+  let again = 0;
   let relax = RELAX;
   let from = -1;
   let start = 0;
   let looks = 0;
+  let total = 0;
   let tried = false;
   let rise = climb;
   let barred = 0;
@@ -185,17 +192,24 @@ export function createPace(options: PaceOptions = {}): Pace {
     gaps.fill(Infinity, n);
     gaps.sort();
     ms = gaps[Math.floor(n * MOST)] ?? 0;
+    mid = gaps[n >> 1] ?? 0;
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += min(gaps[i] ?? 0, ms * 2);
+    mean = sum / n;
     n = last.span = 0;
     const quick = gaps[QUICK] ?? 0;
     if (lock && quick < lock * FASTER) lock = 0;
     const fine = ms <= line(slow);
-    if (from >= 0 && judge(now, fine)) return false;
+    if (from >= 0 && !why && judge(now)) return false;
     if (down) {
+      const share = weigh(was);
+      if (!share) return false;
       down = false;
-      if (ms <= was * HELPED) misses = 0;
+      if (share <= HELPED) misses = 0;
       else {
         misses++;
         proof = Infinity;
+        if (fine) return giveUp(now);
       }
     }
     if (fine) return ease(now, length);
@@ -209,18 +223,25 @@ export function createPace(options: PaceOptions = {}): Pace {
     return false;
   }
 
-  function judge(now: number, fine: boolean): boolean {
-    if (fine || ms <= start * TIER_HELPED) {
+  function weigh(before: number): number {
+    total += mean;
+    mean = total / ++looks;
+    const share = mean / before;
+    return share > CLEARLY && share < BARELY && looks < LOOKS ? 0 : share;
+  }
+
+  function judge(now: number): boolean {
+    const share = weigh(start);
+    if (!share) return true;
+    if (share <= HELPED) {
       from = -1;
-      if (why === LOWER) settleFor(tier, 0);
       return false;
     }
-    if (why) return false;
-    if (++looks < TIER_LOOKS) return true;
     if (tier > 0) settleFor(tier - 1, LOWER);
     else {
       settleFor(from, BACK);
       from = -1;
+      again = now + pause;
       barred = now + bar;
       bar *= 4;
     }
@@ -239,22 +260,25 @@ export function createPace(options: PaceOptions = {}): Pace {
       calm = 0;
       return false;
     }
-    calm = max(0, calm) + length;
-    if (calm > CALM) late = 0;
-    if (calm > RELAX) pause = PAUSE;
+    calm += length;
+    if (calm > CALM) {
+      late = 0;
+      raised = false;
+    }
+    if (calm > RELAX) {
+      pause = PAUSE;
+      again = 0;
+      if (scale > most - 0.01) cap = 0;
+    }
+    if (calm > relax) roof = most;
     if (wants < tier && calm > EASED) settleFor(tier, 0);
     const limit = lock ? min(roof, max(first, scale)) : roof;
     if (scale < limit - 0.01) {
       if (calm < CALM) return false;
       prior = scale;
       scale = scale + RAISE < limit - 0.01 ? scale + RAISE : limit;
-      calm = -1;
-      return true;
-    }
-    if (roof < most && calm > relax) {
-      roof = min(most, roof + RAISE);
-      relax *= 2;
       calm = 0;
+      return (raised = true);
     }
     if (calm > rise) {
       tried = false;
@@ -272,33 +296,37 @@ export function createPace(options: PaceOptions = {}): Pace {
       settleFor(tier - 1, UNDO);
       return false;
     }
-    if (misses && scale <= least) {
-      last.quiet = now + pause;
-      pause *= 4;
-      tire(now);
-      return restore();
-    }
-    if (misses > 1) return step(least);
-    if (calm < 0) {
-      calm = 0;
-      roof = scale = prior;
+    if (misses) return scale > least ? step(least) : giveUp(now);
+    calm = 0;
+    if (raised) {
+      raised = false;
+      relax = prior > cap + 0.01 ? RELAX : relax * 2;
+      cap = roof = scale = prior;
       return true;
     }
-    calm = 0;
+    if (now < again) return false;
     if (scale <= least) {
       if (++floor >= patience) tire(now);
       return false;
     }
-    if (!misses) top = scale;
+    top = scale;
+    was = mean;
     const next = scale * max(0.76, min(0.94, sqrt(line(16) / ms)));
     return step(next < least + 0.06 ? least : next);
   }
 
   function step(next: number): boolean {
-    was = ms;
+    total = looks = 0;
     down = true;
     scale = next;
     return true;
+  }
+
+  function giveUp(now: number): boolean {
+    again = now + pause;
+    pause *= 4;
+    if (scale <= least) tire(now);
+    return restore();
   }
 
   function restore(): boolean {
@@ -309,9 +337,9 @@ export function createPace(options: PaceOptions = {}): Pace {
   }
 
   function tire(now: number): void {
-    if (ms <= line(tired) || tier === 0 || now < barred) return;
+    if (mid <= line(tired) || tier === 0 || now < barred) return;
     floor = 0;
-    if (from < 0 && why !== LOWER) start = ms;
+    if (from < 0 && why !== LOWER) start = mean;
     settleFor(tier - 1, LOWER);
   }
 
@@ -332,16 +360,17 @@ export function createPace(options: PaceOptions = {}): Pace {
       barred = 0;
       bar = BAR;
       rise = climb;
-    }
+    } else if (down || misses) scale = top;
+    if (reason !== BACK) again = 0;
     tried = reason === HIGHER;
     tier = wants = next;
     why = 0;
     roof = most;
     relax = RELAX;
-    calm = misses = floor = late = looks = last.quiet = 0;
-    down = false;
+    cap = calm = misses = floor = late = looks = total = last.quiet = 0;
+    down = raised = false;
     proof = Infinity;
-    wait = reason === BACK ? pause : settle;
+    wait = settle;
     clear();
   }
 

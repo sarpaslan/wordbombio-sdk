@@ -17,18 +17,18 @@ interface Device {
   cpu?: Load;
   queue?: number;
   uneven?: number;
+  seed?: number;
   options?: PaceOptions;
   follow?: boolean;
 }
 
-function device({ hz = 60, lock = () => 0, gpu = () => 2, cpu = () => 1, queue = 2, uneven = 0, options = {}, follow = true }: Device = {}) {
+function device({ hz = 60, lock = () => 0, gpu = () => 2, cpu = () => 1, queue = 2, uneven = 0, seed = 7, options = {}, follow = true }: Device = {}) {
   const pace = createPace({ phone: false, tier: 2, ...options });
   const done: number[] = [];
   const scales: number[] = [];
   const tiers: number[] = [];
   let now = 5000;
   let free = 0;
-  let seed = 7;
   const about = () => 1 + uneven * ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648 - 0.5);
   function run(seconds: number, before: (now: number) => void = () => {}) {
     const until = now + seconds * 1000;
@@ -133,6 +133,57 @@ describe("the picture's resolution", () => {
     assert.equal(pace.scale, 1);
   });
 
+  it("doesn't let tries that failed long ago delay one after a good minute", () => {
+    let cpu = 25;
+    let gpu = 2;
+    const { pace, run } = device({ cpu: () => cpu, gpu: (scale) => gpu * scale * scale, options: { tier: 0 } });
+    run(50);
+    cpu = 1;
+    run(70);
+    assert.equal(pace.scale, 1);
+    gpu = 60;
+    run(10);
+    assert.ok(pace.scale < 0.7);
+  });
+
+  it("leaves a script-bound device its picture and tier, however uneven its frames are", () => {
+    let runs = 0;
+    let kept = 0;
+    for (const hz of [60, 120]) {
+      for (const [ms, uneven] of [[15, 1], [16, 0.5], [17, 0.9]] as const) {
+        for (const hitch of [0, 150]) {
+          for (let seed = 1; seed <= 6; seed++) {
+            let i = 0;
+            const { pace, run } = device({ hz, cpu: () => (++i % 149 ? ms : ms + hitch), uneven, seed });
+            const { fps, low } = run(300);
+            assert.ok(fps < 58);
+            runs++;
+            if (low < 20 && pace.tier === 2) kept++;
+          }
+        }
+      }
+    }
+    assert.ok(kept > runs * 0.95, `${kept} of ${runs}`);
+  });
+
+  it("makes up for a slow minute within the next two, also the second time", () => {
+    for (const [ms, scale] of [[24, 1], [40, 0.85], [60, 0.85], [90, 1], [120, 0.9]] as const) {
+      for (const queue of [1, 2]) {
+        let load: number = ms;
+        const { pace, run } = device({ gpu: (share) => load * share * share, queue, options: { scale, tier: 1 } });
+        for (const spell of [1, 2, 3]) {
+          load = ms;
+          run(60);
+          assert.ok(pace.scale < scale);
+          load = 3;
+          run(90);
+          assert.deepEqual([pace.scale, pace.tier], [1, 1], `${ms} ms, spell ${spell}`);
+          run(120);
+        }
+      }
+    }
+  });
+
   it("reaches a device that draws five frames a second within ten seconds", () => {
     const { pace, run } = device({ gpu: (scale) => 200 * scale * scale, options: { tier: 0 } });
     run(10);
@@ -171,9 +222,10 @@ describe("the tier a pace wants", () => {
   });
 
   it("comes back when no tier helps", () => {
-    const { pace, run, tiers } = device({ cpu: () => 40 });
-    run(900);
-    assert.deepEqual(tiers.slice(0, 3), [1, 0, 2]);
+    const { pace, run, scales, tiers } = device({ cpu: () => 40 });
+    run(90);
+    assert.deepEqual([tiers, scales.length], [[1, 0, 2], 3]);
+    run(810);
     assert.ok(tiers.length <= 6, `${tiers.length} changes`);
     assert.equal(pace.scale, 1);
   });
@@ -191,12 +243,47 @@ describe("the tier a pace wants", () => {
     assert.ok(never.tiers.length <= 9, `${never.tiers.length} changes in an hour`);
   });
 
+  it("stays while an uneven device still draws 44 frames a second", () => {
+    let changes = 0;
+    for (let seed = 1; seed <= 12; seed++) {
+      const { run, tiers } = device({ cpu: () => 14.5, uneven: 1, seed });
+      near(run(300).fps, 44.5);
+      changes += tiers.length;
+    }
+    assert.ok(changes <= 3, `${changes} changes in an hour`);
+  });
+
   it("keeps the scale that helped when it moves a tier, and starts over with a tier the game picks", () => {
     const { pace, run, tiers } = device({ gpu: (scale, tier) => (tier + 1) * 80 * scale * scale, options: { scale: 0.9 } });
     run(12);
     assert.deepEqual([tiers, pace.tier, pace.scale], [[1], 1, 0.5]);
     pace.grade(0);
     assert.deepEqual([pace.tier, pace.wants, pace.scale], [0, 0, 0.9]);
+  });
+
+  it("doesn't keep a lower scale that was only being tried when the game moves the tier late", () => {
+    const { pace, run, scales } = device({ cpu: () => 40, follow: false });
+    run(20);
+    assert.deepEqual([pace.wants, pace.scale], [1, 1]);
+    while (pace.scale === 1) run(0.2);
+    pace.grade(pace.wants);
+    assert.deepEqual([pace.tier, pace.scale, scales.length], [1, 1, 4]);
+  });
+
+  it("takes back a wish the game didn't follow once frames are fast again", () => {
+    let slow = true;
+    let i = 0;
+    const { pace, run } = device({ cpu: (_, tier) => (slow ? (tier === 1 && ++i % 3 === 0 ? 30 : 45) : 5), follow: false });
+    run(20);
+    pace.grade(pace.wants);
+    run(20);
+    assert.deepEqual([pace.tier, pace.wants], [1, 0]);
+    slow = false;
+    run(14);
+    for (let i = 0; i < 40; i++) {
+      run(1);
+      assert.equal(pace.wants, 1);
+    }
   });
 
   it("steps through levels alone when the resolution is fixed", () => {
