@@ -318,6 +318,20 @@ describe("first-person look", () => {
     next.close();
   });
 
+  it("leaves the mouse to a new helper when a closed one was refused", async (t) => {
+    const p = open(t);
+    p.canvas.refusal = "SecurityError";
+    p.look.grab();
+    await p.pass(10);
+    p.look.close();
+    p.canvas.refusal = "";
+    const next = createLook(p.canvas as unknown as HTMLElement);
+    next.grab();
+    await p.pass(1000);
+    assert.equal(next.locked, true);
+    next.close();
+  });
+
   it("looks by dragging where the browser never gives the mouse, unless a menu opened or the page lacked focus", async (t) => {
     const buttons: string[] = [];
     let menu = false;

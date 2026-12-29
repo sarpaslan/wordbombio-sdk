@@ -312,18 +312,18 @@ class PageLook implements Look {
       try {
         await this.canvas.requestPointerLock();
         refused = "";
-        caught = this.locked;
       } catch (e) {
         refused = (e as { name?: string }).name ?? "Error";
       }
       if (!this.locked) await wait(RETRY_MS);
+      caught = !refused && this.locked;
     }
     const locked = this.locked;
     const dropped = own !== this.asking;
     if (!dropped) this.asking = 0;
     if (locked) {
       this.once = true;
-      if ((dropped && own === this.asked) || !this.able()) this.free();
+      if (caught && ((dropped && own === this.asked) || !this.able())) this.free();
       else if (caught && !dropped) freeing = false;
     } else if (tries === TRIES && !this.once && refused && refused !== "NotAllowedError" && document.hasFocus()) this.refused = true;
   }
