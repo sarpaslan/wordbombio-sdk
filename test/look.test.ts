@@ -36,15 +36,22 @@ class Canvas extends EventTarget {
 
 const near = (a: number, b: number, what = "") => assert.ok(Math.abs(a - b) < 1e-9, `${what} ${a} is not ${b}`);
 
-function open(t: TestContext, options: LookOptions = {}, { mouse = true, lockable = true, chat = {} as { focused?: boolean } } = {}) {
+function open(t: TestContext, options: LookOptions = {}, { mouse = true, lockable = true } = {}) {
   let now = 1000;
+  const chat = { focused: false };
+  const chatters = new Set<(on: boolean) => void>();
+  const on = (name: string, fn: (on: boolean) => void) => {
+    assert.equal(name, "chatfocus");
+    chatters.add(fn);
+    return () => void chatters.delete(fn);
+  };
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.mock.method(performance, "now", () => now);
   const page = new Page();
   const canvas = new Canvas(page);
   if (!lockable) Reflect.deleteProperty(canvas, "requestPointerLock");
   const window = Object.assign(new EventTarget(), { focus() {} });
-  const globals: Fields = { document: page, window, innerWidth: 1000, innerHeight: 500, matchMedia: () => ({ matches: mouse }), wb: { chat, safe: { top: 0, right: 0, left: 0 } } };
+  const globals: Fields = { document: page, window, innerWidth: 1000, innerHeight: 500, matchMedia: () => ({ matches: mouse }), wb: { chat, on, safe: { top: 0, right: 0, left: 0 } } };
   for (const [name, value] of Object.entries(globals)) Reflect.set(globalThis, name, value);
   const look = createLook(canvas as unknown as HTMLElement, options);
   const fire = (target: EventTarget, type: string, fields: Fields = {}): Event => {
@@ -67,7 +74,11 @@ function open(t: TestContext, options: LookOptions = {}, { mouse = true, lockabl
     page,
     canvas,
     window,
-    chat,
+    chatters,
+    chat(on: boolean) {
+      chat.focused = on;
+      for (const fn of chatters) fn(on);
+    },
     fire,
     pass,
     pointer,
@@ -146,10 +157,27 @@ describe("first-person look", () => {
     await p.pass(3000);
     assert.equal(p.look.locked, false);
     assert.equal(p.look.refused, false);
-    assert.equal(p.look.waiting, true);
+    assert.equal(p.look.waiting, false, "a click catches nothing while a menu is open");
     p.look.grab();
     await p.pass(300);
     assert.equal(p.look.locked, false);
+    menu = false;
+    assert.equal(p.look.waiting, true);
+  });
+
+  it("waits for no click while the player types or Word Bomb brings the mouse back, and catches with the click that ends the chat", async (t) => {
+    const p = open(t);
+    p.chat(true);
+    assert.equal(p.look.waiting, false);
+    await p.catch();
+    p.chat(false);
+    assert.equal(p.look.locked, true);
+    p.chat(true);
+    p.page.lock(null);
+    p.chat(false);
+    assert.equal(p.look.waiting, false);
+    await p.pass(600);
+    assert.equal(p.look.waiting, true);
   });
 
   it("gives back a mouse that arrives after free, and keeps the one of a newer grab", async (t) => {
@@ -175,12 +203,12 @@ describe("first-person look", () => {
     p.look.free();
     p.look.grab();
     await p.pass(300);
-    p.chat.focused = true;
+    p.chat(true);
     p.page.lock(null);
     p.look.grab();
     await p.pass(300);
     assert.equal(p.look.locked, false, "the player types");
-    p.chat.focused = false;
+    p.chat(false);
     p.look.grab();
     await p.pass(300);
     p.page.lock(null);

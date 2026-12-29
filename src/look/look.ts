@@ -2,6 +2,7 @@ const TRIES = 9;
 const RETRY_MS = 220;
 const ESCAPE_MS = 4000;
 const CHECK_MS = 20;
+const CHAT_MS = 500;
 const NOTCH = 40;
 const FIRST_MOUSE = 1;
 
@@ -110,6 +111,7 @@ interface Finger extends LookFinger {
 interface Wb {
   readonly chat?: { readonly focused?: boolean };
   readonly safe?: { readonly top: number; readonly right: number; readonly left: number };
+  on?(name: "chatfocus", fn: (focused: boolean) => void): () => void;
 }
 
 type Stick = { -readonly [K in keyof LookStick]: LookStick[K] };
@@ -172,6 +174,8 @@ class PageLook implements Look {
   private asked = 0;
   private asking = 0;
   private escape = 0;
+  private typing = wb()?.chat?.focused === true;
+  private typed = -CHAT_MS;
 
   constructor(
     private readonly canvas: HTMLElement,
@@ -210,7 +214,7 @@ class PageLook implements Look {
   }
 
   get waiting(): boolean {
-    return this.mouse && !this.touched && !this.refused && !this.asking && !this.locked;
+    return this.mouse && !this.touched && !this.refused && !this.asking && !this.locked && performance.now() - this.typed >= CHAT_MS && this.able();
   }
 
   get looking(): boolean {
@@ -231,12 +235,14 @@ class PageLook implements Look {
   }
 
   hold(event: PointerEvent, name: string, options: LookHoldOptions = {}): LookFinger {
+    const mouse = event.pointerType === "mouse";
     event.preventDefault();
     event.stopPropagation();
-    if (event.pointerType !== "mouse") this.touch(true);
+    this.typing = false;
+    if (!mouse) this.touch(true);
     this.focus();
     keep(event.currentTarget, event.pointerId);
-    return this.begin(event, event.pointerId, event.pointerType === "mouse", name, false, options.looks ?? true, options.slip ?? this.slip);
+    return this.begin(event, event.pointerId, mouse, name, false, options.looks ?? true, options.slip ?? this.slip);
   }
 
   turn(yaw: number, pitch: number): void {
@@ -282,7 +288,7 @@ class PageLook implements Look {
   }
 
   private able(): boolean {
-    return !document.hidden && !wb()?.chat?.focused && (this.o.able?.() ?? true);
+    return !document.hidden && !this.typing && (this.o.able?.() ?? true);
   }
 
   private async ask(): Promise<void> {
@@ -341,6 +347,13 @@ class PageLook implements Look {
     window.addEventListener("keyup", (e) => {
       if (e.code === "Escape") this.escape = 0;
     }, { signal, capture: true });
+    const off = wb()?.on?.("chatfocus", (focused) => this.chatted(focused));
+    if (off) signal.addEventListener("abort", off);
+  }
+
+  private chatted(focused: boolean): void {
+    if (this.typing && !focused) this.typed = performance.now();
+    this.typing = focused;
   }
 
   private sized(): void {
@@ -364,13 +377,14 @@ class PageLook implements Look {
       this.o.onlock?.(true, false);
       return;
     }
-    const left = !this.ours && !wb()?.chat?.focused && document.hasFocus();
+    const left = !this.ours && !this.typing && document.hasFocus();
     this.ours = false;
     this.clear();
     this.o.onlock?.(false, left);
   }
 
   private pressed(e: PointerEvent): void {
+    this.typing = false;
     const mouse = e.pointerType === "mouse";
     this.byTouch = !mouse;
     if (mouse && this.o.mouse !== false) {
