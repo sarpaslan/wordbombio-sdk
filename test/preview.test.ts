@@ -198,6 +198,29 @@ describe("preview", () => {
     assert.throws(() => wb.playLoop("music/theme.mp3", { music: "loud" }), { name: "TypeError" });
   });
 
+  it("keeps a drawing loop going after an error and stops one the page cancelled", () => {
+    const frames: ((now: number) => void)[] = [];
+    const context = createContext({ console, performance, queueMicrotask, TextEncoder, requestAnimationFrame: (fn: (now: number) => void) => frames.push(fn), cancelAnimationFrame: (id: number) => { frames[id - 1] = () => {}; } });
+    context.window = context;
+    runInContext(previewRuntime({ host: null, lag: 0 }), context);
+    let drawn = 0;
+    const last = () => frames.at(-1)?.(0);
+    const id = context.requestAnimationFrame(function frame() {
+      drawn++;
+      if (drawn === 2) throw new Error("one bad frame");
+      context.requestAnimationFrame(frame);
+    });
+    last();
+    assert.throws(last, /one bad frame/);
+    last();
+    assert.equal(drawn, 3);
+    assert.equal(frames.length, 4);
+    context.cancelAnimationFrame(4);
+    last();
+    assert.equal(drawn, 3);
+    assert.equal(id, 1);
+  });
+
   it("refuses the inputs, words, bytes, buttons and picks a room refuses", async () => {
     const context = createContext({ console, performance, queueMicrotask, TextEncoder });
     context.window = context;

@@ -16,6 +16,8 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 ### Changed
 
 - The preview reads words like a room does: `corazón` arrives as `CORAZON` in Spanish, and characters that are no letter of the player's language are left out. A `--words` file is read the same way.
+- The preview catches the mouse again after chat like a room does: once Escape is up, and with the options your page asked for. It asked while the key was still down, so the browser let go of the mouse again.
+- In the preview an error in a `requestAnimationFrame` loop costs a frame and not the loop, and there is no WebRTC, as in a room.
 - You no longer take accents off before `wb.submit`. Word Bomb's server does it in the player's language.
 - Word Bomb looks after four more things in every hosted client, without an update of the package. See Your client.
   - Sound a phone call or a locked screen stopped comes back on the next tap or key, or when the page is visible again.

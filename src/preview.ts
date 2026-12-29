@@ -135,6 +135,44 @@ export function injectRuntime(page: string, imports: Readonly<Record<string, str
   return TAG + html;
 }
 
+const AS_IN_A_ROOM = `for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) delete window[name];
+if (typeof window.requestAnimationFrame === "function") {
+  const ask = window.requestAnimationFrame.bind(window);
+  const drop = window.cancelAnimationFrame.bind(window);
+  const loops = new WeakSet();
+  const asked = new Map();
+  let running = null;
+  let again = false;
+  window.requestAnimationFrame = function requestAnimationFrame(fn) {
+    if (typeof fn !== "function") return ask(fn);
+    if (fn === running) {
+      loops.add(fn);
+      again = true;
+    }
+    const step = (now) => {
+      running = fn;
+      again = false;
+      let failed = true;
+      try {
+        fn.call(window, now);
+        failed = false;
+      } finally {
+        running = null;
+        if (failed && !again && loops.has(fn) && asked.has(first)) asked.set(first, ask(step));
+        else asked.delete(first);
+      }
+    };
+    const first = ask(step);
+    asked.set(first, first);
+    return first;
+  };
+  window.cancelAnimationFrame = function cancelAnimationFrame(id) {
+    drop(asked.get(id) ?? id);
+    asked.delete(id);
+  };
+}
+`;
+
 const ALONE = `wb.ready = Promise.resolve().then(() => {
   isReady = true;
   emit("ready", wb);
@@ -156,7 +194,7 @@ export function previewRuntime(config: { host: string | null; lag: number; playe
   return `(() => {
 "use strict";
 const __name = (fn) => fn;
-const words = (${wordReader})();
+${AS_IN_A_ROOM}const words = (${wordReader})();
 const config = ${JSON.stringify({ host: config.host, lag: config.lag, still: config.still === true, looks, world: WORLD_PATH, library: LIBRARY_PATH })};
 const storage = ${config.room === true} ? window.sessionStorage : null;
 let tell = null;
@@ -285,10 +323,26 @@ const heard = (from, text) => {
   emit("chat", Object.freeze({ player: from, text, mine: from === wb.me }));
 };
 let chatLock = null;
+let lockArgs = [];
+let lockWait = 0;
+let escaped = false;
 if (typeof document !== "undefined" && document.exitPointerLock) {
   const unlock = document.exitPointerLock;
   document.exitPointerLock = () => { chatLock = null; return unlock.call(document); };
+  const lock = Element.prototype.requestPointerLock;
+  Element.prototype.requestPointerLock = function requestPointerLock(...args) {
+    lockArgs = args;
+    return lock.apply(this, args);
+  };
 }
+const lockAgain = () => {
+  clearTimeout(lockWait);
+  lockWait = 0;
+  if (chat.focused) return;
+  const held = chatLock;
+  chatLock = null;
+  if (held && held.isConnected && !document.pointerLockElement) Promise.resolve(held.requestPointerLock(...lockArgs)).catch(() => {});
+};
 const chatFocus = (on) => {
   if (chat.focused === on) return;
   if (!on) dispatchEvent(new Event("focus"));
@@ -300,9 +354,8 @@ const chatFocus = (on) => {
     document.exitPointerLock();
     chatLock = held;
   } else if (!on && chatLock) {
-    const held = chatLock;
-    chatLock = null;
-    if (held.isConnected) Promise.resolve(held.requestPointerLock()).catch(() => {});
+    if (escaped) lockWait = setTimeout(lockAgain, 1200);
+    else lockAgain();
   }
 };
 const chatLine = (raw) => raw.replace(/https?:\\/\\/\\S+/gi, "\u{1f517}").replace(/\\s+/g, " ").trim();
@@ -334,7 +387,9 @@ const makeChat = () => {
     e.preventDefault();
     const text = e.key === "Enter" ? chatLine(box.value) : "";
     if (e.key === "Enter") box.value = "";
+    escaped = e.key === "Escape";
     box.blur();
+    escaped = false;
     if (text) say(text);
   };
   box.addEventListener("blur", () => {
@@ -1088,6 +1143,7 @@ if (typeof document !== "undefined") {
     else chat.focus();
   }, true);
   addEventListener("keyup", (e) => {
+    if (e.code === "Escape" && lockWait) lockAgain();
     if (!(chatBox && e.target === chatBox.box) && (held === "" || e.code !== held)) return;
     if (e.code === held) held = "";
     e.stopImmediatePropagation();

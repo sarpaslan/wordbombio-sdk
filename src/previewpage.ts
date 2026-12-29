@@ -187,6 +187,7 @@ const heardRoom = {
     const can = m.started && m.leader === sid;
     if (wb.started !== m.started) {
       wb.started = m.started;
+      if (!m.started) chatLock = null;
       emit(m.started ? "start" : "stop");
     }
     if (wb.canStop === can) return;
