@@ -6,7 +6,7 @@ import { CommandRegistry, type CommandDef, type CommandHandler, type Commands } 
 import { Cosmetics } from "./cosmetics.js";
 import { Emitter } from "./emitter.js";
 import { readEnv, requireKey, targetName } from "./env.js";
-import { EVENTS_OFF_TEXT, REALTIME_CLOSE, WordBombError } from "./errors.js";
+import { EVENTS_OFF_TEXT, invalid, REALTIME_CLOSE, WordBombError } from "./errors.js";
 import type { SharedRoomEvents } from "./feed.js";
 import { Http } from "./http.js";
 import { Interactions, type ButtonInteraction, type CommandInteraction } from "./interactions.js";
@@ -25,11 +25,12 @@ import { RestartNotice } from "./restart.js";
 import type { GameRoom, SeatedEvents } from "./room.js";
 import { Lobby, RoomRegistry, type Rooms } from "./rooms.js";
 import { Session, type Capabilities } from "./session.js";
+import { STOP_MAX_MS, STOP_MIN_MS, STOP_MS, stopWith, type StopOptions } from "./stop.js";
 import { Comments, directMessage, Dms, Friends, friendRoom, Names, OwnProfile, Users, type ChatGameKind, type DirectMessage, type FriendRequest, type Invite, type UserLike } from "./social.js";
 import { resolveTarget, type Target, type TargetName } from "./targets.js";
 import type { Friend, FriendRoom, Notification, Room, UserRef } from "./types.js";
 import { DEFAULT_TYPING, resolveTyping, type Typing } from "./typing.js";
-import { num, plain, record, remember, str } from "./util.js";
+import { num, plain, record, remember, str, wholeNumber } from "./util.js";
 import { WatchedRooms } from "./watched.js";
 import { WordsClient, type Words } from "./words.js";
 
@@ -130,7 +131,7 @@ export class WordBomb extends Emitter<BotEvents> {
   private readonly acceptFriends: boolean;
   private readonly followInvites: boolean;
   private listedAt = 0;
-  private closed = false;
+  private closing: Promise<void> | null = null;
   private botsOffTold = false;
   private runningTold = false;
   private readonly hub = (event: PropertyKey, payload: unknown): void => this.emit(event as keyof BotEvents, payload as never);
@@ -254,14 +255,22 @@ export class WordBomb extends Emitter<BotEvents> {
     await this.http.post("player", "/apps/notify", { to: await this.users.resolve(user), text: body });
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
+  close(): Promise<void> {
+    return (this.closing ??= this.shut());
+  }
+
+  stopWith(save: () => unknown = () => {}, opts: StopOptions = {}): void {
+    if (typeof save !== "function") throw invalid("save", "must be a function");
+    stopWith(() => this.close(), save, wholeNumber(opts.ms, "ms", STOP_MIN_MS, STOP_MAX_MS) ?? STOP_MS, (e) => this.fail(e));
+  }
+
+  private async shut(): Promise<void> {
     for (const game of this.chatGames.all) game.leave();
     await Promise.all([this.registry.leaveAll().catch(() => {}), this.boards.close()]);
     this.realtime?.close();
     this.watched.closeAll();
     this.link.close();
+    await this.boards.close();
     this.session.close();
   }
 

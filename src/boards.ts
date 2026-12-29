@@ -379,7 +379,7 @@ export class Boards {
 
   private schedule(): void {
     if (this.timer || this.sending || !this.waiting()) return;
-    const wait = Math.max(this.urgent || this.closing ? 0 : this.timing.gatherMs, this.next - Date.now());
+    const wait = this.closing ? 0 : Math.max(this.urgent ? 0 : this.timing.gatherMs, this.next - Date.now());
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.send();

@@ -4,9 +4,14 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 ## Unreleased
 
+### Added
+
+- `bot.stopWith(save)` ends your process cleanly on Ctrl+C and when pm2, Docker or systemd stops it: it closes the bot, so waiting scores go out, runs your last save and exits, all within 1.5 seconds or the `ms` you give. See Stopping.
+
 ### Changed
 
 - `target: "local"` uploads clients to a modes Worker on `http://127.0.0.1:8791` instead of the live one. It is for Word Bomb staff only.
+- `bot.close()` sends waiting scores at once. It could take a second longer when some had just gone out. Scores your games submit in their `close` go out too, and a second call waits for the first.
 
 ## 5.20.0 - 2026-12-28
 
