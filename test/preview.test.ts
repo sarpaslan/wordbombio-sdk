@@ -113,7 +113,7 @@ describe("preview", () => {
   });
 
   it("pans a sound file and cuts it short, playing or still loading", async () => {
-    const param = (value: number) => ({ value, setValueAtTime() {}, linearRampToValueAtTime(to: number, at: number) { Object.assign(this, { to, at }); } });
+    const param = (value: number) => ({ value, cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime(to: number, at: number) { Object.assign(this, { to, at }); } });
     const nodes: { kind: string; stopped?: number; started?: boolean; gain?: { value: number; to?: number }; pan?: { value: number } }[] = [];
     const node = (kind: string, fields: object = {}) => {
       const made = { kind, connect: (to: unknown) => to, ...fields };
@@ -148,6 +148,54 @@ describe("preview", () => {
     assert.equal(sources().length, 2, "one still loading never starts");
     assert.throws(() => wb.stopSound("fuse"), { name: "TypeError" });
     assert.throws(() => wb.playSound("sounds/door.mp3", { pan: "left" }), { name: "TypeError" });
+  });
+
+  it("plays music at the music volume until the game's own control sets a level", async () => {
+    interface Wire { to: Wire | null; gain: { value: number } }
+    const sources: Wire[] = [];
+    const wire = () => {
+      const gain = { value: 1, cancelScheduledValues() {}, setValueAtTime(v: number) { this.value = v; }, linearRampToValueAtTime(v: number) { this.value = v; } };
+      const node = { to: null as Wire | null, gain, playbackRate: { value: 1 }, connect(to: Wire) { node.to = to; return to; }, disconnect() { node.to = null; }, start() {}, stop() {} };
+      return node;
+    };
+    class AudioContext {
+      currentTime = 0;
+      destination = wire();
+      createGain = wire;
+      createBufferSource = () => {
+        const node = wire();
+        sources.push(node);
+        return node;
+      };
+      decodeAudioData = async () => ({ numberOfChannels: 2, duration: 3 });
+    }
+    const context = createContext({
+      console, performance, queueMicrotask, TextEncoder, URL, URLSearchParams, AudioContext,
+      IDBFactory: class {},
+      addEventListener() {},
+      innerWidth: 800,
+      innerHeight: 600,
+      location: { origin: "http://game.test", search: "?volume=0.4&music=0&master=0.8" },
+      fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) }),
+      document: { baseURI: "http://game.test/", hasFocus: () => true, addEventListener() {}, documentElement: { style: { setProperty() {} } } },
+    });
+    context.window = context;
+    runInContext(previewRuntime({ host: null, lag: 0 }), context);
+    const wb = context.wb;
+    const heard = () => sources.map((source) => {
+      let level = 1;
+      for (let node = source.to; node; node = node.to) level *= node.gain.value;
+      return Math.round(level * 1000) / 1000;
+    });
+    wb.playSound("sounds/door.mp3");
+    wb.playLoop("music/theme.mp3", { music: true, volume: 0.5 });
+    await wb.loadSound("music/theme.mp3");
+    assert.deepEqual(heard(), [0.4, 0]);
+    wb.playLoop("music/theme.mp3", { music: 0.5 });
+    assert.deepEqual(heard(), [0.4, 0.2]);
+    wb.playLoop("music/theme.mp3", { volume: 1, fade: 200 });
+    assert.deepEqual(heard(), [0.4, 0.4]);
+    assert.throws(() => wb.playLoop("music/theme.mp3", { music: "loud" }), { name: "TypeError" });
   });
 
   it("refuses the inputs, words, bytes, buttons and picks a room refuses", async () => {

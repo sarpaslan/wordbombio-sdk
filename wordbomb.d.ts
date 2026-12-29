@@ -11,6 +11,7 @@ interface WbSoundOptions {
   readonly volume?: number;
   readonly rate?: number;
   readonly pan?: number;
+  readonly music?: boolean | number;
 }
 
 interface WbLoopOptions {
@@ -18,6 +19,7 @@ interface WbLoopOptions {
   readonly fade?: number;
   readonly start?: number;
   readonly end?: number;
+  readonly music?: boolean | number;
 }
 
 type WbIcon = string | ImageBitmap | HTMLCanvasElement | OffscreenCanvas | HTMLImageElement;
@@ -177,6 +179,8 @@ interface Wb<State = Record<string, unknown>, View = Record<string, unknown>, Op
   readonly language: string;
   readonly locale: string;
   readonly volume: number;
+  readonly musicVolume: number;
+  readonly masterVolume: number;
   readonly focused: boolean;
   readonly chat: WbChat;
   readonly insets: WbInsets;

@@ -220,6 +220,7 @@ npx @wordbombio/sdk preview client --mode preview.ts
 
 ```js
 wb.playSound("success");
+wb.playLoop("music/theme.ogg", { music: true });
 ```
 
 **Keeping leaderboards:** up to 5 per application, shown on its Word Bomb profile.

@@ -74,6 +74,8 @@ export async function typedClient(): Promise<number> {
   wb.playSound("valley_step_a", { volume: 0.5, rate: 1.05 });
   wb.playSound("sounds/fuse.mp3", { pan: -0.4 });
   wb.stopSound("sounds/fuse.mp3");
+  wb.playSound("music/win.ogg", { music: true });
+  wb.playLoop("music/theme.ogg", { music: wb.masterVolume ? wb.musicVolume / wb.masterVolume : 0, fade: 300 });
   wb.playLoop("CLOCK");
   wb.stopLoop("clock");
   wb.setButtons([
