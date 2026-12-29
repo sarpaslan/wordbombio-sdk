@@ -8,12 +8,15 @@ class Page extends EventTarget {
   pointerLockElement: unknown = null;
   hidden = false;
   focused = true;
+  late = 0;
   hasFocus = () => this.focused;
   exitPointerLock = () => void setTimeout(() => this.lock(null), 10);
   lock(to: unknown): void {
     if (this.pointerLockElement === to) return;
     this.pointerLockElement = to;
-    this.dispatchEvent(new Event("pointerlockchange"));
+    const tell = () => void this.dispatchEvent(new Event("pointerlockchange"));
+    if (this.late) setTimeout(tell, this.late);
+    else tell();
   }
 }
 
@@ -36,7 +39,7 @@ class Canvas extends EventTarget {
 
 const near = (a: number, b: number, what = "") => assert.ok(Math.abs(a - b) < 1e-9, `${what} ${a} is not ${b}`);
 
-function open(t: TestContext, options: LookOptions = {}, { mouse = true, lockable = true } = {}) {
+function open(t: TestContext, options: LookOptions = {}, { mouse = true, lockable = true, safe = { top: 0, right: 0, left: 0 } } = {}) {
   let now = 1000;
   const chat = { focused: false };
   const chatters = new Set<(on: boolean) => void>();
@@ -51,7 +54,7 @@ function open(t: TestContext, options: LookOptions = {}, { mouse = true, lockabl
   const canvas = new Canvas(page);
   if (!lockable) Reflect.deleteProperty(canvas, "requestPointerLock");
   const window = Object.assign(new EventTarget(), { focus() {} });
-  const globals: Fields = { document: page, window, innerWidth: 1000, innerHeight: 500, matchMedia: () => ({ matches: mouse }), wb: { chat, on, safe: { top: 0, right: 0, left: 0 } } };
+  const globals: Fields = { document: page, window, innerWidth: 1000, innerHeight: 500, matchMedia: () => ({ matches: mouse }), wb: { chat, on, safe } };
   for (const [name, value] of Object.entries(globals)) Reflect.set(globalThis, name, value);
   const look = createLook(canvas as unknown as HTMLElement, options);
   const fire = (target: EventTarget, type: string, fields: Fields = {}): Event => {
@@ -178,6 +181,21 @@ describe("first-person look", () => {
     assert.equal(p.look.waiting, false);
     await p.pass(600);
     assert.equal(p.look.waiting, true);
+    p.chat(true);
+    const pad = new EventTarget();
+    pad.addEventListener("pointerdown", (e) => p.look.hold(e as PointerEvent, "fire"));
+    p.fire(pad, "pointerdown", { pointerId: 1, pointerType: "mouse" });
+    p.look.grab();
+    await p.pass(20);
+    assert.equal(p.look.locked, true, "a button of the game ends the chat too");
+  });
+
+  it("catches nothing on a hidden page", async (t) => {
+    const p = open(t);
+    p.page.hidden = true;
+    p.look.grab();
+    await p.pass(300);
+    assert.deepEqual([p.canvas.asks, p.look.waiting], [0, false]);
   });
 
   it("gives back a mouse that arrives after free, and keeps the one of a newer grab", async (t) => {
@@ -212,7 +230,62 @@ describe("first-person look", () => {
     p.look.grab();
     await p.pass(300);
     p.page.lock(null);
-    assert.deepEqual(heard, ["true false", "false false", "true false", "false false", "true false", "false true"]);
+    assert.deepEqual(heard.splice(0), ["true false", "false false", "true false", "false false", "true false", "false true"]);
+    await p.catch();
+    p.page.focused = false;
+    p.page.lock(null);
+    assert.deepEqual(heard.splice(0), ["true false", "false false"], "another window took the mouse");
+    p.page.focused = true;
+    await p.catch();
+    p.look.free();
+    await p.pass(20);
+    p.page.lock(p.canvas);
+    p.page.lock(null);
+    assert.deepEqual(heard, ["true false", "false false", "true false", "false true"], "the game caught the mouse itself");
+  });
+
+  it("never says that the player left when the page freed the mouse, however late the browser tells", async (t) => {
+    for (const late of [10, 20, 40]) {
+      const heard: string[] = [];
+      const onlock = (locked: boolean, left: boolean) => heard.push(`${locked} ${left}`);
+      let menu = false;
+      const p = open(t, { able: () => !menu, onlock });
+      p.page.late = late;
+      p.look.grab();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(p.look.locked, true);
+      p.look.free();
+      await p.pass(100);
+      p.look.grab();
+      menu = true;
+      await p.pass(100);
+      menu = false;
+      assert.equal(p.look.locked, false);
+      assert.ok(!heard.includes("false true"), `${late} ms: ${heard}`);
+      await p.catch();
+      await p.pass(100);
+      p.page.lock(null);
+      await p.pass(100);
+      assert.equal(heard.at(-1), "false true", `${late} ms`);
+      await p.catch();
+      await p.pass(100);
+      p.look.free();
+      p.look.grab();
+      await p.pass(200);
+      p.look.close();
+      heard.length = 0;
+      const next = createLook(p.canvas as unknown as HTMLElement, { onlock });
+      next.grab();
+      await p.pass(200);
+      assert.equal(next.locked, true);
+      p.page.lock(null);
+      await p.pass(50);
+      assert.deepEqual(heard, ["false false", "true false", "false true"], `${late} ms`);
+      next.close();
+      t.mock.timers.reset();
+      t.mock.restoreAll();
+    }
   });
 
   it("looks by dragging where the browser never gives the mouse, unless a menu opened or the page lacked focus", async (t) => {
@@ -245,6 +318,38 @@ describe("first-person look", () => {
     p.pointer("pointermove", 1, 90, 90, "mouse");
     near(p.look.yaw, 0.2);
     assert.deepEqual(buttons, ["0 true", "0 false"]);
+  });
+
+  it("doesn't give up on a browser that only wanted a click first, or that gave the mouse before", async (t) => {
+    const p = open(t);
+    p.canvas.refusal = "NotAllowedError";
+    p.look.grab();
+    await p.pass(3000);
+    assert.deepEqual([p.canvas.asks, p.look.refused, p.look.waiting], [9, false, true]);
+    p.canvas.refusal = "";
+    await p.catch();
+    p.page.lock(null);
+    p.canvas.refusal = "SecurityError";
+    p.look.grab();
+    await p.pass(3000);
+    assert.deepEqual([p.canvas.asks, p.look.refused, p.look.waiting], [19, false, true]);
+  });
+
+  it("turns with the free mouse where the browser never gives it and the game asks for that, but not in a menu", async (t) => {
+    let menu = false;
+    const p = open(t, { able: () => !menu, unlocked: "move", speed: 0.01 });
+    p.canvas.refusal = "WrongDocumentError";
+    p.click();
+    p.move(10, 0);
+    assert.equal(p.look.yaw, 0);
+    await p.pass(3000);
+    p.move(10, 0);
+    near(p.look.yaw, -0.1);
+    p.click();
+    assert.deepEqual([p.look.down(0), p.look.looking], [true, false]);
+    menu = true;
+    p.move(10, 0);
+    near(p.look.yaw, -0.1);
   });
 
   it("takes a mouse plugged into a tablet, and no mouse event a browser makes from a touch", async (t) => {
@@ -297,6 +402,16 @@ describe("first-person look", () => {
     p.pointer("pointercancel", 4, 700, 300);
     assert.deepEqual(ups, ["1 true lift", "2 false lift", "3 false tap", "4 false lost"]);
     assert.equal(p.look.looking, false);
+  });
+
+  it("steers inside the safe area, and turns by the share of the way out of a tap the game wants", (t) => {
+    const p = open(t, { touchSpeed: 5, touchCurve: () => 1, slipKeep: 0.5 }, { mouse: false, safe: { top: 150, right: 100, left: 100 } });
+    p.pointer("pointerdown", 1, 430, 140);
+    assert.equal(p.look.stick.on, false);
+    p.pointer("pointermove", 1, 440, 140);
+    near(p.look.yaw, -0.05);
+    p.pointer("pointerdown", 2, 430, 160);
+    assert.equal(p.look.stick.on, true);
   });
 
   it("lets go of everything when the page loses focus, hides or loses the mouse", async (t) => {

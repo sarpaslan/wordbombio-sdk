@@ -116,6 +116,8 @@ interface Wb {
 
 type Stick = { -readonly [K in keyof LookStick]: LookStick[K] };
 
+let freeing = false;
+
 const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
 const wb = (): Wb | undefined => (globalThis as { wb?: Wb }).wb;
@@ -170,7 +172,6 @@ class PageLook implements Look {
   private byTouch = false;
   private was: boolean;
   private once: boolean;
-  private ours = false;
   private asked = 0;
   private asking = 0;
   private escape = 0;
@@ -255,13 +256,13 @@ class PageLook implements Look {
   }
 
   grab(): void {
-    if (this.asking || this.refused || !this.mouse || this.touched || (this.locked && !this.ours) || !this.able()) return;
+    if (this.asking || this.refused || !this.mouse || this.touched || (this.locked && !freeing) || !this.able()) return;
     void this.ask();
   }
 
   free(): void {
     this.asking = 0;
-    if (this.locked) this.ours = true;
+    if (this.locked) freeing = true;
     document.exitPointerLock?.();
   }
 
@@ -280,7 +281,7 @@ class PageLook implements Look {
     this.clear();
     this.cut.abort();
     this.asking = 0;
-    if (this.locked) document.exitPointerLock();
+    if (this.locked) this.free();
   }
 
   private focus(): void {
@@ -295,7 +296,7 @@ class PageLook implements Look {
 
   private async ask(): Promise<void> {
     const own = (this.asking = ++this.asked);
-    const on = (): boolean => own === this.asking && (!this.locked || this.ours) && this.able();
+    const on = (): boolean => own === this.asking && (!this.locked || freeing) && this.able();
     let refused = "";
     let tries = 0;
     for (; tries < TRIES && on(); tries++) {
@@ -304,7 +305,9 @@ class PageLook implements Look {
         continue;
       }
       while (this.escape && performance.now() - this.escape < ESCAPE_MS && on()) await wait(CHECK_MS);
+      if (on()) this.changed();
       if (!on()) break;
+      freeing = false;
       try {
         await this.canvas.requestPointerLock();
         refused = "";
@@ -375,12 +378,11 @@ class PageLook implements Look {
     this.was = on;
     if (on) {
       this.once = true;
-      this.ours = false;
       this.o.onlock?.(true, false);
       return;
     }
-    const left = !this.ours && !this.typing && document.hasFocus();
-    this.ours = false;
+    const left = !freeing && !this.typing && document.hasFocus();
+    freeing = false;
     this.clear();
     this.o.onlock?.(false, left);
   }
