@@ -1212,6 +1212,7 @@ const look = createLook(canvas, {
   fov: () => camera.fov,
   onlock: (locked, left) => { if (left && wb.started) menu.show(); },
 });
+fireButton.style.touchAction = "none";
 fireButton.addEventListener("pointerdown", (e) => look.hold(e, "fire", { slip: 0 }));
 addEventListener("keydown", (e) => {
   keys.add(e.code);
@@ -1239,7 +1240,7 @@ requestAnimationFrame(frame);
 - Mouse movements of 500 pixels or more in one event are left out (`jump`): browsers make them up now and then.
 - **Fingers.** A finger that goes down on the left 42% of the page, inside the safe area and below the top fifth, steers. Any other looks, also one on the left while the first one steers. `stick: { zone: (x, y, wide, high) => boolean }` picks another place, and `stick: false` leaves all fingers for looking.
 - `look.stick` is always the same object: `on` while a finger steers, `x` and `y` from -1 to 1 (right and down), `originX` and `originY` where it stands in client pixels, `dx` and `dy` the finger's way from there and `pull` the same in reaches, for running past the rim. The stick's `reach` is 54 pixels, which you can set any time, `dead` (0.11) and `full` (0.85) are the shares of it where it starts and where it reaches 1, and past `follow` (1.5) reaches it moves along with the finger.
-- `look.hold(event, name, { looks, slip })` in the `pointerdown` of a button of yours takes that finger: `look.held(name)` is true until it lifts, and the finger looks too once it slid `slip` pixels (4), or at once with 0. `looks: false` keeps it on the button. It cancels the event and stops it from reaching the canvas.
+- `look.hold(event, name, { looks, slip })` in the `pointerdown` of a button of yours takes that finger: `look.held(name)` is true until it lifts, and the finger looks too once it slid `slip` pixels (4), or at once with 0. `looks: false` keeps it on the button. It cancels the event and stops it from reaching the canvas. Give the button `touch-action: none` in your CSS, or the browser takes a sliding finger for scrolling and `look` loses it. The canvas gets that from `createLook`.
 - A finger is `{ id, name, stick, mouse, x, y, startX, startY, at, looks, moved }`, a new object for each touch, so put fields of your own on it. `ondown(finger)` fires for one on the canvas, `onslide(finger)` when it slides more than `slip` pixels (`slipKeep`, 0, is the share of those that still turns the view), and `onup(finger, how)` at the end, with `how` `"tap"` (lifted within `tapMs`, 300, without sliding), `"lift"` or `"lost"`. Set `finger.name = ""` in `onslide` for a button that lets go when the finger slides off. `look.looking` is true while any finger looks.
 - **Buttons and wheel.** `onbutton(button, down, lost)` and `look.down(button)` are for the caught mouse, with the numbers of `MouseEvent.button`; the click that catches it doesn't count. `onwheel(step)` gets 1 or -1 for each notch.
 - `onpress(event, touch)` hears every press on the canvas first, so start your sound there. Return true to keep the press to yourself, like in a menu or while watching: it catches no mouse and starts no finger.
