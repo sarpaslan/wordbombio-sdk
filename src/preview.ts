@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { wireFile, worldFile, worldLibrary } from "./bundle.js";
+import { PAGE_FILES, pageFiles, worldFile, worldLibrary } from "./bundle.js";
 import { WordBombError } from "./errors.js";
 import { ROOM_PAGE, SOCKET_PATH } from "./previewpage.js";
 import { PREVIEW_PLAYERS, PREVIEW_REPLIES, PreviewApp, seatRange } from "./previewrooms.js";
@@ -90,8 +90,8 @@ const OWN_FILES = [
 
 const RUNTIME_PATH = "/_preview/wb.js";
 const ROOT_PATH = "/_preview/root/";
-const WORLD_PATH = "/_sdk/world.js";
-const WIRE_PATH = "/_sdk/wire.js";
+const SDK_PATH = "/_sdk/";
+const WORLD_PATH = `${SDK_PATH}world.js`;
 const LIBRARY_PATH = "/_preview/world.js";
 
 function invalid(field: string, rule: string): WordBombError {
@@ -1208,8 +1208,9 @@ export async function startPreview(options: PreviewOptions): Promise<Preview> {
       return send(res, 400, "text/plain", "bad path");
     }
     if (path === RUNTIME_PATH) return send(res, 200, TYPES[".js"] ?? "", runtime);
-    if (path === WIRE_PATH) return send(res, 200, TYPES[".js"] ?? "", (await app?.pages())?.wire ?? (await wireFile()));
-    if (path === WORLD_PATH) return send(res, 200, TYPES[".js"] ?? "", options.world ? await options.world() : ((await app?.pages())?.world ?? (await worldFile())));
+    const page = PAGE_FILES.find((name) => path === SDK_PATH + name);
+    if (page) return send(res, 200, TYPES[".js"] ?? "", (await app?.pages())?.[page] ?? (await pageFiles()(page)));
+    if (path === WORLD_PATH) return send(res, 200, TYPES[".js"] ?? "", options.world ? await options.world() : ((await app?.pages())?.["world.js"] ?? (await worldFile())));
     if (path === LIBRARY_PATH) return send(res, 200, TYPES[".js"] ?? "", await loadLibrary());
     if (path === SOCKET_PATH) return send(res, 200, "text/plain", "ok");
     await app?.ready;

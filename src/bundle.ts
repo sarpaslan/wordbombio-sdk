@@ -22,8 +22,11 @@ const HOUR_MS = 3_600_000;
 const LIMITED_WAIT_MS = 5 * 60_000;
 const SDK_DIR = "_sdk";
 const WORLD_FILE = `${SDK_DIR}/world.js`;
-const WIRE_FILE = `${SDK_DIR}/wire.js`;
 const CODE = /\.(?:m?js|html)$/;
+
+export const PAGE_FILES = ["wire.js"] as const;
+
+export type PageFile = (typeof PAGE_FILES)[number];
 
 export interface Bundle {
   hash: string;
@@ -155,30 +158,48 @@ export function once(load: () => Promise<Uint8Array>): () => Promise<Uint8Array>
 
 export const worldFile = (): Promise<Uint8Array> => built("worldpage.js");
 
-export const wireFile = (): Promise<Uint8Array> => built("wire.js");
+export function pageFiles(): (name: PageFile) => Promise<Uint8Array> {
+  const read = new Map<PageFile, () => Promise<Uint8Array>>();
+  return (name) => {
+    let load = read.get(name);
+    if (!load) read.set(name, (load = once(() => built(name))));
+    return load();
+  };
+}
 
-export async function sdkFiles(dir: string, files: readonly BundleFile[], world: (() => Promise<Uint8Array>) | null, wire = wireFile): Promise<BundleFile[]> {
+export async function sdkFiles(dir: string, files: readonly BundleFile[], world: (() => Promise<Uint8Array>) | null, page = pageFiles()): Promise<BundleFile[]> {
   const out = world ? [{ p: WORLD_FILE, data: await world() }] : [];
-  if (files.some((f) => CODE.test(f.p) && Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength).includes(WIRE_FILE)) || (await holds(dir, [WIRE_FILE]))) out.push({ p: WIRE_FILE, data: await wire() });
+  const left = new Set(PAGE_FILES.map((name) => `${SDK_DIR}/${name}`));
+  for (const f of files) if (CODE.test(f.p)) strike(left, Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength));
+  await search(dir, left);
+  for (const name of PAGE_FILES) if (!left.has(`${SDK_DIR}/${name}`)) out.push({ p: `${SDK_DIR}/${name}`, data: await page(name) });
   return out;
 }
 
-export async function holds(dir: string, texts: readonly string[]): Promise<boolean> {
+function strike(left: Set<string>, code: Buffer): void {
+  for (const text of left) if (code.includes(text)) left.delete(text);
+}
+
+async function search(dir: string, left: Set<string>): Promise<boolean> {
   const found: Array<{ p: string; abs: string }> = [];
   try {
     await collect(dir, dir, "", found);
   } catch {
     return false;
   }
-  if (found.length > BUNDLE_FILES || found.some((f) => texts.includes(f.p))) return false;
-  const left = new Set(texts);
+  if (found.length > BUNDLE_FILES) return false;
+  const own = found.filter((f) => left.delete(f.p));
   for (const { p, abs } of found) {
-    if (!CODE.test(p)) continue;
-    const code = await readFile(abs);
-    for (const text of left) if (code.includes(text)) left.delete(text);
-    if (left.size === 0) return true;
+    if (left.size === 0) break;
+    if (CODE.test(p)) strike(left, await readFile(abs));
   }
-  return false;
+  for (const { p } of own) left.add(p);
+  return true;
+}
+
+export async function holds(dir: string, texts: readonly string[]): Promise<boolean> {
+  const left = new Set(texts);
+  return (await search(dir, left)) && left.size === 0;
 }
 
 export const worldLibrary = (): Promise<Uint8Array> => built("world.js");
@@ -221,7 +242,7 @@ export async function extraFiles(files: ExtraFiles | null | undefined): Promise<
 
 export function bundlePublisher(session: Session, world: () => Promise<Uint8Array> = worldFile): (dir: string, withWorld?: boolean, files?: ExtraFiles | null) => Promise<string> {
   const page = once(world);
-  const wire = once(wireFile);
+  const pages = pageFiles();
   const uploads: number[] = [];
   let blockedUntil = 0;
   let refusals = 0;
@@ -231,7 +252,7 @@ export function bundlePublisher(session: Session, world: () => Promise<Uint8Arra
   };
   return async (dir, withWorld = false, files = null) => {
     const extra = await extraFiles(files);
-    const bundle = await packBundle(dir, [...(await sdkFiles(dir, extra, withWorld ? page : null, wire)), ...extra]);
+    const bundle = await packBundle(dir, [...(await sdkFiles(dir, extra, withWorld ? page : null, pages)), ...extra]);
     const url = `${session.target.modes}/v1/bundles/${bundle.hash}`;
     const head = await call(session, url, { method: "HEAD" });
     if (head.ok) return bundle.hash;

@@ -1,6 +1,6 @@
 import * as nodeModule from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { extraFiles, once, packBundle, sdkFiles, wireFile, worldFile } from "./bundle.js";
+import { extraFiles, once, packBundle, PAGE_FILES, pageFiles, sdkFiles, worldFile } from "./bundle.js";
 import { Emitter } from "./emitter.js";
 import { invalid, WordBombError } from "./errors.js";
 import { sizeOf, type AppLinkEvents, type Hello } from "./link.js";
@@ -18,10 +18,7 @@ export interface PreviewAppConfig {
   still: boolean;
 }
 
-export interface SdkPages {
-  world: Uint8Array | null;
-  wire: Uint8Array | null;
-}
+export type SdkPages = Readonly<Record<string, Uint8Array | null>>;
 
 export type ToApp =
   | { t: "frame"; frame: Record<string, unknown>; query?: string; crowd?: string[]; turn?: number }
@@ -233,8 +230,8 @@ function localPaths(files: ModeDef["files"]): Record<string, string> {
 async function run(config: PreviewAppConfig): Promise<void> {
   watchImports();
   const worldHalf = once(worldFile);
-  const wireHalf = once(wireFile);
-  const [ownWorld, ownWire] = await Promise.all([worldHalf().catch(() => null), wireHalf().catch(() => null)]);
+  const page = pageFiles();
+  const own: SdkPages = Object.fromEntries(await Promise.all((["world.js", ...PAGE_FILES] as const).map(async (name) => [name, await (name === "world.js" ? worldHalf() : page(name)).catch(() => null)] as const)));
   const link = new PreviewLink();
   const queries = new Map<string, string>();
   let changed = (): void => {};
@@ -244,7 +241,7 @@ async function run(config: PreviewAppConfig): Promise<void> {
     let why = "";
     try {
       const extra = await extraFiles(files);
-      await packBundle(dir, [...(await sdkFiles(dir, extra, world ? worldHalf : null, wireHalf)), ...extra]);
+      await packBundle(dir, [...(await sdkFiles(dir, extra, world ? worldHalf : null, page)), ...extra]);
     } catch (e) {
       why = e instanceof Error ? e.message : String(e);
     }
@@ -310,7 +307,7 @@ async function run(config: PreviewAppConfig): Promise<void> {
   shared = def.shared === true;
   if (def.world) crowds = new Crowds(def.world, link, config);
   link.sent = (frame) => crowds?.hear(frame);
-  link.greeted = (hello) => post({ t: "hello", hello, files: localPaths(def.files), sdk: { world: ownWorld, wire: ownWire }, shared });
+  link.greeted = (hello) => post({ t: "hello", hello, files: localPaths(def.files), sdk: own, shared });
   games.define(def, (game: HostedGame) => {
     if (!shared) post({ t: "opened", k: game.key, options: { ...game.options } });
     try {

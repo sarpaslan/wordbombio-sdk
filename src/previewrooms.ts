@@ -588,7 +588,7 @@ function packScript(dir: string): string {
   }
 }
 
-const sameBytes = (a: Uint8Array | null, b: Uint8Array | null): boolean => (a && b ? Buffer.compare(a, b) === 0 : a === b);
+const sameBytes = (a: Uint8Array | null | undefined, b: Uint8Array | null | undefined): boolean => (a && b ? Buffer.compare(a, b) === 0 : a === b);
 
 class Saves {
   private readonly seen = new Map<string, string>();
@@ -875,7 +875,7 @@ export class PreviewApp {
         this.why = "";
         this.settled();
         this.turned();
-        if (this.failed || turned || (before && !(sameBytes(before.world, message.sdk.world) && sameBytes(before.wire, message.sdk.wire)))) this.reload();
+        if (this.failed || turned || (before && Object.entries(message.sdk).some(([name, bytes]) => !sameBytes(before[name], bytes)))) this.reload();
         this.failed = false;
         for (const room of this.rooms.values()) room.begin();
         return;
