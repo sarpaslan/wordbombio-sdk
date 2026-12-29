@@ -264,6 +264,25 @@ describe("a damaged player store", () => {
     }
   });
 
+  it("finds everybody's newest save when only the type of a key or a save is damaged", async (t) => {
+    const everybody = ["ann", "bob", "cat", "dan", "eve"];
+    for (const [from, damage] of [[-3, "\x12"], [-2, "\x22"]] as const) {
+      const file = place();
+      const first = open(t, file).store;
+      for (const user of everybody) first.save(user, { coins: 1 });
+      await first.copy();
+      for (const user of everybody) first.save(user, { coins: 2 });
+      first.close();
+      hurt(file, 'cat{"coins":2', from, damage);
+      const { store, errors } = open(t, file);
+      assert.deepEqual(everybody.map((user) => store.load(user)?.coins), [2, 2, 2, 2, 2]);
+      assert.equal(errors.length, 1);
+      assert.match(errors[0] ?? "", /keeps them$/);
+      store.close();
+      assert.deepEqual(open(t, file).errors, []);
+    }
+  });
+
   it("starts a new player over and never brings somebody back who was removed", async (t) => {
     for (const [from, damage, copies, told] of [[20, "\0".repeat(40), 1, "new"], [3, "\0\0", 1, "new"], [1, "\0\xff", 2, "n?"]] as const) {
       const file = place();

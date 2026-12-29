@@ -43,6 +43,7 @@ interface Row {
 
 interface Found extends Row {
   key: Uint8Array;
+  body: Uint8Array;
 }
 
 interface Gap {
@@ -66,8 +67,9 @@ const SIDES = ["", "-wal", "-shm", "-journal"];
 const TABLE = "CREATE TABLE IF NOT EXISTS people(user TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID";
 const ANYBODY = "SELECT 1 FROM people LIMIT 1";
 const EVERYBODY = "SELECT user, data, at FROM people";
-const FOUND = "SELECT CAST(user AS BLOB) AS key, data, at FROM people";
-const SUSPECT = "SELECT CAST(user AS BLOB) AS key, CASE WHEN typeof(data) = 'text' AND json_valid(data) THEN NULL ELSE data END AS data FROM people";
+const bytesOf = (column: string) => `CASE WHEN typeof(${column}) IN ('text', 'blob') THEN CAST(${column} AS BLOB) ELSE x'' END`;
+const FOUND = `SELECT ${bytesOf("user")} AS key, ${bytesOf("data")} AS body, at FROM people`;
+const SUSPECT = "SELECT CASE WHEN typeof(user) = 'text' THEN CAST(user AS BLOB) ELSE x'' END AS key, CASE WHEN typeof(data) = 'text' AND json_valid(data) THEN NULL ELSE data END AS data FROM people";
 const CONTROL = /\p{Cc}/u;
 const BEGUN = /^(?:$|[\0{[])/;
 const NAMED = 10;
@@ -113,7 +115,7 @@ function isJson(text: unknown): text is string {
   }
 }
 
-const textOf = (key: Uint8Array) => Buffer.from(key.buffer, key.byteOffset, key.length).toString();
+const textOf = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString();
 
 const isIntact = (key: Uint8Array) => isUtf8(key) && isKey(textOf(key));
 
@@ -243,7 +245,10 @@ function inOrder(rows: readonly Found[]): Set<Found> {
 
 function split(db: DatabaseSync): { good: Found[]; gaps: Gap[] } {
   const rows = db.prepare(FOUND).all() as unknown as Found[];
-  for (const row of rows) row.user = textOf(row.key);
+  for (const row of rows) {
+    row.user = textOf(row.key);
+    row.data = textOf(row.body);
+  }
   const kept = inOrder(rows.filter((row) => isJson(row.data)));
   const good: Found[] = [];
   const gaps: Gap[] = [];
@@ -263,7 +268,7 @@ function split(db: DatabaseSync): { good: Found[]; gaps: Gap[] } {
 
 function isNamed({ key, data }: Found, { after, before }: Gap): boolean {
   if (!isIntact(key) || (after && Buffer.compare(after.key, key) >= 0) || (before && Buffer.compare(key, before.key) >= 0)) return false;
-  return typeof data === "string" && BEGUN.test(data);
+  return BEGUN.test(data);
 }
 
 function fill(good: readonly Row[], gaps: readonly Gap[], place: Place): Row[] {
