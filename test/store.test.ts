@@ -126,14 +126,15 @@ describe("the player store", () => {
 
   it("has every finished write after the process is killed, and never half of one", async () => {
     const file = place();
-    for (const delay of [40, 90]) {
+    for (const [writes, delay] of [[4, 2], [9, 5], [15, 0]] as const) {
       const child = spawn(process.execPath, ["--import", "tsx", CHILD, file, "300"], { stdio: ["ignore", "pipe", "inherit"] });
       let told = "";
       await new Promise<void>((done) => {
         child.on("close", () => done());
         child.stdout.on("data", (part) => {
-          if (!told) setTimeout(() => child.kill("SIGKILL"), delay);
+          const before = told.split("\n").length;
           told += part;
+          if (before <= writes && told.split("\n").length > writes) setTimeout(() => child.kill("SIGKILL"), delay);
         });
       });
       const last = Number(told.slice(0, told.lastIndexOf("\n")).split("\n").at(-1));
@@ -142,7 +143,7 @@ describe("the player store", () => {
       const rounds = new Set(Array.from({ length: 300 }, (_, i) => store.load(`p${i}`)?.round));
       await store.copy();
       store.close();
-      assert.ok(last > 1, `${last}`);
+      assert.ok(last >= writes, `${last}`);
       assert.equal(rounds.size, 1);
       assert.ok(([...rounds][0] ?? 0) >= last, `${[...rounds]} ${last}`);
       assert.deepEqual(errors, []);
