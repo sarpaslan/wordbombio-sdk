@@ -353,7 +353,7 @@ export function createPace(options: PaceOptions = {}): Pace {
   function grade(next: number, settle = SETTLE): void {
     const reason = next === wants ? why : 0;
     if (reason !== LOWER) from = -1;
-    else if (from < 0) from = tier;
+    else if (from < 0) from = min(high, tier);
     if (!reason) {
       scale = top = first;
       pause = PAUSE;

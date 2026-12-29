@@ -261,6 +261,21 @@ describe("the tier a pace wants", () => {
     assert.deepEqual([pace.tier, pace.wants, pace.scale], [0, 0, 0.9]);
   });
 
+  it("stays at or under its first tier when a player tries a higher one and goes back to automatic", () => {
+    for (const load of [{ cpu: () => 40 }, { gpu: (scale: number) => 54 + 36 * scale * scale }]) {
+      const { pace, run } = device({ ...load, options: { tier: 1 }, follow: false });
+      pace.grade(2);
+      run(40);
+      assert.equal(pace.wants, 1);
+      pace.grade(1);
+      for (let i = 0; i < 400; i++) {
+        run(0.1);
+        assert.ok(pace.wants <= 1);
+        if (pace.wants !== pace.tier) pace.grade(pace.wants);
+      }
+    }
+  });
+
   it("doesn't keep a lower scale that was only being tried when the game moves the tier late", () => {
     const { pace, run, scales } = device({ cpu: () => 40, follow: false });
     run(20);
