@@ -29,6 +29,7 @@ export interface Pace {
 
 const { max, min, round, sqrt } = Math;
 const BEAT = 1000 / 60;
+const SLOW = 20;
 const PIXELS = [620_000, 1_250_000, 2_500_000];
 const SHARP = [1.5, 1.6, 2];
 const FRAMES = 40;
@@ -38,7 +39,10 @@ const MOST = 0.6;
 const SPAN = 1300;
 const AWAY = 1500;
 const LOCK_MOST = 56;
-const FASTER = 0.75;
+const FASTER = 0.74;
+const ENDED = 0.85;
+const LONGER = 1.2;
+const TRUSTED = 60_000;
 const HELPED = 0.82;
 const CLEARLY = 0.75;
 const BARELY = 0.92;
@@ -77,7 +81,7 @@ function listen(): void {
 const pick = (list: readonly number[], i: number): number => list[min(i, list.length - 1)] ?? Infinity;
 
 export function createPace(options: PaceOptions = {}): Pace {
-  const { scale: first = 1, tier: high = 1, pixels = PIXELS, sharp = SHARP, least = 0.5, slow = 20, tired = 28, climb = 60_000, idle = () => IDLE } = options;
+  const { scale: first = 1, tier: high = 1, pixels = PIXELS, sharp = SHARP, least = 0.5, slow = SLOW, tired = 28, climb = 60_000, idle = () => IDLE } = options;
   const phone = options.phone ?? matchMedia("(pointer:coarse)").matches;
   const most = max(1, first);
   const patience = first > least ? 3 : 1;
@@ -101,6 +105,9 @@ export function createPace(options: PaceOptions = {}): Pace {
   let wait = START;
   let lock = 0;
   let proof = Infinity;
+  let proven = 0;
+  let spent = 0;
+  let swift = 0;
   let doubt = false;
   let probes = 0;
   let hold = 0;
@@ -129,6 +136,7 @@ export function createPace(options: PaceOptions = {}): Pace {
   if (phone) listen();
 
   const line = (limit: number): number => (lock ? (limit * lock) / BEAT : limit);
+  const good = (): number => line(lock ? max(slow, SLOW) : slow);
 
   function clear(): void {
     n = probes = last.span = 0;
@@ -178,9 +186,12 @@ export function createPace(options: PaceOptions = {}): Pace {
         return false;
       }
       doubt = false;
+      proven = now;
+      spent = ms;
       if (proof < ms * FASTER) return lower(now);
-      lock = min(ms, proof);
-      return misses > 0 && restore();
+      lock = ms;
+      swift = proof;
+      return misses > 0 && giveUp(now);
     }
     gaps[n++] = gap;
     last.span += gap;
@@ -198,8 +209,8 @@ export function createPace(options: PaceOptions = {}): Pace {
     mean = sum / n;
     n = last.span = 0;
     const quick = gaps[QUICK] ?? 0;
-    if (lock && quick < lock * FASTER) lock = 0;
-    const fine = ms <= line(slow);
+    if (lock && quick < swift * ENDED) lock = 0;
+    const fine = ms <= good();
     if (from >= 0 && !why && judge(now)) return false;
     if (down) {
       const share = weigh(was);
@@ -214,10 +225,11 @@ export function createPace(options: PaceOptions = {}): Pace {
     }
     if (fine) return ease(now, length);
     if (++late < 2) return false;
-    proof = min(proof, quick);
-    if (ms >= LOCK_MOST || proof < ms * FASTER) return lower(now);
+    const seen = now - proven < TRUSTED && ms < spent * LONGER ? min(quick, proof) : quick;
+    if (ms >= LOCK_MOST || seen < ms * FASTER) return lower(now);
     if (!skips) return false;
     doubt = true;
+    proof = quick;
     probes = PROBES;
     hold = BETWEEN;
     return false;
@@ -256,7 +268,7 @@ export function createPace(options: PaceOptions = {}): Pace {
   function ease(now: number, length: number): boolean {
     floor = misses = 0;
     proof = Infinity;
-    if (ms >= line(slow) * 0.9) {
+    if (ms >= good() * 0.9) {
       calm = 0;
       return false;
     }

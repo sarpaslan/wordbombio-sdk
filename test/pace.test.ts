@@ -34,6 +34,7 @@ function device({ hz = 60, lock = () => 0, gpu = () => 2, cpu = () => 1, queue =
     const until = now + seconds * 1000;
     let drawn = 0;
     let low = 0;
+    let drops = 0;
     while (now < until) {
       before(now);
       let end = now + 0.1;
@@ -47,14 +48,14 @@ function device({ hz = 60, lock = () => 0, gpu = () => 2, cpu = () => 1, queue =
         end = now + cpu(pace.scale, pace.tier) * about();
         free = Math.max(free, end) + gpu(pace.scale, pace.tier) * about();
         done.push(free);
-      }
+      } else drops++;
       const beat = Math.max(1000 / hz, lock((now - 5000) / 1000));
       let next = now + beat;
       while (next < Math.max(end, done.length < queue ? 0 : (done[done.length - queue] ?? 0))) next += beat;
       if (pace.scale < (options.scale ?? 1)) low += next - now;
       now = next;
     }
-    return { fps: drawn / seconds, low: low / 1000 };
+    return { fps: drawn / seconds, low: low / 1000, drops };
   }
   return { pace, run, scales, tiers };
 }
@@ -109,6 +110,63 @@ describe("the picture's resolution", () => {
     assert.ok(slow.pace.scale < 0.8);
   });
 
+  it("climbs to full once a lock ends that was only a little slower than the display", () => {
+    for (const hz of [45, 48]) {
+      const { pace, run } = device({ lock: (seconds) => (seconds < 60 ? 1000 / hz : 0), options: { scale: 0.85 } });
+      run(50);
+      near(pace.lock, 1000 / hz);
+      run(40);
+      assert.deepEqual([pace.lock, pace.scale], [0, 1]);
+    }
+  });
+
+  it("notices a lock that starts while a slow device waits for its next try", () => {
+    for (const hz of [30, 45, 48]) {
+      for (const tier of [0, 2]) {
+        let cpu = 17;
+        const { pace, run, scales, tiers } = device({ lock: (seconds) => (seconds < 60 ? 0 : 1000 / hz), cpu: () => cpu, uneven: 0.2, queue: 1, options: { tier } });
+        run(60);
+        cpu = 3;
+        const moves = scales.length + tiers.length;
+        assert.ok(moves > 0);
+        const { drops } = run(600);
+        assert.ok(drops <= 6, `${drops} frames dropped at ${hz}`);
+        assert.equal(scales.length + tiers.length, moves);
+        near(pace.lock, 1000 / hz);
+      }
+    }
+  });
+
+  it("gets a slow device its picture back when a battery saver starts and the load is gone, without moving its tier", () => {
+    for (const [hz, ms, beats] of [[60, 200, [2]], [90, 90, [3]], [144, 90, [4, 5, 5, 5, 5]]] as const) {
+      let i = 0;
+      let load: number = ms;
+      const { pace, run, tiers } = device({ hz, lock: (seconds) => (seconds < 70 ? 0 : ((beats[++i % beats.length] ?? 0) * 1000) / hz), gpu: (scale) => load * scale * scale });
+      run(70);
+      assert.equal(pace.scale, 0.5);
+      load = 3;
+      const moves = tiers.length;
+      run(130);
+      assert.deepEqual([pace.scale, tiers.length], [1, moves], `${hz}`);
+    }
+  });
+
+  it("checks a lock once when the display can't draw its frames evenly, or can't reach what the game asks for", () => {
+    for (const [hz, short, slow] of [[144, 4, 20], [144, 3, 20], [60, 1, 12]] as const) {
+      let i = 0;
+      const { run, scales, tiers } = device({ hz, lock: () => ((short + (short > 1 && ++i % 5 ? 1 : 0)) * 1000) / hz, options: { slow } });
+      assert.equal(run(600).drops, 3);
+      assert.deepEqual([scales, tiers], [[], []]);
+    }
+  });
+
+  it("doesn't switch back and forth when a locked device only just keeps up", () => {
+    let i = 0;
+    const { pace, run, scales } = device({ hz: 120, lock: () => (pace.scale < 1 ? 25 : ([1000 / 30, 1000 / 60][++i % 6] ?? 25)) });
+    run(300);
+    assert.ok(scales.length <= 8, `${scales.length} changes`);
+  });
+
   it("goes down until a slow graphics chip keeps up, then stays about there", () => {
     for (const queue of [1, 2]) {
       for (const [ms, fps] of [[24, 48], [30, 45], [60, 45], [200, 14]] as const) {
@@ -128,8 +186,9 @@ describe("the picture's resolution", () => {
     const { pace, run, scales } = device({ cpu: () => 25, options: { tier: 0 } });
     assert.ok(run(12).low < 8);
     assert.equal(pace.scale, 1);
-    run(600);
+    const { drops } = run(600);
     assert.ok(scales.length <= 12, `${scales.length} changes`);
+    assert.ok(drops <= 60, `${drops} frames dropped`);
     assert.equal(pace.scale, 1);
   });
 
