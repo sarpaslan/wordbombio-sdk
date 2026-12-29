@@ -283,6 +283,29 @@ describe("a damaged player store", () => {
     }
   });
 
+  it("gives nobody the save of a neighbour whose damaged key reads like theirs", async (t) => {
+    const everybody = ["event/1", "event/2", "event/3"];
+    const cases = [
+      ["event/2", "1", [], [1, 1, 2], "event/1, event/2"],
+      ["event/1", "2", [], [1, 1, 2], "event/2, event/1"],
+      ["event/2", "1", ["event/2"], [1, 0, 2], "event/1. Starting over: ?"],
+      ["event/2", "1", ["event/1"], [0, 1, 2], "event/2. Starting over: event/1"],
+    ] as const;
+    for (const [user, damage, fresh, coins, told] of cases) {
+      const file = place();
+      const first = open(t, file).store;
+      for (const one of everybody) if (!fresh.some((late) => late === one)) first.save(one, long(one, 1));
+      await first.copy();
+      for (const one of everybody) first.save(one, long(one, 2));
+      first.close();
+      hurt(file, `${user}{"coins":2`, 6, damage);
+      const { store, errors } = open(t, file);
+      assert.deepEqual(everybody.map((one) => store.load(one)), everybody.map((one, i) => (coins[i] ? long(one, coins[i]) : null)));
+      assert.equal(errors.length, 1);
+      assert.ok(errors[0]?.endsWith(`keeps them. Back to the newest good copy: ${told}`), errors[0]);
+    }
+  });
+
   it("starts a new player over and never brings somebody back who was removed", async (t) => {
     for (const [from, damage, copies, told] of [[20, "\0".repeat(40), 1, "new"], [3, "\0\0", 1, "new"], [1, "\0\xff", 2, "n?"]] as const) {
       const file = place();

@@ -43,7 +43,6 @@ interface Row {
 
 interface Found extends Row {
   key: Uint8Array;
-  body: Uint8Array;
 }
 
 interface Gap {
@@ -73,6 +72,7 @@ const SUSPECT = "SELECT CASE WHEN typeof(user) = 'text' THEN CAST(user AS BLOB) 
 const CONTROL = /\p{Cc}/u;
 const BEGUN = /^(?:$|[\0{[])/;
 const NAMED = 10;
+const NOBODY = { user: "\0", key: new Uint8Array() };
 
 class Damage extends Error {}
 
@@ -244,23 +244,23 @@ function inOrder(rows: readonly Found[]): Set<Found> {
 }
 
 function split(db: DatabaseSync): { good: Found[]; gaps: Gap[] } {
-  const rows = db.prepare(FOUND).all() as unknown as Found[];
-  for (const row of rows) {
-    row.user = textOf(row.key);
-    row.data = textOf(row.body);
-  }
+  const found = db.prepare(FOUND).iterate() as unknown as Iterable<Pick<Found, "key" | "at"> & { body: Uint8Array }>;
+  const rows = Array.from(found, ({ key, body, at }): Found => ({ user: textOf(key), data: textOf(body), at, key }));
   const kept = inOrder(rows.filter((row) => isJson(row.data)));
   const good: Found[] = [];
   const gaps: Gap[] = [];
   let gap: Gap | null = null;
+  let last: Found | null = null;
   for (const row of rows) {
-    if (kept.has(row)) {
+    const twin = last !== null && Buffer.compare(last.key, row.key) === 0 && isJson(last.data);
+    last = row;
+    if (kept.has(row) && !twin) {
       if (gap) gap.before = row;
       gap = null;
       good.push(row);
     } else {
       if (!gap) gaps.push((gap = { after: good.at(-1) ?? null, before: null, lost: [] }));
-      gap.lost.push(row);
+      gap.lost.push(twin ? { ...row, ...NOBODY } : row);
     }
   }
   return { good, gaps };
