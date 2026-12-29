@@ -48,6 +48,8 @@ const DAY = /^\d{4}-\d\d-\d\d$/;
 const SIDES = ["", "-wal", "-shm", "-journal"];
 const TABLE = "CREATE TABLE IF NOT EXISTS people(user TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID";
 const ANYBODY = "SELECT 1 FROM people LIMIT 1";
+const SUSPECT = "SELECT user, data FROM people WHERE NOT json_valid(data)";
+const NAMED = 10;
 
 class Damage extends Error {}
 
@@ -70,8 +72,39 @@ function keyOf(player: StorePlayer): string | null {
 
 const holds = (file: string) => existsSync(file) && statSync(file).size > 0;
 
+const asideOf = (file: string) => `${file}.damaged-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+
+const names = (users: readonly string[]) => users.slice(0, NAMED).join(", ") + (users.length > NAMED ? ` and ${users.length - NAMED} more` : "");
+
 function drop(file: string): void {
   for (const side of SIDES) rmSync(file + side, { force: true });
+}
+
+function isJson(text: unknown): text is string {
+  if (typeof text !== "string") return false;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function brokenIn(db: DatabaseSync): string[] {
+  return db.prepare(SUSPECT).all().filter((row) => !isJson(row.data)).map((row) => String(row.user));
+}
+
+function together(db: DatabaseSync, run: () => void): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    run();
+    db.exec("COMMIT");
+  } catch (e) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {}
+    throw e;
+  }
 }
 
 function verify(db: DatabaseSync): void {
@@ -125,6 +158,8 @@ async function copyTo(file: string, fresh: string): Promise<void> {
   try {
     made.exec("PRAGMA journal_mode=DELETE");
     verify(made);
+    const broken = brokenIn(made);
+    if (broken.length) throw new Damage(`the saves of ${names(broken)} can't be read`);
   } finally {
     made.close();
   }
@@ -133,7 +168,7 @@ async function copyTo(file: string, fresh: string): Promise<void> {
 function recover(file: string, copies: readonly string[], why: string): string {
   const fresh = `${file}.new`;
   const good = copies.find((copy) => usable(copy, fresh));
-  const aside = `${file}.damaged-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  const aside = asideOf(file);
   const kept = existsSync(file) ? `, and the old file is ${aside} now` : "";
   for (const side of SIDES) if (existsSync(file + side)) renameSync(file + side, aside + side);
   if (good) renameSync(fresh, file);
@@ -152,6 +187,41 @@ function start(place: Place, failed: (text: string) => void): DatabaseSync {
     failed(recover(file, copies, reason(e)));
     return connect(file, false);
   }
+}
+
+function mend(db: DatabaseSync, place: Place, failed: (text: string) => void): void {
+  const broken = brokenIn(db);
+  if (!broken.length) return;
+  const { file } = place;
+  const aside = asideOf(file);
+  const fresh = `${file}.new`;
+  const found = new Map<string, string>();
+  db.prepare("VACUUM INTO ?").run(aside);
+  for (const copy of copiesOf(place)) {
+    if (found.size === broken.length) break;
+    if (!usable(copy, fresh)) continue;
+    const old = new DatabaseSync(fresh);
+    const read = old.prepare("SELECT data FROM people WHERE user = ?");
+    for (const user of broken) {
+      const data = found.has(user) ? undefined : read.get(user)?.data;
+      if (isJson(data)) found.set(user, data);
+    }
+    old.close();
+  }
+  drop(fresh);
+  const put = db.prepare("UPDATE people SET data = ? WHERE user = ?");
+  const remove = db.prepare("DELETE FROM people WHERE user = ?");
+  together(db, () => {
+    for (const user of broken) {
+      const data = found.get(user);
+      if (data === undefined) remove.run(user);
+      else put.run(data, user);
+    }
+  });
+  const lost = broken.filter((user) => !found.has(user));
+  const back = found.size ? `. Back to the newest good copy: ${names([...found.keys()])}` : "";
+  const over = lost.length ? `. Starting over: ${names(lost)}` : "";
+  failed(`${file} had saves that can't be read, and ${aside} keeps them${back}${over}`);
 }
 
 function* oldRows(file: string, sql: string | undefined): Generator<[user: unknown, data: unknown]> {
@@ -180,7 +250,7 @@ function takeOver(db: DatabaseSync, file: string, sql: string | undefined, faile
   let taken = 0;
   try {
     for (const [user, data] of oldRows(file, sql)) {
-      if (typeof user !== "string" || !user || typeof data !== "string") throw new Error("every row needs a user and its data, both text");
+      if (typeof user !== "string" || !user || !isJson(data)) throw new Error(`every row needs a user and its data as JSON text, and the row of ${String(user)} doesn't have both`);
       taken += Number(add.run(user, data, at).changes);
     }
   } catch (e) {
@@ -221,6 +291,12 @@ export function openStore<T>(path: string | URL, options: StoreOptions = {}): St
     throw e;
   }
 
+  try {
+    mend(db, place, failed);
+  } catch (e) {
+    failed(`${file} has saves that can't be read, and mending them failed: ${reason(e)}`, e);
+  }
+
   const waiting = new Map<string, string>();
   const gone = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -240,15 +316,12 @@ export function openStore<T>(path: string | URL, options: StoreOptions = {}): St
     timer = undefined;
     if (!waiting.size && !gone.size) return true;
     try {
-      db.exec("BEGIN IMMEDIATE");
-      for (const key of gone) sql.remove.run(key, `${key}0`, key, `${key}/`);
-      const at = Date.now();
-      for (const [key, data] of waiting) sql.write.run(key, data, at);
-      db.exec("COMMIT");
+      together(db, () => {
+        for (const key of gone) sql.remove.run(key, `${key}0`, key, `${key}/`);
+        const at = Date.now();
+        for (const [key, data] of waiting) sql.write.run(key, data, at);
+      });
     } catch (e) {
-      try {
-        db.exec("ROLLBACK");
-      } catch {}
       if (closed) failed(`${file}: the last saves of ${waiting.size} players are lost: ${reason(e)}`, e);
       else {
         timer = setTimeout(flush, wait);
@@ -268,6 +341,7 @@ export function openStore<T>(path: string | URL, options: StoreOptions = {}): St
     if (closed || existsSync(today)) return;
     flush();
     if (!db.prepare(ANYBODY).get()) return;
+    mend(db, place, failed);
     mkdirSync(place.folder, { recursive: true });
     const fresh = join(place.folder, `${place.name}.new`);
     drop(fresh);
@@ -284,7 +358,7 @@ export function openStore<T>(path: string | URL, options: StoreOptions = {}): St
   const copy = () => (copying = copying.catch(() => {}).then(copyToday));
 
   const look = () => {
-    copy().catch((e: unknown) => failed(`${file}: today's copy failed${isDamage(e) ? " because the file is damaged, and a restart goes back to the newest good copy" : ""}: ${reason(e)}`, e));
+    copy().catch((e: unknown) => failed(`${file}: today's copy failed${isDamage(e) ? " because the file is damaged, and a restart mends it from the newest good copy" : ""}: ${reason(e)}`, e));
   };
 
   function close(): void {

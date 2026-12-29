@@ -708,7 +708,7 @@ It needs Node 22.16 or newer. Only one process may use a file, and the folder st
 - `store.forget(player)` removes a player and every key under theirs, like that `<userId>/moon`. The daily copies keep them until they are replaced.
 - `store.expire(prefix, ms)` removes the entries whose key starts with `prefix` and that weren't saved for that long.
 - Every day (UTC) the store puts a checked copy into a `copies` folder next to the file, like `players-2026-12-29.db`, and keeps the last 7. `await store.copy()` makes today's now if there is none. They are on the same disk, so copy that folder somewhere else if you want to survive losing it. Never copy only the file itself while your process runs: the newest saves can still be in `players.db-wal`.
-- A file that is damaged, empty or gone when you open it is replaced by the newest good copy, and the damaged one stays next to it as `players.db.damaged-<time>`. Without a good copy everybody starts over. To start over on purpose, delete `copies` too.
+- A file that is damaged, empty or gone when you open it is replaced by the newest good copy, and the damaged one stays next to it as `players.db.damaged-<time>`. Without a good copy everybody starts over. When only some players' data is damaged, only they go back to the newest copy that still has theirs, or start over when none has. To start over on purpose, delete `copies` too.
 - All of that goes to `onError`, an option of `openStore` that gets an `Error`. Without it, it goes to `console.error`.
 - `load` throws when the file can't be read while you run, so a game never takes a player for a new one. After `store.close()`, `load` and `save` throw too.
 
@@ -720,7 +720,7 @@ openStore("./data/players.db", { from: { file: "./data/old.db", sql: "SELECT id 
 ```
 
 - Without `sql` the old file is JSON: an object with one entry for each player, by user id. With `sql` it's an SQLite file, and the query gives a `user` and `data`, the player's JSON as text, for each one.
-- All players come over or none: an old file that can't be read to its end makes `openStore` throw. The old file is only read, and stays as it is. Later starts don't read it again.
+- All players come over or none: an old file that can't be read to its end, or that holds data that isn't JSON, makes `openStore` throw. The old file is only read, and stays as it is. Later starts don't read it again.
 - Players the store already has keep what they have there. `store.imported` says how many came over at this start.
 
 ### Options
