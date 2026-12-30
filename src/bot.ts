@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Client } from "@colyseus/sdk";
+import { Activity, activityOf } from "./activity.js";
 import type { AutoplayOptions } from "./autoplay.js";
 import { ChatGames, type ChatGame, type ChatGameEvents } from "./chatgames.js";
 import { CommandRegistry, type CommandDef, type CommandHandler, type Commands } from "./commands.js";
@@ -37,6 +38,7 @@ import { WordsClient, type Words } from "./words.js";
 const NOTIFY_MAX = 200;
 const REQUESTS_MAX = 200;
 const RELIST_GAP = 5000;
+const ACTIVITY_TIMEOUT_MS = 8000;
 
 export interface ConnectOptions {
   key?: string;
@@ -121,6 +123,7 @@ export class WordBomb extends Emitter<BotEvents> {
   private readonly link: AppLink;
   private readonly restart: RestartNotice;
   private readonly modes: HostedGames;
+  private activity: Activity | null = null;
   private readonly promptFeed: PromptFeed;
   private readonly appLanguage: AppLanguage;
   private readonly feed: NotificationFeed;
@@ -238,7 +241,9 @@ export class WordBomb extends Emitter<BotEvents> {
   }
 
   mode<S extends object = Record<string, unknown>, V extends object = Record<string, unknown>, const O extends OptionDefs = {}, D = unknown>(def: ModeDef<O, D>, handler: ModeHandler<S, V, O, D>): void {
+    const activity = activityOf(def?.activity);
     this.modes.define(def, handler);
+    if (activity) this.activity = new Activity(activity, { games: this.modes, http: new Http(this.session, ACTIVITY_TIMEOUT_MS), me: () => this.me, failed: (e) => this.fail(e) });
   }
 
   prompts<const O extends OptionDefs = {}>(feeder: PromptFeeder<O>, def?: PromptsDef<O>): void {
@@ -266,6 +271,7 @@ export class WordBomb extends Emitter<BotEvents> {
 
   private async shut(): Promise<void> {
     for (const game of this.chatGames.all) game.leave();
+    this.activity?.close();
     this.link.close();
     await Promise.all([this.registry.leaveAll().catch(() => {}), this.boards.close()]);
     this.realtime?.close();
@@ -327,6 +333,7 @@ export class WordBomb extends Emitter<BotEvents> {
   private cutOff(): void {
     this.chatGames.closeAll();
     this.watched.closeAll();
+    this.activity?.close();
     this.link.close();
     this.emit("banned", undefined);
   }

@@ -1,3 +1,4 @@
+export type { ActivityOptions } from "./activity.js";
 export { WordBomb } from "./bot.js";
 export type { BotEvents, ChatGameInvite, ConnectOptions, ReceivedInvite } from "./bot.js";
 export type { AnswerOptions, ChatMessage, FindOptions, GameRoom, GameRoomEvents, PlayOptions, Regen, RoomSettings, SeatedEvents, SubmitOutcome, Turn } from "./room.js";

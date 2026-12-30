@@ -127,6 +127,7 @@ export interface HostPort {
   kept(): Uint8Array | null;
   limits(): { frames: number; bytes: number; rate?: number; each?: number };
   prefer?(entity: Ent, sid: string): number;
+  away?(sid: string): boolean;
   wait?(ms: number, run: () => void): () => void;
 }
 

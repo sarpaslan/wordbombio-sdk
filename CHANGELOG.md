@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- `activity` in `bot.mode` also runs your mode as a Discord Activity of its own, in the same process: people who launch it in Discord play in the same shared game as Word Bomb's rooms, with their Word Bomb accounts and full avatars, and without the game server's limits. For applications Word Bomb runs itself. See Discord Activities.
+
 ## 5.21.0 - 2026-12-29
 
 ### Added

@@ -2628,7 +2628,7 @@ class Host<D> implements HostWorld<D> {
       if ((turn + sight.n) % RANK_TURNS === 0) this.rank(sight, view.sid, turn, most, slowest);
       const went = this.crowdDelta(crowd, p, sight, T, now);
       if (went === true) sent++;
-      else if (went === false) refused.push(p);
+      else if (went === false && !this.port.away?.(p.sid)) refused.push(p);
       view.near?.clear();
     }
     this.keepFree = 0;

@@ -10,6 +10,10 @@ const LF = 10;
 
 export const UNSENDABLE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u;
 
+const TLDS = "(?:com|gg|io|net|org|fun|xyz|dev|app|me|tv|cc|co|us|uk|ru|de|fr|pro|link|click|info|biz|ws|top|site|online|live|store|space|tech|world)";
+const STRIP = /[\u{0}-\u{9}\u{B}-\u{1F}\u{7F}-\u{A0}\u{200B}\u{200C}\u{202A}-\u{202E}\u{2066}-\u{2069}\u{FEFF}]|\u{200D}(?:(?<!\p{Extended_Pictographic}[\u{FE0F}\p{Emoji_Modifier}]?\u{200D})|(?!\p{Extended_Pictographic}))/gu;
+const MASK = new RegExp(`https?:\\/\\/\\S+|(?<![-.a-z0-9])[-.a-z0-9]*\\.${TLDS}\\b[-.a-z0-9]*|p(?:a?[e3\u00e9\u00e8\u00ea]|\u00e6|\u00e4)\\u{301}?d[o0\u00f3\u00f2](?:(?:ph|f)[i1\u00edy]l|-?crimin)[\\p{L}\\p{M}\\p{N}]*`, "giu");
+
 export const SERVER_LIMITS: AppLimits = { details: 4, byteParts: 64, frames: 60, events: 60, bytes: 196_608, seatBytes: 65_536, seatFrames: 60, appFrames: 1_000, appBytes: 1_048_576, appEgress: 8_388_608, appSends: 6_000, rooms: 16, stateMax: 131_072, viewMax: 32_768, eventMax: 32_768, frameMax: 163_840, controlMax: 32_768, controlBytes: 262_144, checkMs: 2_000, logPatches: 64, logBytes: 16_384, targets: 64, byteFrames: 60, byteMax: 4_096, inFrames: 30, inMax: 128, keepMax: 16_384 };
 
 export interface MatchOutcome {
@@ -52,6 +56,26 @@ export function inputData(data: unknown): unknown {
   const text = JSON.stringify(data);
   if (text === undefined || Buffer.byteLength(text) > DATA_BYTES) throw invalid("data", `is JSON of at most ${DATA_BYTES} bytes, as wb.send takes`);
   return received(JSON.parse(text), DATA_DEPTH);
+}
+
+export function cleanText(text: string): string {
+  return text.replace(STRIP, "").replace(MASK, "***").trim();
+}
+
+function cleaned(value: unknown): unknown {
+  if (typeof value === "string") return cleanText(value);
+  if (typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value)) return value.map(cleaned);
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => {
+      if (cleanText(key) !== key) throw invalid("data", "has a key the server refuses");
+      return [key, cleaned(item)];
+    }),
+  );
+}
+
+export function cleanData(data: unknown): unknown {
+  return cleaned(inputData(data));
 }
 
 export function outcomeOf(body: Readonly<Record<string, unknown>>, played: ReadonlySet<string>): MatchOutcome | "aborted" {
