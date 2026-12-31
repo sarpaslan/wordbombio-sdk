@@ -41,6 +41,51 @@ export function jsonBytes(text: string): number {
 
 const commas = (n: number) => (n > 0 ? n - 1 : 0);
 
+class Print {
+  constructor(readonly keys: string[] | null, readonly values: unknown[]) {}
+}
+
+function print(v: object): Print | null {
+  const list = Array.isArray(v);
+  if ("toJSON" in v || (!list && Object.getPrototypeOf(v) !== Object.prototype)) return null;
+  const keys: string[] = [];
+  const values: unknown[] = [];
+  const add = (item: unknown) => {
+    const kept = typeof item === "object" && item !== null ? print(item) : item;
+    values.push(kept);
+    return kept !== null || item === null;
+  };
+  if (list) {
+    for (let i = 0; i < v.length; i++) if (!add(v[i])) return null;
+    return new Print(null, values);
+  }
+  for (const key in v) {
+    keys.push(key);
+    if (!add((v as Record<string, unknown>)[key])) return null;
+  }
+  return new Print(keys, values);
+}
+
+function same(was: unknown, v: unknown): boolean {
+  if (was === v) return true;
+  if (typeof was !== "object" || was === null || typeof v !== "object" || v === null) return false;
+  const { keys, values } = was as Print;
+  if (keys === null) {
+    if (!Array.isArray(v) || v.length !== values.length) return false;
+    for (let i = 0; i < values.length; i++) if (values[i] !== v[i] && !same(values[i], v[i])) return false;
+    return true;
+  }
+  if (Object.getPrototypeOf(v) !== Object.prototype) return false;
+  let i = 0;
+  for (const key in v) {
+    if (key !== keys[i]) return false;
+    const old = values[i++];
+    const now = (v as Record<string, unknown>)[key];
+    if (old !== now && !same(old, now)) return false;
+  }
+  return i === keys.length;
+}
+
 export class Differ {
   next: unknown = undefined;
   size = 0;
@@ -54,6 +99,7 @@ export class Differ {
   private readonly path: PathKey[] = [];
   private readonly stack: object[] = [];
   private readonly meta = new WeakMap<object, Meta>();
+  private readonly prints = new WeakMap<object, Print>();
 
   run(prev: unknown, value: unknown, root: string, maxBytes: number): boolean {
     this.ops.length = 0;
@@ -98,9 +144,9 @@ export class Differ {
   private diff(prev: unknown, v: unknown): unknown {
     if (v === prev) return prev;
     if (Array.isArray(v)) {
-      if (Array.isArray(prev) && prev.length === v.length) return this.diffArray(prev, v);
+      if (Array.isArray(prev) && prev.length === v.length) return this.stack.length === 1 ? this.compare(prev, v) : this.diffArray(prev, v);
     } else if (isObject(v)) {
-      if (isObject(prev)) return this.diffObject(prev, v);
+      if (isObject(prev)) return this.stack.length === 1 ? this.compare(prev, v) : this.diffObject(prev, v);
     } else {
       this.set(v);
       return v;
@@ -108,6 +154,16 @@ export class Differ {
     const node = this.copy(v);
     this.set(node);
     return node;
+  }
+
+  private compare(prev: object, cur: object): unknown {
+    const was = this.prints.get(prev);
+    if (was && same(was, cur)) return prev;
+    const node = Array.isArray(cur) ? this.diffArray(prev as unknown[], cur) : this.diffObject(prev as Record<string, unknown>, cur as Record<string, unknown>);
+    if (node !== prev) return node;
+    const now = print(cur);
+    if (now) this.prints.set(prev, now);
+    return prev;
   }
 
   private diffObject(prev: Record<string, unknown>, cur: Record<string, unknown>): Record<string, unknown> {
