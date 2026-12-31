@@ -18,6 +18,8 @@ const SCALES = [0.55, 0.7, 0.85, 0.9, 1];
 
 export const has = (name: string): boolean => new URLSearchParams(location.search).has(name);
 
+export const handheld = (): boolean => matchMedia("(pointer:coarse)").matches || (/^mac/i.test(navigator.platform) && navigator.maxTouchPoints > 1);
+
 function asked(name: string, otherwise: number): number {
   return has(name) ? Number(new URLSearchParams(location.search).get(name)) : otherwise;
 }
@@ -44,7 +46,7 @@ function rate(name: string): [tier: number, power: number] {
   if (/powervr|videocore|mali-t|mali-4/.test(name)) return [0, WEAK];
   if (/intel.*(hd|uhd)[^0-9]*(5\d\d|60[05])\b/.test(name)) return [0, FAIR];
   if (/intel/.test(name)) return /arc|xe/.test(name) ? [1, STRONG] : [/uhd|iris/.test(name) ? 1 : 0, FAIR];
-  const coarse = matchMedia("(pointer:coarse)").matches;
+  const coarse = handheld();
   const cores = navigator.hardwareConcurrency || 4;
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory || (coarse ? 4 : 8);
   if (/nvidia|geforce|quadro|radeon rx|radeon pro/.test(name)) return [memory >= 8 && cores > 4 ? 2 : 1, STRONG];

@@ -1225,7 +1225,7 @@ requestAnimationFrame(function frame(now) {
 | `tired` | 28 | Milliseconds a frame may take before `wants` goes down |
 | `climb` | 60000 | Good milliseconds before `wants` goes up again |
 | `idle` | `() => 45_000` | How many milliseconds without input before a phone rests |
-| `phone` | touch screens | False leaves out everything about phones |
+| `phone` | touch screens | False leaves out everything about phones. An iPad with a trackpad counts as one too |
 | `fast` | false | Draws every frame of a phone's fast screen while somebody plays, for a game where people aim or look around. It costs battery and warmth |
 
 The package adds the file (about 3 KB on the wire) to your client when one of its `.js`, `.mjs` or `.html` files names `_sdk/pace.js`. If you bundle your client, import `@wordbombio/sdk/pace` instead.

@@ -1,3 +1,5 @@
+import { handheld } from "./guess.js";
+
 export interface PaceOptions {
   tier?: number;
   scale?: number;
@@ -83,7 +85,7 @@ const pick = (list: readonly number[], i: number): number => list[min(i, list.le
 
 export function createPace(options: PaceOptions = {}): Pace {
   const { scale: first = 1, tier: high = 1, pixels = PIXELS, sharp = SHARP, least = 0.5, slow = SLOW, tired = 28, climb = 60_000, fast = false, idle = () => IDLE } = options;
-  const phone = options.phone ?? matchMedia("(pointer:coarse)").matches;
+  const phone = options.phone ?? handheld();
   const most = max(1, first);
   const patience = first > least ? 3 : 1;
   const even = max(slow, SLOW);
