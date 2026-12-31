@@ -214,6 +214,7 @@ interface CEnt {
   ve: ViewEntry | null;
   base: number | null;
   told: string | null;
+  was: string | null;
   takenAt: number;
   guess: boolean;
   freedAt: number;
@@ -990,6 +991,7 @@ class Client<D> implements ClientWorld<D> {
     c.err.fill(0);
     c.pace.x = c.pace.y = c.pace.z = 0;
     c.parent = c.out.parent = me.parent;
+    c.was = c.owner;
     this.setOwner(c, this.me);
     this.own = [...this.own, c].sort((a, b) => a.id - b.id);
     this.claimDue = true;
@@ -1356,6 +1358,7 @@ class Client<D> implements ClientWorld<D> {
       ve: null,
       base: parent,
       told: owner,
+      was: null,
       takenAt: -Infinity,
       guess: false,
       freedAt: -Infinity,
@@ -2232,7 +2235,8 @@ class Client<D> implements ClientWorld<D> {
       if (i >= 0) call.freed.splice(i, 1);
       return true;
     }
-    if (!this.view(id) || call.replay || !c.ve || c.raw.newestAt(call.seen) < 0) return false;
+    if (call.replay) return call.tick >= c.takenAt && call.tick <= c.freedAt;
+    if (!this.view(id) || !c.ve || c.raw.newestAt(call.seen) < 0) return false;
     if (!c.yielded && c.raw.mark(call.seen, call.back + this.slowed(c, call.seen)) < c.raw.start(call.seen)) return false;
     c.ve.hand = true;
     return true;
@@ -2306,7 +2310,8 @@ class Client<D> implements ClientWorld<D> {
     entry.hand = false;
     const view = entry.view;
     view.parent = c.parent;
-    if (view.owner !== c.owner) Reflect.set(view, "owner", c.owner);
+    const owner = call.replay && call.tick <= c.takenAt ? c.was : call.replay && call.tick <= c.freedAt ? this.me : c.owner;
+    if (view.owner !== owner) Reflect.set(view, "owner", owner);
     const vals = this.vals;
     let n = 3 + k.fields.length;
     if (own) {

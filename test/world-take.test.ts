@@ -399,6 +399,46 @@ describe("a take that goes wrong on the way", () => {
     assert.ok(Math.abs((a.world.mine?.x ?? 0) - body.x) < 0.02, `the page has ${a.world.mine?.x}, the app ${body.x}`);
   });
 
+  it("keeps what a step wrote on the player as it took or let go while their screen is set right", () => {
+    for (const how of ["take", "release", "throw"]) for (let off = 0; off < 700; off += 40) {
+      const def = field();
+      const { player } = def.kinds;
+      assert.ok(player);
+      player.fields = { count: "int", hp: "int" };
+      player.step = (me, input, w) => {
+        w.each("ball", (b) => {
+          if (input.kick && b.owner !== me.owner && w.take(b)) {
+            me.count = Number(me.count) + 1;
+            if (how === "throw") w.release(b);
+          }
+          if (input.drop && b.owner === me.owner) {
+            me.count = Number(me.count) + 1;
+            w.release(b);
+          }
+        });
+      };
+      const net = new Net<unknown>(def, { frames: 200, setup: (h) => void h.spawn("ball"), join: (h, sid) => void h.spawn("player", { owner: sid }) });
+      const a = net.add("a", { lag: 300 });
+      net.advance(2000);
+      if (how === "release") {
+        a.world.input.tap("kick");
+        net.advance(2000);
+      }
+      const count = (): number => Number(a.world.mine?.fields.count);
+      const start = count();
+      const body = net.host?.all("player")[0]?.id ?? 0;
+      net.at(net.t + off, () => net.host?.set(body, { hp: 1 }));
+      net.at(net.t + 300, () => a.world.input.tap(how === "release" ? "drop" : "kick"));
+      const seen: number[] = [];
+      for (let i = 0; i < 100; i++) {
+        net.advance(16);
+        if (seen.at(-1) !== count()) seen.push(count());
+      }
+      assert.deepEqual(seen, [start, start + 1], `${how}, set ${off} ms in`);
+      assert.equal(net.host?.get(body)?.count, start + 1);
+    }
+  });
+
   it("doesn't put the picture further behind when something that lay still is let go", () => {
     for (const lag of [60, 300]) for (const rested of [300, 5000]) for (const how of ["release", "give", "drop"]) {
       const def = field();
