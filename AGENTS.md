@@ -1587,7 +1587,7 @@ export default def;
   // client/world.js
   function roll(me, w) {
     me.x += me.vx * w.dt;
-    me.vx *= 0.98;
+    me.vx = Math.abs(me.vx) < 0.1 ? 0 : me.vx * 0.98;
   }
 
   export default {
@@ -1614,7 +1614,9 @@ export default def;
   ```
 
   `take` returns true when the thing is theirs now, so write to it only then. It's false for a kind without `takes`, in a `step` of an `authority: "player"` kind, and for something whose news hasn't all reached this player's screen yet, like a ball another player kicked a moment ago; try again next tick. Anybody can take it from anybody, so check `ball.owner` in your `step` when your game has rules about that.
-- What its new owner needs to go on belongs in `fields`, like a ball's speed. `own` fields start at 0 when somebody takes it.
+- Let a taken thing that slows down stop at 0, as `roll` does: its owner's page sends a command every tick for as long as its `step` changes anything.
+- What its new owner needs to go on belongs in `fields`, like a ball's speed. `own` fields start at 0 when somebody takes it. A take also undoes what `tick` or other players' steps changed on the thing within the taker's last trip, `w.add` included, and only a `world.set` survives it. So count goals and hits on the players or in your process, not on the thing.
+- Pages see the same entity with another `owner` and `mine`, without a `remove` and an `add`, so read those two every frame when they decide how you draw it.
 - `release(entity)` gives it back to `tick`, and so does `world.give(entity, null)`. Let go of something at rest when you can: on the screen of the player who lets go, a moving thing holds still for about a round trip, until your process's news of it arrives.
 - When two players take the same thing within a round trip of each other, the first command to arrive wins, and the other's screen glides over once. Everyone else sees it glide from one player's time to the other's, so a fast ball seems to slow down or speed up a little as it changes hands. The change costs about 30 bytes to each player who gets the thing.
 - A kind with `tick` that players' steps also change without `take` (a crate players push that falls in your `tick`): while a player keeps changing it every tick, their screen shows their own change and not your `tick`'s, so the two disagree until they stop. Settle such changes inside the players' `step` instead, or keep the entity out of their reach while it falls.
