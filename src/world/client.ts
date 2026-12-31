@@ -1064,11 +1064,13 @@ class Client<D> implements ClientWorld<D> {
     this.setOwner(c, c.told);
     this.redraw(c, now);
     if (this.own.some((o) => o.kind.takes)) return;
+    const oldest = Math.max(this.ack, this.ct - RING);
     let t = this.lastEffective;
-    for (; t > this.ack; t--) {
+    for (; t > oldest; t--) {
       const slot = ((t % RING) + RING) % RING;
-      if (t <= this.ct - RING || (this.ringTick[slot] === t && this.ringEff[slot] === 1)) break;
+      if (this.ringTick[slot] === t && this.ringEff[slot] === 1) break;
     }
+    if (t <= oldest) t = this.ack;
     this.lastEffective = t;
     if (Math.max(t, this.lastNews) <= this.ack) this.unackedAt = Infinity;
   }

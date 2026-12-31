@@ -478,6 +478,29 @@ describe("a take that goes wrong on the way", () => {
     }
   });
 
+  it("needs no resync when a ball somebody just set rolling goes to another player", () => {
+    const def = field({ tick: 60 });
+    const { player } = def.kinds;
+    assert.ok(player);
+    player.step = (me, input, w) => {
+      if (input.kick) w.each("ball", (b) => void (w.take(b) && Object.assign(b, { vx: 6 })));
+    };
+    const net = new Net<unknown>(def, { frames: 200, setup: (h) => void h.spawn("ball"), join: (h, sid) => void h.spawn("player", { owner: sid }) });
+    const [a, b] = [net.add("a", { lag: 300 }), net.add("b", { lag: 60 })];
+    const id = net.host?.all("ball")[0]?.id ?? 0;
+    net.advance(1000);
+    net.host?.give(id, "a");
+    net.advance(5000);
+    a.world.input.tap("kick");
+    net.advance(60);
+    net.host?.give(id, "b");
+    net.advance(5000);
+    for (const p of [a, b]) {
+      assert.equal(p.world.get(id)?.owner, "b");
+      assert.equal(p.world.stats.syncs, 1, `${p.sid} resynced`);
+    }
+  });
+
   it("shows a player who stands still the ball they let go in flight after a trip", () => {
     for (const lag of [40, 200, 500]) for (const ballFirst of [false, true]) {
       const slide = (me: Ent, dt: number): void => void (me.x += num(me.vx) * dt);
