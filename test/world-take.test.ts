@@ -501,6 +501,40 @@ describe("a take that goes wrong on the way", () => {
     }
   });
 
+  it("gives a player their own change back within a trip when somebody touched the same thing meanwhile", () => {
+    for (let off = -240; off <= 480; off += 60) {
+      const def = field();
+      const { player, ball: kind } = def.kinds;
+      assert.ok(player && kind);
+      kind.fields = { hits: "int" };
+      kind.step = kind.tick = () => {};
+      player.step = (me, input, w) => {
+        w.each("ball", (b) => {
+          if (input.kick && w.take(b)) b.x += 3;
+          if (input.drop) w.add(b, "hits", 1);
+        });
+      };
+      const net = new Net<unknown>(def, { frames: 200, setup: (h) => void h.spawn("ball"), join: (h, sid) => void h.spawn("player", { owner: sid }) });
+      const [a, b] = [net.add("a", { lag: 300 }), net.add("b", { lag: 60 })];
+      const id = net.host?.all("ball")[0]?.id ?? 0;
+      net.advance(1000);
+      net.host?.give(id, "a");
+      net.advance(4000);
+      net.at(net.t + 300 + off, () => b.world.input.tap("drop"));
+      net.at(net.t + 300, () => a.world.input.tap("kick"));
+      let away = 0;
+      for (let i = 0, moved = false; i < 250; i++) {
+        net.advance(16);
+        const x = a.world.get(id)?.x ?? 0;
+        if (x > 2.9) moved = true;
+        else if (moved && x < 2) away += 16;
+      }
+      assert.ok(away <= 600, `touched ${off} ms from the push: back at its old place for ${away} ms`);
+      assert.equal(net.host?.get(id)?.hits, 1);
+      assert.ok(Math.abs((a.world.get(id)?.x ?? 0) - 3) < 0.02);
+    }
+  });
+
   it("shows a player who stands still the ball they let go in flight after a trip", () => {
     for (const lag of [40, 200, 500]) for (const ballFirst of [false, true]) {
       const slide = (me: Ent, dt: number): void => void (me.x += num(me.vx) * dt);

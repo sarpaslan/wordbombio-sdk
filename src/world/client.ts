@@ -1713,6 +1713,7 @@ class Client<D> implements ClientWorld<D> {
     c.prev[2] = me.z;
     c.rest = false;
     if (k.authority === "app" && Number.isFinite(T)) {
+      if (k.takes && T < this.lastCmd) this.claimDue = true;
       const from = Math.max(T + 1, this.ct - RING + 1);
       for (let t = from; t <= this.ct; t++) {
         const slot = ((t % RING) + RING) % RING;
