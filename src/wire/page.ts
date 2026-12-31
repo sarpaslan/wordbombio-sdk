@@ -252,7 +252,7 @@ export class PageWire implements Wire {
   private wake(ms: number): void {
     if (this.closed || !this.listening || !this.online) return;
     const at = this.port.now() + Math.max(0, ms);
-    if (this.timer && this.timerAt <= at) return;
+    if (at === Number.POSITIVE_INFINITY || (this.timer && this.timerAt <= at)) return;
     this.rest();
     this.timerAt = at;
     this.timer = this.port.after(Math.max(0, ms), () => {
