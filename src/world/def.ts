@@ -22,6 +22,7 @@ export interface KindSpec {
   controlled: boolean;
   computed: boolean;
   awake: boolean;
+  takes: boolean;
   keep: boolean;
   slack: number;
   snap: number;
@@ -49,6 +50,7 @@ export interface Spec {
   wide: boolean;
   drawn: boolean;
   near: boolean;
+  takes: boolean;
   close: number;
   reach: number;
   budget: number;
@@ -97,6 +99,10 @@ function fieldList(kind: string, record: Record<string, FieldType> | undefined, 
 
 function source(fn: unknown): string {
   return typeof fn === "function" ? String(fn) : "";
+}
+
+function takeable(kd: KindDef<unknown>): boolean {
+  return typeof kd.step === "function" && typeof kd.at !== "function" && kd.authority !== "player";
 }
 
 export function makeSpec<D>(def: WorldDef<D>): Spec {
@@ -156,6 +162,7 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
       controlled: typeof kd.step === "function",
       computed: typeof kd.at === "function",
       awake: kd.awake === true,
+      takes: kd.takes === true && takeable(kd),
       keep: kd.keep !== false,
       slack: typeof kd.slack === "number" && kd.slack > 0 ? kd.slack : 0,
       snap: typeof kd.snap === "number" && kd.snap > 0 ? kd.snap : 4,
@@ -165,7 +172,7 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
     };
     kinds.push(spec);
     kindMap.set(name, spec);
-    shapeText += `|${name}:${authority === "player" ? "player2" : authority}:${spec.controlled ? 1 : 0}${spec.computed ? 1 : 0}${spec.awake ? "a" : ""}${spec.near < Infinity ? "n" : ""}:${fields.map((f) => `${f.name}=${f.type}`).join(",")}:${own.map((f) => `${f.name}=${f.type}`).join(",")}`;
+    shapeText += `|${name}:${authority === "player" ? "player2" : authority}:${spec.controlled ? 1 : 0}${spec.computed ? 1 : 0}${spec.awake ? "a" : ""}${spec.near < Infinity ? "n" : ""}${spec.takes ? "t" : ""}:${fields.map((f) => `${f.name}=${f.type}`).join(",")}:${own.map((f) => `${f.name}=${f.type}`).join(",")}`;
     sourceText += `|${name}:${source(kd.step)}:${source(kd.tick)}:${source(kd.at)}:${source(kd.limit)}`;
   }
   const cues = [...(def.cues ?? [])].slice(0, 32);
@@ -185,6 +192,7 @@ export function makeSpec<D>(def: WorldDef<D>): Spec {
     wide,
     drawn: def.reads === "drawn",
     near: kinds.some((k) => k.near < Infinity),
+    takes: kinds.some((k) => k.takes),
     close: Math.min(...kinds.map((k) => k.near)) * CLOSE,
     reach: Math.max(...kinds.map((k) => (k.near < Infinity ? k.near : 0))),
     budget: (typeof def.budget === "number" && def.budget > 0 ? def.budget : BUDGET_KB) * 1024,
@@ -224,6 +232,7 @@ export function doubts<D>(def: WorldDef<D>): string[] {
     if (kind.speed !== Infinity) above(`kind "${name}": speed`, kind.speed, "it's left out");
     if (kind.near !== Infinity) above(`kind "${name}": near`, kind.near, "everyone gets them all");
     if (kind.near !== undefined && typeof kind.at === "function") out.push(`kind "${name}": near does nothing next to "at", which costs no bytes while it moves, so everyone gets them all`);
+    if (kind.takes === true && !takeable(kind)) out.push(`kind "${name}": takes needs a step, no "at" and authority "app", so nobody can take one`);
   }
   return out;
 }

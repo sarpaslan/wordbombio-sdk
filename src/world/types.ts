@@ -59,6 +59,8 @@ export interface StepWorld<D = unknown> {
   cue(name: string, entity?: Ent | number | null): void;
   spawn(kind: string, init?: SpawnInit): Ent | null;
   remove(target: Ent | number): void;
+  take(target: Ent | number): boolean;
+  release(target: Ent | number): void;
 }
 
 export interface KindDef<D = unknown> {
@@ -66,6 +68,7 @@ export interface KindDef<D = unknown> {
   own?: Record<string, FieldType>;
   authority?: "app" | "player";
   awake?: boolean;
+  takes?: boolean;
   slack?: number;
   snap?: number;
   speed?: number;

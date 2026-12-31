@@ -22,6 +22,7 @@ export const S_DATA = 6;
 export const S_AFTER = 7;
 export const S_WHO = 8;
 export const S_PACE = 9;
+export const S_OWN = 10;
 
 export const R_SMALL = 1;
 export const R_FAR = 2;
@@ -38,6 +39,9 @@ export const A_OWNER = 1;
 export const A_ZONE = 2;
 export const A_PARENT = 4;
 export const A_BY = 8;
+
+export const O_OWNER = 1;
+export const O_LINE = 2;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

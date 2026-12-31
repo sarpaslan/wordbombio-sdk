@@ -22,6 +22,7 @@ import {
   S_DATA,
   S_DEL,
   S_FAR,
+  S_OWN,
   S_PACE,
   S_REC,
   S_SMALL,
@@ -38,6 +39,8 @@ import {
   UP_BYTES,
   UP_COMMANDS,
   heardOf,
+  O_LINE,
+  O_OWNER,
   U_CUES,
   U_HEARD,
   U_PARENT,
@@ -83,7 +86,7 @@ import {
 } from "./def.js";
 import { InputState } from "./input.js";
 import { atan2, KitState } from "./kit.js";
-import { Clock, Draw, GAP_MS, hopped, REACH, SPAN_MS, span3, Trail } from "./trail.js";
+import { Clock, Draw, GAP_MS, hopped, REACH, READ_WINDOW, SPAN_MS, span3, Trail } from "./trail.js";
 import type { ClientEvents, ClientPort, ClientStats, ClientWorld, Ent, Input, Point, SpawnInit, StepWorld, WorldDef, WorldEntity, WorldPerson } from "./types.js";
 
 const MISMATCH = "this world's definition differs from the one the app runs: the game was updated, so reload it";
@@ -96,6 +99,8 @@ const REMOTE_SNAP = 9;
 const GLIDE_MS = 180;
 const GLIDE_FAR = 6;
 const GLIDE_REST = 0.001;
+const HANDS_MS = 1000;
+const HANDED = -1;
 const ASK_MS = 1000;
 const PIECE_MS = 200;
 const PIECES_MS = 5000;
@@ -207,6 +212,15 @@ interface CEnt {
   wy: number;
   wz: number;
   ve: ViewEntry | null;
+  base: number | null;
+  told: string | null;
+  takenAt: number;
+  guess: boolean;
+  freedAt: number;
+  yielded: boolean;
+  gained: boolean;
+  older: number[] | null;
+  past: Float64Array | null;
 }
 
 interface Heard extends About<CEnt> {
@@ -225,6 +239,7 @@ interface ViewEntry {
   parent: number | null;
   at: number;
   serial: number;
+  hand: boolean;
 }
 
 interface Call {
@@ -243,6 +258,7 @@ interface Call {
   contested: boolean;
   touched: boolean;
   moving: boolean;
+  freed: CEnt[];
   data: unknown;
 }
 
@@ -443,7 +459,13 @@ class Client<D> implements ClientWorld<D> {
   }
 
   get mine(): WorldEntity | null {
-    for (const c of this.own) if (!c.hidden) return c.out;
+    let taken: WorldEntity | null = null;
+    for (const c of this.own) {
+      if (c.hidden) continue;
+      if (!c.kind.takes) return c.out;
+      taken ??= c.out;
+    }
+    if (taken) return taken;
     for (const c of this.ents.values()) if (c.out.mine && c.hidden === 0) return c.out;
     return null;
   }
@@ -714,6 +736,7 @@ class Client<D> implements ClientWorld<D> {
         else if (type === S_PACE) this.paced(r.id(), r.u8(), T);
         else if (type === S_DEL) this.del(r.id(), now, dropped);
         else if (type === S_ADD) this.add(r).since = T;
+        else if (type === S_OWN) this.passed(r, T, now);
         else if (type === S_SMALL || type === S_FAR) {
           const id = r.id();
           const stamp = unwrap8(r.u8(), T);
@@ -737,6 +760,7 @@ class Client<D> implements ClientWorld<D> {
           if (flags & R_CUES) bits = r.varint();
           if (flags & R_PARENT) {
             const p = r.id() || null;
+            c.base = p;
             if (!c.pred) {
               if (p !== c.parent) this.reframe(c, c.parent, p);
               c.parent = p;
@@ -747,7 +771,7 @@ class Client<D> implements ClientWorld<D> {
           const about = (flags & R_ABOUT) !== 0;
           if (!about || !touched.has(id)) ack = this.sample(c, stamp, T, now, touched, ack);
           if (about) heard.push({ on: c, bits, stamp });
-          else if (bits && c.pred) this.hostCues.push({ stamp, bits });
+          else if (bits && (c.pred ? c.told === this.me : stamp <= c.freedAt)) this.hostCues.push({ stamp, bits });
           else if (bits) this.queueCue(c, stamp * this.spec.stepMs, bits, now);
         } else if (type === S_DATA) {
           const tick = unwrap16(r.u16(), T);
@@ -823,11 +847,16 @@ class Client<D> implements ClientWorld<D> {
     v[1] = (c.refQ[1] ?? 0) * unit;
     v[2] = (c.refQ[2] ?? 0) * unit;
     for (let j = 0; j < c.kind.fields.length; j++) v[3 + j] = c.fields[j] ?? 0;
-    v[3 + c.kind.fields.length] = c.parent ?? 0;
+    v[3 + c.kind.fields.length] = c.base ?? 0;
     c.raw.push(stamp, T, v);
+    if (c.freedAt > -Infinity && !c.guess) {
+      ack = Math.max(ack, Math.min(stamp, c.freedAt));
+      if (stamp >= c.freedAt && c.told === this.me) this.gain(c, stamp, v.slice());
+      else if (c.told !== this.me) c.freedAt = -Infinity;
+    }
     if (c.pred) {
       if (!c.hasShown && c.me) this.seed(c, v);
-      return Math.max(ack, stamp);
+      return c.told === this.me ? Math.max(ack, stamp) : ack;
     }
     this.follow(c, stamp * this.spec.stepMs, T, now);
     return ack;
@@ -863,6 +892,202 @@ class Client<D> implements ClientWorld<D> {
     if (c.firstStamp === -Infinity) c.firstStamp = ms;
     const d = this.between(c.on, c.parent);
     c.draw.add(ms, x, y, z, (c.shown[0] ?? 0) + d.x, (c.shown[1] ?? 0) + d.y, (c.shown[2] ?? 0) + d.z, c.hasShown, c.kind.hop, c.kind.controlled ? Infinity : this.unheard(c, T) * this.spec.stepMs, walked, idle);
+  }
+
+  private passed(r: Reader, T: number, now: number): void {
+    const c = this.need(r.id());
+    const flags = r.u8();
+    const owner = flags & O_OWNER ? r.str() : null;
+    const line = (flags & O_LINE) !== 0;
+    c.told = owner;
+    let at = -Infinity;
+    const k = c.kind;
+    const n = 3 + k.fields.length;
+    const v = this.vals;
+    if (line) {
+      at = unwrap8(r.u8(), T);
+      for (let i = 0; i < 3; i++) v[i] = 0;
+      for (const d of this.spec.dims) v[d === "x" ? 0 : d === "y" ? 1 : 2] = readQ(r, this.spec) * this.spec.unit;
+      for (let j = 0; j < k.fields.length; j++) {
+        const f = k.fields[j];
+        if (f) v[3 + j] = readField(r, f.type, this.spec);
+      }
+      v[n] = r.id();
+      c.base = v[n] || null;
+      c.raw.turn();
+      c.raw.push(at, T, v);
+    }
+    const mine = line && (owner === null || owner === this.me);
+    const sure = mine && at === c.takenAt;
+    if (sure) {
+      c.guess = false;
+      c.older = null;
+    } else if (mine && c.older?.includes(at)) return;
+    if (owner === this.me) {
+      if (!sure && at >= c.freedAt && !(c.guess && at < c.takenAt)) this.gain(c, at, v.slice(0, n + 1));
+      return;
+    }
+    if (c.pred) {
+      if (c.guess && !line) return;
+      if (c.guess) this.stats.corrections++;
+      this.quit(c, now);
+      return;
+    }
+    this.setOwner(c, owner);
+    if (!line) return;
+    if (!sure) {
+      c.held = [];
+      c.freedAt = -Infinity;
+      c.guess = c.yielded = false;
+    }
+    c.parent = c.out.parent = c.base;
+    this.redraw(c, now);
+  }
+
+  private setOwner(c: CEnt, owner: string | null): void {
+    if (c.owner === owner) return;
+    if (c.owner !== null && this.faces.has(c.owner)) this.parting.add(c.owner);
+    c.owner = c.out.owner = owner;
+    c.out.mine = owner !== null && owner === this.me;
+  }
+
+  private redraw(c: CEnt, now: number): void {
+    const { raw, draw, clock } = c;
+    const ms = this.spec.stepMs;
+    draw.clear();
+    c.dry = c.walked = c.chase = false;
+    c.until = c.fieldsAt = -Infinity;
+    c.heard = now;
+    c.source = HANDED;
+    for (let i = raw.line(READ_WINDOW - 1); i < raw.n; i++) {
+      if ((raw.value(i, 3 + c.kind.fields.length) || null) !== c.base) draw.clear();
+      else draw.add(raw.stamp(i) * ms, raw.value(i, 0), raw.value(i, 1), raw.value(i, 2), 0, 0, 0, false, c.kind.hop, Infinity, false, false);
+    }
+    const newest = raw.n - 1;
+    let offset = this.wclock.now(now) - now + (newest < 0 ? 0 : raw.stamp(newest) - raw.frame(newest)) * ms;
+    if (c.owner !== null) for (const o of this.ents.values()) {
+      if (o === c || o.pred || o.owner !== c.owner || !o.kind.controlled || o.kind.authority !== "app" || now - o.heard > GAP_MS) continue;
+      offset = o.clock.now(now) - now;
+      break;
+    }
+    clock.begin(offset, now);
+    c.firstStamp = draw.oldest();
+  }
+
+  private reach(c: CEnt): number {
+    return Math.max(REMOTE_SNAP, c.kind.snap, c.top * HANDS_MS);
+  }
+
+  private hold(c: CEnt, me: Ent, tick: number): void {
+    c.me = me;
+    c.pred = true;
+    c.takenAt = tick;
+    c.freedAt = -Infinity;
+    c.yielded = false;
+    c.rest = c.refused = c.swap = c.turn = false;
+    c.held = [];
+    c.glide.fill(0);
+    c.err.fill(0);
+    c.pace.x = c.pace.y = c.pace.z = 0;
+    c.parent = c.out.parent = me.parent;
+    this.setOwner(c, this.me);
+    this.own = [...this.own, c].sort((a, b) => a.id - b.id);
+    this.claimDue = true;
+  }
+
+  private taken(v: ViewEntry, tick: number): void {
+    const { c, view } = v;
+    const k = c.kind;
+    settle(view, k);
+    const me = makeEnt(k, c.id, this.me, view.parent !== v.parent && loops(c.id, view.parent, this.up) ? v.parent : view.parent);
+    for (let i = 0; i < 3 + k.fields.length; i++) me[k.keys[i] ?? ""] = view[k.keys[i] ?? ""] ?? 0;
+    const local = c.veiled ? this.ents.get(c.veiled) : undefined;
+    if (local) this.unveil(c, local);
+    this.rehang(c, me.parent);
+    const older = c.guess ? [...(c.older ?? []), c.takenAt] : null;
+    this.hold(c, me, tick);
+    c.guess = true;
+    c.older = older;
+    this.keepPrev(c);
+    c.stood.on = me.parent;
+    if (me.parent !== null) positionOf(me, c.stood, this.viewOf);
+    const { shown, err } = c;
+    const x = (shown[0] ?? 0) - me.x;
+    const y = (shown[1] ?? 0) - me.y;
+    const z = (shown[2] ?? 0) - me.z;
+    if (!c.hasShown || span3(x, y, z) > this.reach(c)) return;
+    err[0] = x;
+    err[1] = y;
+    err[2] = z;
+  }
+
+  private gain(c: CEnt, at: number, v: Float64Array): void {
+    const k = c.kind;
+    const vals = new Float64Array(k.size);
+    for (let i = 0; i < 3 + k.fields.length; i++) vals[i] = v[i] ?? 0;
+    const known = c.pred;
+    if (!known) {
+      const me = makeEnt(k, c.id, this.me, c.on);
+      me.x = c.shown[0] ?? 0;
+      me.y = c.shown[1] ?? 0;
+      me.z = c.shown[2] ?? 0;
+      this.hold(c, me, at);
+      this.keepPrev(c);
+      c.gained = true;
+    }
+    c.guess = false;
+    c.older = null;
+    c.takenAt = at;
+    this.claimDue = true;
+    this.adopt(c, at, vals, v[3 + k.fields.length] || null, !known, this.reach(c));
+  }
+
+  private leaveMe(c: CEnt): void {
+    const { me } = c;
+    if (me) c.top = Math.max(c.top, span3(me.x - (c.prev[0] ?? 0), me.y - (c.prev[1] ?? 0), me.z - (c.prev[2] ?? 0)) / this.spec.stepMs);
+    c.on = c.parent;
+    c.pred = c.guess = c.swap = c.turn = false;
+    c.me = null;
+    c.rest = true;
+    c.held = [];
+    c.glide.fill(0);
+    c.takenAt = c.freedAt = -Infinity;
+    c.older = null;
+    this.own = this.own.filter((o) => o !== c);
+  }
+
+  private quit(c: CEnt, now: number): void {
+    this.leaveMe(c);
+    c.parent = c.out.parent = c.base;
+    this.setOwner(c, c.told);
+    this.redraw(c, now);
+    if (this.own.some((o) => o.kind.takes)) return;
+    let t = this.lastEffective;
+    for (; t > this.ack; t--) {
+      const slot = ((t % RING) + RING) % RING;
+      if (t <= this.ct - RING || (this.ringTick[slot] === t && this.ringEff[slot] === 1)) break;
+    }
+    this.lastEffective = t;
+    if (Math.max(t, this.lastNews) <= this.ack) this.unackedAt = Infinity;
+  }
+
+  private letGo(c: CEnt, tick: number): void {
+    const { me, kind: k, guess, takenAt, older } = c;
+    if (!me) return;
+    const n = 3 + k.fields.length;
+    const vals = new Float64Array(k.size);
+    readValues(me, k, vals);
+    const { parent } = me;
+    this.leaveMe(c);
+    c.parent = c.out.parent = c.base;
+    this.setOwner(c, null);
+    this.redraw(c, this.port.now());
+    c.freedAt = tick;
+    c.guess = guess;
+    c.takenAt = takenAt;
+    c.older = older;
+    c.yielded = true;
+    c.held = [{ c: tick, place: true, bits: (2 ** k.fields.length - 1) | 0, vals: vals.slice(0, n), parent, ackFrame: -1, answer: null, reading: true, placing: true, showing: k.fields.length > 0 }];
   }
 
   private unheard(c: CEnt, T: number): number {
@@ -961,6 +1186,7 @@ class Client<D> implements ClientWorld<D> {
       }
       if (c.local && c.local.c <= ack && c.local.linked === 0) this.removeLocal(c);
     }
+    if (this.spec.takes) for (const c of this.ents.values()) if (c.guess && c.takenAt <= ack) this.sure(c);
     const keep: typeof this.pendingCues = [];
     for (const pc of this.pendingCues) {
       if (pc.c > ack) {
@@ -977,6 +1203,19 @@ class Client<D> implements ClientWorld<D> {
     this.pendingCues = keep;
     if (this.hostCues.length > CUE_KEEP) this.hostCues = this.hostCues.slice(-CUE_KEEP / 2);
     this.hostCues = this.hostCues.filter((h) => h.stamp > ack - 240);
+  }
+
+  private sure(c: CEnt): void {
+    c.guess = false;
+    c.older = null;
+    if (c.told === this.me) this.claimDue = true;
+    else if (c.pred) {
+      this.stats.corrections++;
+      this.quit(c, this.port.now());
+    } else {
+      c.freedAt = -Infinity;
+      c.yielded = false;
+    }
   }
 
   private removeLocal(c: CEnt): void {
@@ -1115,6 +1354,15 @@ class Client<D> implements ClientWorld<D> {
       wy: 0,
       wz: 0,
       ve: null,
+      base: parent,
+      told: owner,
+      takenAt: -Infinity,
+      guess: false,
+      freedAt: -Infinity,
+      yielded: false,
+      gained: false,
+      older: null,
+      past: null,
     };
   }
 
@@ -1205,8 +1453,9 @@ class Client<D> implements ClientWorld<D> {
       const frame = unwrap16(r.u16(), T);
       let c = this.ents.get(id);
       let made = false;
-      const known = same && c !== undefined && c.kind === k && c.owner === owner && !c.hidden && !c.veiled && c.parent === parent && c.on === parent;
-      if (!c || c.kind !== k || c.owner !== owner) {
+      if (c && c.kind === k && k.takes) this.handed(c, owner, parent, same && c.guess && c.takenAt > last, now);
+      const known = same && c !== undefined && c.kind === k && c.told === owner && c.source !== HANDED && !c.hidden && !c.veiled && c.parent === parent && c.on === parent;
+      if (!c || c.kind !== k || c.told !== owner) {
         if (c) this.drop(c, true);
         c = this.makeC(id, k, owner, zone, parent);
         made = true;
@@ -1218,7 +1467,8 @@ class Client<D> implements ClientWorld<D> {
         c.veiled = 0;
         this.fresh.push(c);
       }
-      if (!c.pred || k.authority === "app" || made) {
+      c.base = parent;
+      if (!c.guess && (!c.pred || k.authority === "app" || made)) {
         c.parent = parent;
         c.out.parent = parent;
       }
@@ -1313,6 +1563,31 @@ class Client<D> implements ClientWorld<D> {
     }
   }
 
+  private handed(c: CEnt, owner: string | null, parent: number | null, pending: boolean, now: number): void {
+    c.told = owner;
+    c.base = parent;
+    const mine = owner === this.me;
+    if (c.pred) {
+      if (mine || pending) c.guess = !mine;
+      else this.quit(c, now);
+      return;
+    }
+    c.freedAt = -Infinity;
+    c.guess = false;
+    if (c.owner === owner) return;
+    if (!mine) {
+      this.setOwner(c, owner);
+      c.source = HANDED;
+      return;
+    }
+    const me = makeEnt(c.kind, c.id, this.me, c.on);
+    me.x = c.shown[0] ?? 0;
+    me.y = c.shown[1] ?? 0;
+    me.z = c.shown[2] ?? 0;
+    this.hold(c, me, -Infinity);
+    this.keepPrev(c);
+  }
+
   private restart(): void {
     this.ct = -Infinity;
     this.ack = -Infinity;
@@ -1341,7 +1616,10 @@ class Client<D> implements ClientWorld<D> {
     const gen = r.u8();
     const t16 = r.u16();
     const c = this.ents.get(id);
-    if (!c || !c.pred || !this.synced) return;
+    if (!c || !c.pred || !this.synced) {
+      if (this.synced && c?.kind.takes) this.gen = gen;
+      return;
+    }
     const T = unwrap16(t16, Number.isFinite(this.ct) ? this.ct : this.ref());
     const vals = new Float64Array(c.kind.size);
     const parent = this.readExact(r, c.kind, vals);
@@ -1353,7 +1631,8 @@ class Client<D> implements ClientWorld<D> {
       return;
     }
     this.gen = gen;
-    this.adopt(c, T, vals, parent, false);
+    this.adopt(c, T, vals, parent, c.gained, c.gained ? this.reach(c) : c.kind.snap);
+    c.gained = false;
     this.reclaim();
   }
 
@@ -1411,7 +1690,7 @@ class Client<D> implements ClientWorld<D> {
     return a < 0 ? 0 : a > 1 ? 1 : a;
   }
 
-  private adopt(c: CEnt, T: number, vals: Float64Array, parent: number | null, quiet: boolean): void {
+  private adopt(c: CEnt, T: number, vals: Float64Array, parent: number | null, quiet: boolean, reach = c.kind.snap): void {
     const me = c.me;
     if (!me) return;
     const k = c.kind;
@@ -1435,6 +1714,7 @@ class Client<D> implements ClientWorld<D> {
         if (this.ringTick[slot] !== t) continue;
         const size = this.spec.inputSize;
         this.stepEnt(c, t, this.ringIn.subarray(slot * size, slot * size + size), this.ringSeen[slot] ?? 0, this.ringBack[slot] ?? 0, true);
+        if (this.spec.takes) this.remember(c, t);
       }
     }
     const after = new Float64Array(3);
@@ -1447,9 +1727,9 @@ class Client<D> implements ClientWorld<D> {
     const ez = (before[2] ?? 0) - (after[2] ?? 0);
     const gap = Math.max(Math.abs(ex), Math.abs(ey), Math.abs(ez));
     if (!quiet && gap > this.spec.unit) this.stats.corrections++;
-    if (ready && (me.parent !== was || gap > (k.authority === "player" ? this.spec.unit : k.snap))) this.carried.add(c);
+    if (ready && (me.parent !== was || gap > (k.authority === "player" ? this.spec.unit : reach))) this.carried.add(c);
     if (me.parent !== was) this.swapped(c);
-    else if (ready && gap <= k.snap) {
+    else if (ready && gap <= reach) {
       c.err[0] = ex;
       c.err[1] = ey;
       c.err[2] = ez;
@@ -1509,6 +1789,7 @@ class Client<D> implements ClientWorld<D> {
     if (this.unackedAt !== Infinity && Math.max(this.lastEffective, this.lastNews) > this.ack && this.ct - Math.max(this.lastEffective, this.lastNews) > Math.min(RING - 8, (2 * LATE_MS) / this.spec.stepMs)) this.wantSync = true;
     if (!this.appDown && (this.offline || this.wantSync || this.hole) && now - this.askAt >= ASK_MS) this.ask(now);
     if (this.saidCues.length > 0 && now - this.frameAt > CUE_SETTLE_MS) this.hear([], this.ack, now);
+    if (this.spec.takes) for (const c of this.own) if (c.guess && (this.ct - c.takenAt) * this.spec.stepMs > this.rtt + LATE_MS) this.quit(c, now);
     this.stepOwn(now, dt);
     if (!this.appDown) {
       this.upload(now, false);
@@ -1609,17 +1890,18 @@ class Client<D> implements ClientWorld<D> {
       this.ringSeen[slot] = this.seen;
       this.ringBack[slot] = back;
       this.ringIn.set(bytes.subarray(0, size), slot * size);
-      let effective = false;
+      let effective = 0;
       this.reads = false;
       for (const c of this.own) {
-        if (!c.hidden && this.stepEnt(c, next, bytes.subarray(0, size), this.seen, back, false) && c.kind.authority === "app") effective = true;
+        if (c.pred && !c.hidden && this.stepEnt(c, next, bytes.subarray(0, size), this.seen, back, false) && c.kind.authority === "app") effective = c.kind.takes ? effective || 2 : 1;
       }
+      if (this.spec.takes) for (const c of this.own) this.remember(c, next);
       const prev = ((this.lastCmd % RING) + RING) % RING;
       if (!this.reads && this.ringTick[prev] === this.lastCmd) {
         this.ringSeen[slot] = this.ringSeen[prev] ?? 0;
         this.ringBack[slot] = this.ringBack[prev] ?? 0;
       }
-      this.ringEff[slot] = effective ? 1 : 0;
+      this.ringEff[slot] = effective;
       this.ringAt[slot] = now;
       this.lastCmd = next;
       if (effective) {
@@ -1627,6 +1909,30 @@ class Client<D> implements ClientWorld<D> {
         if (this.unackedAt === Infinity) this.unackedAt = now;
       }
     }
+  }
+
+  private remember(c: CEnt, t: number): void {
+    const { me, kind: k } = c;
+    if (!me) return;
+    const width = k.size + 2;
+    const past = (c.past ??= new Float64Array(RING * width).fill(-Infinity));
+    const at = (((t % RING) + RING) % RING) * width;
+    past[at] = t;
+    for (let i = 0; i < k.size; i++) past[at + 1 + i] = numValue(me[k.keys[i] ?? ""]);
+    past[at + 1 + k.size] = parentOf(me);
+  }
+
+  private recall(c: CEnt, t: number, out: Float64Array): boolean {
+    const { past, kind: k } = c;
+    if (!past) return false;
+    const width = k.size + 2;
+    for (let s = t; s > t - RING; s--) {
+      const at = (((s % RING) + RING) % RING) * width;
+      if (past[at] !== s) continue;
+      for (let i = 0; i <= k.size; i++) out[i] = past[at + 1 + i] ?? 0;
+      return true;
+    }
+    return false;
   }
 
   private keepPrev(c: CEnt): void {
@@ -1662,7 +1968,7 @@ class Client<D> implements ClientWorld<D> {
     from.z = hung === null ? me.z : c.stood.z;
     decodeInput(this.spec, bytes, 0, this.inputObj);
     const data = this.dataAt(Math.max(t, c.since));
-    const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, about: [], spawned: 0, contested: false, touched: false, moving: false, data });
+    const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, about: [], spawned: 0, contested: false, touched: false, moving: false, freed: [], data });
     call.me = me;
     call.self = c;
     call.tick = t;
@@ -1676,8 +1982,10 @@ class Client<D> implements ClientWorld<D> {
     call.spawned = 0;
     call.touched = false;
     call.moving = false;
+    call.freed.length = 0;
     call.data = data;
     this.call = call;
+    if (this.spec.takes) settle(me, k);
     if (hung !== null && c.stood.on === hung && loops(me.id, hung, this.viewUp)) {
       me.parent = null;
       me.x = c.stood.x;
@@ -1699,6 +2007,10 @@ class Client<D> implements ClientWorld<D> {
     c.stood.on = me.parent;
     if (me.parent !== null) positionOf(me, c.stood, this.viewOf);
     if (me.parent !== hung && !replay) this.turned(c, me, hung, t, known);
+    if (this.spec.takes && !replay) for (let i = 0; i < call.count; i++) {
+      const v = call.list[i];
+      if (v?.hand) this.taken(v, t);
+    }
     this.call = null;
     const cued = call.cues !== 0 || call.about.length > 0;
     this.endCall(call);
@@ -1732,6 +2044,11 @@ class Client<D> implements ClientWorld<D> {
     c.refused = call.contested;
     if (call.count > 0 && !replay) this.reads = true;
     c.rest = !changed && neutral(bytes, 0, bytes.length) && !call.touched && !cued && !busy && !k.awake;
+    if (!replay && this.own.length > 1) for (const o of this.own) if (o !== c && o.me && o.me.parent !== o.parent) this.moveOver(o, o.me);
+    if (call.freed.length > 0) for (const o of call.freed.splice(0)) {
+      call.touched = true;
+      this.letGo(o, t);
+    }
     return changed || call.touched || cued || call.spawned > 0;
   }
 
@@ -1761,6 +2078,12 @@ class Client<D> implements ClientWorld<D> {
     left.slip.z = left.at.z - this.from.z + (c.prev[2] ?? 0);
   }
 
+  private moveOver(c: CEnt, me: Ent): void {
+    this.swapped(c);
+    c.parent = c.out.parent = me.parent;
+    this.keepPrev(c);
+  }
+
   private swapped(c: CEnt): void {
     if (c.swap || c.drawn === -1) return;
     c.swap = true;
@@ -1776,7 +2099,8 @@ class Client<D> implements ClientWorld<D> {
       if (!v) continue;
       const c = v.c;
       const k = c.kind;
-      if (v.view.parent === v.parent && untouched(v.view, k, v.orig)) continue;
+      if (v.hand) call.touched = true;
+      if (v.hand || (v.view.parent === v.parent && untouched(v.view, k, v.orig))) continue;
       settle(v.view, k);
       readValues(v.view, k, this.after);
       const n = 3 + k.fields.length;
@@ -1888,7 +2212,30 @@ class Client<D> implements ClientWorld<D> {
           this.bus.emit("remove", c.out);
         } else c.hidden = call.tick;
       },
+      take: (target) => this.grab(typeof target === "number" ? target : target.id),
+      release: (target) => {
+        const { call } = this;
+        const c = this.ents.get(typeof target === "number" ? target : target.id);
+        if (!call || call.replay || !c?.kind.takes || call.freed.includes(c)) return;
+        if (c.pred || (c.ve?.serial === call.serial && c.ve.hand)) call.freed.push(c);
+      },
     };
+  }
+
+  private grab(id: number): boolean {
+    const { call } = this;
+    const c = this.ents.get(id);
+    if (!call || !c?.kind.takes || c.local || call.self.kind.authority === "player") return false;
+    if (c.pred) {
+      if (call.replay) return call.tick >= c.takenAt;
+      const i = call.freed.indexOf(c);
+      if (i >= 0) call.freed.splice(i, 1);
+      return true;
+    }
+    if (!this.view(id) || call.replay || !c.ve || c.raw.newestAt(call.seen) < 0) return false;
+    if (!c.yielded && c.raw.mark(call.seen, call.back + this.slowed(c, call.seen)) < c.raw.start(call.seen)) return false;
+    c.ve.hand = true;
+    return true;
   }
 
   private mark(call: Call, bit: number, entity: Ent | number | null | undefined): void {
@@ -1947,19 +2294,26 @@ class Client<D> implements ClientWorld<D> {
     const c = this.ents.get(id);
     if (!c || c.removeAt !== Infinity) return null;
     if (c.hidden && !call.replay) return null;
-    if (c.pred && c.me) return c.me;
+    const own = c.pred && c.me !== null && (!call.replay || !this.spec.takes || call.tick > c.takenAt);
+    if (own && (!call.replay || !this.spec.takes)) return c.me;
     if (c.local && c.local.linked !== 0) return null;
     const cached = c.ve;
     if (cached && cached.serial === call.serial) return cached.view;
     const k = c.kind;
-    const entry = cached ?? { c, view: makeEnt(k, c.id, c.owner, c.parent), orig: new Float64Array(k.size), parent: null, at: 0, serial: 0 };
+    const entry = cached ?? { c, view: makeEnt(k, c.id, c.owner, c.parent), orig: new Float64Array(k.size), parent: null, at: 0, serial: 0, hand: false };
     c.ve = entry;
     entry.at = call.tick;
+    entry.hand = false;
     const view = entry.view;
     view.parent = c.parent;
+    if (view.owner !== c.owner) Reflect.set(view, "owner", c.owner);
     const vals = this.vals;
-    const n = 3 + k.fields.length;
-    if (c.local && c.me) {
+    let n = 3 + k.fields.length;
+    if (own) {
+      n = k.size;
+      if (!this.recall(c, c.id < call.me.id ? call.tick : call.tick - 1, vals)) return c.me;
+      view.parent = vals[n] || null;
+    } else if (c.local && c.me) {
       readValues(c.me, k, vals);
     } else {
       const back = call.back + this.slowed(c, call.seen);
@@ -2308,17 +2662,20 @@ class Client<D> implements ClientWorld<D> {
       if (c.local && c.local.linked !== 0) {
         const real = this.ents.get(c.local.linked);
         if (!real || real.clock.now(now) - this.marginMs >= real.firstStamp) {
-          if (real && real.veiled === c.id) {
-            real.glide[0] = c.out.x - real.out.x + (real.glide[0] ?? 0);
-            real.glide[1] = c.out.y - real.out.y + (real.glide[1] ?? 0);
-            real.glide[2] = c.out.z - real.out.z + (real.glide[2] ?? 0);
-            real.veiled = 0;
-            this.bus.emit("add", real.out);
-          }
-          this.removeLocal(c);
+          if (real && real.veiled === c.id) this.unveil(real, c);
+          else this.removeLocal(c);
         }
       }
     }
+  }
+
+  private unveil(real: CEnt, local: CEnt): void {
+    real.glide[0] = local.out.x - real.out.x + (real.glide[0] ?? 0);
+    real.glide[1] = local.out.y - real.out.y + (real.glide[1] ?? 0);
+    real.glide[2] = local.out.z - real.out.z + (real.glide[2] ?? 0);
+    real.veiled = 0;
+    this.bus.emit("add", real.out);
+    this.removeLocal(local);
   }
 
   private place(c: CEnt, now: number, dt: number, frameId: number): void {
@@ -2395,7 +2752,8 @@ class Client<D> implements ClientWorld<D> {
       }
       let fi = -1;
       let next = -1;
-      for (let i = c.raw.n - 1; i >= 0; i--) {
+      const first = c.raw.line(c.raw.n);
+      for (let i = c.raw.n - 1; i >= first; i--) {
         if (c.raw.stamp(i) * this.spec.stepMs <= drawAt) {
           fi = i;
           break;
@@ -2408,9 +2766,9 @@ class Client<D> implements ClientWorld<D> {
         const span = end - c.raw.stamp(fi) * this.spec.stepMs;
         turn = Math.max(0, 1 - (end - drawAt) / (span > GAP_MS ? SPAN_MS : span));
       }
-      fi = Math.max(0, fi);
+      fi = Math.max(first, fi);
       let si = fi;
-      while (si > 0 && c.raw.stamp(si) * this.spec.stepMs > seenAt) si--;
+      while (si > first && c.raw.stamp(si) * this.spec.stepMs > seenAt) si--;
       for (let j = 0; j < nf; j++) {
         const turns = !k.computed && k.fields[j]?.type === "angle";
         v[3 + j] = c.raw.value(turns ? fi : si, 3 + j);
@@ -2447,11 +2805,11 @@ class Client<D> implements ClientWorld<D> {
         const gx = (c.shown[0] ?? 0) - tx;
         const gy = (c.shown[1] ?? 0) - ty;
         const gz = (c.shown[2] ?? 0) - tz;
-        if (span3(gx, gy, gz) <= GLIDE_FAR) {
+        if (span3(gx, gy, gz) <= (c.source === HANDED ? this.reach(c) : GLIDE_FAR)) {
           c.glide[0] = gx;
           c.glide[1] = gy;
           c.glide[2] = gz;
-        }
+        } else if (c.source === HANDED) c.glide.fill(0);
       }
       c.source = src;
       if (c.dry) c.chase = c.top > 0;

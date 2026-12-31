@@ -20,6 +20,7 @@ import {
   S_DATA,
   S_DEL,
   S_FAR,
+  S_OWN,
   S_PACE,
   S_REC,
   S_SMALL,
@@ -34,6 +35,8 @@ import {
   UP_BYTES,
   UP_COMMANDS,
   heardOf,
+  O_LINE,
+  O_OWNER,
   U_CUES,
   U_HEARD,
   U_PARENT,
@@ -147,6 +150,24 @@ interface Held {
   stamp: number;
   place: boolean;
   bits: number;
+  vals: Float64Array | null;
+}
+
+interface Hands {
+  by: string | null;
+  was: string | null;
+  told: number;
+  frame: number;
+  shift: number;
+  lent: boolean;
+  news: boolean;
+  line: boolean;
+  at: number;
+  readonly q: Int32Array;
+  readonly f: Float64Array;
+  parent: number;
+  setAt: number;
+  setFrame: number;
 }
 
 interface Sum {
@@ -202,6 +223,7 @@ interface HEnt {
   since: number;
   stood: Point & { on: number | null };
   refused: boolean;
+  hands: Hands | null;
   ve: ViewEntry | null;
 }
 
@@ -300,6 +322,9 @@ interface ViewEntry {
   at: number;
   serial: number;
   sums: Map<number, Sum> | null;
+  hand: boolean;
+  fair: boolean;
+  stale: boolean;
 }
 
 interface StepCall {
@@ -317,12 +342,21 @@ interface StepCall {
   spawned: number;
   contested: boolean;
   touched: boolean;
+  freed: HEnt[];
   data: unknown;
 }
 
-
 function acts(e: HEnt): boolean {
-  return !e.removed && (e.drive !== null || (e.awake && !e.me.owner));
+  return !e.removed && ((e.drive !== null && (e.hands === null || !e.me.owner)) || (e.awake && !e.me.owner));
+}
+
+function makeHands(k: KindSpec, lent: boolean): Hands | null {
+  if (!k.takes) return null;
+  return { by: null, was: null, told: -Infinity, frame: -Infinity, shift: 0, lent, news: false, line: false, at: 0, q: new Int32Array(3), f: new Float64Array(k.fields.length), parent: 0, setAt: -Infinity, setFrame: -Infinity };
+}
+
+function stampAt(e: HEnt, tick: number): number {
+  return e.hands ? tick - e.hands.shift : tick;
 }
 
 class Host<D> implements HostWorld<D> {
@@ -417,7 +451,7 @@ class Host<D> implements HostWorld<D> {
     this.interval = 1000 / this.spec.rate;
     this.t0 = port.now();
     this.sw = this.makeStepWorld();
-    this.calls = { me: { id: 0, kind: "", owner: null, parent: null, x: 0, y: 0, z: 0 }, self: null, p: null, tick: 0, seen: 0, back: 0, serial: 0, list: [], count: 0, cues: 0, about: [], spawned: 0, contested: false, touched: false, data: undefined };
+    this.calls = { me: { id: 0, kind: "", owner: null, parent: null, x: 0, y: 0, z: 0 }, self: null, p: null, tick: 0, seen: 0, back: 0, serial: 0, list: [], count: 0, cues: 0, about: [], spawned: 0, contested: false, touched: false, freed: [], data: undefined };
     const kept = port.kept();
     if (kept && kept.length > 0) {
       this.lastKeep = this.t0;
@@ -594,6 +628,7 @@ class Host<D> implements HostWorld<D> {
   leave(sid: string): void {
     const p = this.players.get(sid);
     if (!p) return;
+    for (const e of [...p.ents]) if (e.hands?.lent && !e.removed) this.free(e, null);
     this.players.delete(sid);
     if ((p.synced || p.needSync) && this.port.strict) {
       this.been.add(sid);
@@ -826,7 +861,7 @@ class Host<D> implements HostWorld<D> {
     if (!this.restored) return null;
     const who = typeof owner === "string" ? owner : null;
     for (const e of this.restored) {
-      if (e.removed || e.me.owner !== who || e.kind.name !== kind) continue;
+      if (e.removed || (e.me.owner !== who && !(who === null && e.hands?.lent)) || e.kind.name !== kind) continue;
       this.restored.delete(e);
       return e;
     }
@@ -840,7 +875,7 @@ class Host<D> implements HostWorld<D> {
     if (!present) return;
     for (const e of [...this.ents.values()]) {
       const owner = e.me.owner;
-      if (!e.removed && owner && present.has(owner) && !this.players.has(owner)) this.kill(e);
+      if (!e.removed && owner && present.has(owner) && !this.players.has(owner)) this.part(e);
     }
   }
 
@@ -895,6 +930,7 @@ class Host<D> implements HostWorld<D> {
       since: this.tick,
       stood: { x: 0, y: 0, z: 0, on: null },
       refused: false,
+      hands: makeHands(k, owner === null),
       ve: null,
     };
     this.ents.set(id, e);
@@ -924,13 +960,18 @@ class Host<D> implements HostWorld<D> {
     if (lo <= this.turnAt) this.turnAt++;
   }
 
-  private own(e: HEnt, sid: string): void {
+  private belong(e: HEnt, sid: string): Player | undefined {
     this.faces.get(sid)?.ents.add(e);
     const p = this.players.get(sid);
     if (p) {
       p.ents.add(e);
       p.order = null;
     }
+    return p;
+  }
+
+  private own(e: HEnt, sid: string): void {
+    const p = this.belong(e, sid);
     if (!e.kind.controlled) return;
     if (e.kind.authority === "player") e.owe = this.owes(e.me, e.kind, true);
     e.fixDue = true;
@@ -1022,9 +1063,117 @@ class Host<D> implements HostWorld<D> {
     this.touch(child, true);
   }
 
+  private part(e: HEnt): void {
+    if (e.hands?.lent) this.free(e, null);
+    else this.kill(e);
+  }
+
   drop(sid: string): void {
-    for (const e of [...this.ents.values()]) if (!e.removed && e.me.owner === sid) this.kill(e);
+    for (const e of [...this.ents.values()]) if (!e.removed && e.me.owner === sid) this.part(e);
     this.schedule();
+  }
+
+  private pass(e: HEnt, hands: Hands, sid: string | null, by: string | null): void {
+    const old = e.me.owner;
+    if (old) this.unown(old, e);
+    if (!hands.news) hands.was = old;
+    Reflect.set(e.me, "owner", sid);
+    hands.by = by;
+    hands.news = true;
+    hands.told = Infinity;
+    e.fixDue = e.again = e.rest = false;
+    e.held.clear();
+    e.out.hands++;
+    if (this.crowd) this.lookAgain = true;
+    e.dirty = e.force = true;
+    this.dirty.add(e);
+    this.keepDirty = true;
+  }
+
+  private free(e: HEnt, by: string | null): void {
+    const { hands } = e;
+    if (!hands || !e.me.owner) return;
+    this.pass(e, hands, null, by);
+    if (by === null) hands.frame = Infinity;
+    this.wakeEnt(e);
+    this.activate(e);
+    hands.shift = acts(e) ? Math.max(0, this.tick - e.stamp) : 0;
+  }
+
+  private startLine(e: HEnt, hands: Hands): void {
+    hands.line = true;
+    hands.frame = Infinity;
+    hands.shift = 0;
+    hands.at = e.stamp;
+    for (let i = 0; i < 3; i++) hands.q[i] = qpos(numValue(e.me[e.kind.keys[i] ?? ""]), this.spec);
+    e.kind.fields.forEach((f, i) => {
+      hands.f[i] = quantField(f.type, numValue(e.me[f.name]), this.spec);
+    });
+    hands.parent = parentOf(e.me);
+  }
+
+  private grab(target: Ent | number): boolean {
+    const { call } = this;
+    const v = this.view(typeof target === "number" ? target : target.id);
+    const h = v ? this.ents.get(v.id) : undefined;
+    if (!call || !h?.hands) return false;
+    if (h.me.owner === (call.p?.sid ?? null)) {
+      const i = call.freed.indexOf(h);
+      if (i >= 0) call.freed.splice(i, 1);
+      return true;
+    }
+    const entry = h.ve;
+    if (h === call.self || !entry || entry.serial !== call.serial) return false;
+    if (call.p && !entry.fair) {
+      call.touched = true;
+      return false;
+    }
+    entry.hand = true;
+    return true;
+  }
+
+  private letGo(target: Ent | number): void {
+    const { call } = this;
+    const h = this.ent(target);
+    if (!call || !h?.hands || call.freed.includes(h)) return;
+    const { owner } = h.me;
+    const hand = h.ve?.serial === call.serial && h.ve.hand;
+    if (hand || (owner && (!call.p || owner === call.p.sid))) call.freed.push(h);
+  }
+
+  private taken(h: HEnt, hands: Hands, v: ViewEntry, call: StepCall, p: Player): void {
+    const k = h.kind;
+    this.settled(v.view, k, "step", call.me.kind);
+    this.pass(h, hands, p.sid, p.sid);
+    this.belong(h, p.sid);
+    if (v.stale) h.fixDue = true;
+    else {
+      for (let i = 0; i < 3 + k.fields.length; i++) h.me[k.keys[i] ?? ""] = v.view[k.keys[i] ?? ""] ?? 0;
+      h.me.parent = v.view.parent !== v.parent && loops(h.id, v.view.parent, this.up) ? v.parent : v.view.parent;
+    }
+    for (const f of k.own) h.me[f.name] = 0;
+    h.refused = false;
+    h.stood.on = h.me.parent;
+    if (h.me.parent !== null) positionOf(h.me, h.stood, this.viewOf);
+    h.stamp = call.tick;
+    hands.lent = true;
+    this.startLine(h, hands);
+    call.touched = true;
+  }
+
+  private freeAll(call: StepCall): void {
+    const sid = call.p?.sid ?? null;
+    for (const h of call.freed.splice(0)) {
+      if (h.removed || !h.me.owner) continue;
+      this.free(h, sid);
+      if (sid === null) continue;
+      hold(h, sid, true, (2 ** h.kind.fields.length - 1) | 0);
+      const held = h.held.get(sid)?.[0];
+      if (!held) continue;
+      const vals = (held.vals = new Float64Array(h.kind.size + 1));
+      readValues(h.me, h.kind, vals);
+      vals[3 + h.kind.fields.length] = parentOf(h.me);
+    }
   }
 
   give(target: Ent | number, sid: string | null): void {
@@ -1032,6 +1181,20 @@ class Host<D> implements HostWorld<D> {
     if (!e) return;
     const old = e.me.owner;
     if (old === sid) return;
+    if (e.hands) {
+      if (sid === null) this.free(e, null);
+      else {
+        const { stamp } = e;
+        this.pass(e, e.hands, sid, null);
+        this.own(e, sid);
+        if (e.stamp < this.tick - 2 * this.spec.tick) e.stamp = stamp;
+        this.startLine(e, e.hands);
+        const p = this.players.get(sid);
+        if (p) p.heard = this.port.now();
+      }
+      this.schedule();
+      return;
+    }
     if (old) this.unown(old, e);
     Reflect.set(e.me, "owner", sid);
     e.rest = true;
@@ -1079,6 +1242,10 @@ class Host<D> implements HostWorld<D> {
     if ("parent" in values && !refused) e.owe?.named.add(e.kind.size);
     this.settled(e.me, e.kind, "world.set");
     this.touch(e, true);
+    if (e.hands) {
+      e.hands.setAt = e.stamp;
+      e.hands.setFrame = Infinity;
+    }
     this.schedule();
   }
 
@@ -1102,6 +1269,7 @@ class Host<D> implements HostWorld<D> {
 
   private wakeEnt(e: HEnt): void {
     if (typeof e.kind.def.tick === "function" && !e.me.owner) {
+      if (e.hands && !e.awake) e.hands.shift = 0;
       e.awake = true;
       this.activate(e);
     }
@@ -1113,7 +1281,7 @@ class Host<D> implements HostWorld<D> {
     this.dirty.add(e);
     this.keepDirty = true;
     this.wakeEnt(e);
-    if (!e.me.owner || !e.kind.controlled) e.stamp = Math.max(e.stamp, this.tick);
+    if (!e.me.owner || !e.kind.controlled) e.stamp = Math.max(e.stamp, stampAt(e, this.tick));
     if (external && e.me.owner && e.kind.controlled) e.fixDue = true;
   }
 
@@ -1331,7 +1499,7 @@ class Host<D> implements HostWorld<D> {
         this.stats.commands++;
         ran++;
         for (const e of this.order(p)) {
-          if (e.removed || !e.kind.controlled || e.kind.authority !== "app") continue;
+          if (e.removed || e.me.owner !== p.sid || !e.kind.controlled || e.kind.authority !== "app") continue;
           this.runStep(e, p, t, bytes, seen, back);
         }
       }
@@ -1414,7 +1582,10 @@ class Host<D> implements HostWorld<D> {
       else if (i === dims.length) parent = r.id();
       else vals[i - head + 3] = readKey(r, k, i - head + 3);
     }
-    if (gen !== p.gen || e.removed || e.me.owner !== p.sid) return;
+    if (gen !== p.gen || e.removed || e.me.owner !== p.sid) {
+      if (e.hands && !e.removed && e.me.owner !== p.sid) for (const own of p.ents) if (own.kind.controlled) p.sure.push(own);
+      return;
+    }
     let far = 0;
     for (let i = 0; i < k.size; i++) far = Math.max(far, Math.abs((vals[i] ?? 0) - (this.after[i] ?? 0)));
     if (far <= spec.unit && parent === on) return;
@@ -1580,6 +1751,7 @@ class Host<D> implements HostWorld<D> {
     call.about.length = 0;
     call.spawned = 0;
     call.touched = false;
+    call.freed.length = 0;
     call.data = data;
     this.call = call;
     this.kit.begin(tick, me.id);
@@ -1628,6 +1800,7 @@ class Host<D> implements HostWorld<D> {
       if (touched || cued || spawned || p) e.force = true;
     }
     e.rest = !changed && neutral(bytes, 0, bytes.length) && !touched && !cued && !busy && !k.awake;
+    if (call.freed.length > 0) this.freeAll(call);
     if (cued) this.cues(e, call, p ? p.sid : null, t);
     return changed;
   }
@@ -1638,6 +1811,13 @@ class Host<D> implements HostWorld<D> {
       if (!v) continue;
       const h = v.h;
       const k = h.kind;
+      if (v.hand && h.hands && !h.removed) {
+        if (call.p) {
+          this.taken(h, h.hands, v, call, call.p);
+          continue;
+        }
+        this.free(h, null);
+      }
       if (h.removed || (v.view.parent === v.parent && untouched(v.view, k, v.orig))) continue;
       this.settled(v.view, k, call.p ? "step" : "tick", call.me.kind);
       readValues(v.view, k, this.after);
@@ -1674,7 +1854,7 @@ class Host<D> implements HostWorld<D> {
     self.cues |= call.cues;
     for (const { on: e, bits } of about) {
       e.about |= bits;
-      if (!e.me.owner || !e.kind.controlled) e.stamp = Math.max(e.stamp, this.tick);
+      if (!e.me.owner || !e.kind.controlled) e.stamp = Math.max(e.stamp, stampAt(e, this.tick));
       if (e.removed) continue;
       e.force = e.dirty = true;
       this.dirty.add(e);
@@ -1782,6 +1962,8 @@ class Host<D> implements HostWorld<D> {
         this.kill(e);
         call.touched = true;
       },
+      take: (target) => this.grab(target),
+      release: (target) => this.letGo(target),
     };
   }
 
@@ -1805,12 +1987,15 @@ class Host<D> implements HostWorld<D> {
     const cached = h.ve;
     if (cached && cached.serial === call.serial) return cached.view;
     const k = h.kind;
-    const entry = cached ?? { h, view: makeEnt(k, h.id, h.me.owner, h.me.parent), orig: new Float64Array(k.size), parent: null, n: 0, at: 0, serial: 0, sums: null };
+    const entry = cached ?? { h, view: makeEnt(k, h.id, h.me.owner, h.me.parent), orig: new Float64Array(k.size), parent: null, n: 0, at: 0, serial: 0, sums: null, hand: false, fair: false, stale: false };
     h.ve = entry;
     entry.at = call.tick;
     entry.sums = null;
+    entry.hand = false;
     const view = entry.view;
-    if (view.owner !== h.me.owner) Reflect.set(view, "owner", h.me.owner);
+    const { hands } = h;
+    const owner = hands && p && call.seen < hands.told && hands.by !== p.sid ? hands.was : h.me.owner;
+    if (view.owner !== owner) Reflect.set(view, "owner", owner);
     view.parent = h.me.parent;
     const vals = this.readBuf;
     let n = 3 + k.fields.length;
@@ -1822,6 +2007,13 @@ class Host<D> implements HostWorld<D> {
       const back = t ? call.back + Math.round((((call.seen >= t.toldAt ? t.told : t.before) - 1) * this.spec.tick) / this.spec.rate) : call.back;
       const trail = t ? this.seenBy(h, t, call.seen, back) : h.trail;
       const mark = trail.mark(call.seen, back);
+      if (hands) {
+        const k = trail.newestAt(call.seen);
+        const frame = k < 0 ? -Infinity : trail.frame(k);
+        const old = k >= 0 && k < trail.n - 1 && call.tick - trail.frame(k + 1) + call.back > this.spec.tick;
+        entry.fair = k >= 0 && !old && (hands.by === p.sid || (frame >= hands.frame && mark >= trail.start(call.seen)));
+        entry.stale = frame < hands.setFrame || mark < hands.setAt;
+      }
       const held = h.held.get(p.sid);
       let known = trail.read(call.seen, back, vals, k.hop);
       let placed = false;
@@ -1836,11 +2028,11 @@ class Host<D> implements HostWorld<D> {
         if (!known) readValues(h.me, k, vals);
         known = true;
         if (o.place) {
-          for (let j = 0; j < 3; j++) vals[j] = i >= 0 ? trail.value(i, j) : numValue(h.me[k.keys[j] ?? ""]);
-          vals[n] = i >= 0 ? trail.value(i, n) : (h.me.parent ?? 0);
+          for (let j = 0; j < 3; j++) vals[j] = i >= 0 ? trail.value(i, j) : (o.vals?.[j] ?? numValue(h.me[k.keys[j] ?? ""]));
+          vals[n] = i >= 0 ? trail.value(i, n) : (o.vals?.[n] ?? h.me.parent ?? 0);
           placed = true;
         }
-        for (let j = 0; o.bits >> j; j++) if (o.bits & (1 << j)) vals[3 + j] = i >= 0 ? trail.value(i, 3 + j) : numValue(h.me[k.keys[3 + j] ?? ""]);
+        for (let j = 0; o.bits >> j; j++) if (o.bits & (1 << j)) vals[3 + j] = i >= 0 ? trail.value(i, 3 + j) : (o.vals?.[3 + j] ?? numValue(h.me[k.keys[3 + j] ?? ""]));
       }
       if (held && ended) {
         const left = held.filter((o) => o.frame < 0 || call.seen < o.frame || mark < o.stamp || call.seen - back < o.stamp + this.spec.tick);
@@ -1884,11 +2076,12 @@ class Host<D> implements HostWorld<D> {
   }
 
   private settleChanges(crowd: Crowd<HEnt, Face>, T: number): void {
-    for (const { t, n, from, upto, sample } of crowd.changes) {
+    for (const { t, n, from, upto, sample, line } of crowd.changes) {
       const { e } = t;
       if (!e.removed) {
         const past = new Trail(from ? PAST : 1, e.kind.fields.length);
         if (from) past.take(t.past ? this.joined(e, t.past, from, t.since) : from, -Infinity, upto, PAST);
+        if (line) past.turn();
         if (sample) this.pushTrail(crowd, e, past, T, this.measure(crowd, e));
         t.past = past;
         t.since = T;
@@ -1940,12 +2133,13 @@ class Host<D> implements HostWorld<D> {
       if (e.me.parent !== parentBefore && loops(e.id, e.me.parent, this.up)) e.me.parent = parentBefore;
     }
     this.call = null;
+    if (call.freed.length > 0) this.freeAll(call);
     const { cues, touched } = call;
     const cued = cues !== 0 || call.about.length > 0;
     if (!read) readValues(e.me, k, this.after);
     const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== e.me.parent;
     if (changed || cued || touched) {
-      e.stamp = Math.max(e.stamp, tick);
+      e.stamp = Math.max(e.stamp, stampAt(e, tick));
       if (!e.dirty) {
         e.dirty = true;
         this.dirty.add(e);
@@ -1966,12 +2160,14 @@ class Host<D> implements HostWorld<D> {
         off++;
         continue;
       }
+      if (e.hands && e.hands.shift > 0 && (tick & 15) === 0) e.hands.shift--;
       if (e.drive) {
         if (e.rest && neutral(e.drive, 0, e.drive.length)) continue;
         const owner = e.me.owner;
-        if (!owner) e.stamp = tick;
+        const stamp = stampAt(e, tick);
+        if (!owner) e.stamp = stamp;
         this.runStep(e, null, tick, e.drive, tick, 0);
-        if (!owner) e.stamp = tick;
+        if (!owner && !e.me.owner) e.stamp = stamp;
         continue;
       }
       this.runTick(e, tick);
@@ -1988,7 +2184,7 @@ class Host<D> implements HostWorld<D> {
       if (p.last === -Infinity) continue;
       p.last++;
       for (const e of this.order(p)) {
-        if (e.removed || e.rest || !e.kind.controlled || e.kind.authority !== "app") continue;
+        if (e.removed || e.me.owner !== p.sid || e.rest || !e.kind.controlled || e.kind.authority !== "app") continue;
         this.runStep(e, p, p.last, this.neutralBytes, p.seen, p.back);
         if (e.rest) e.fixDue = true;
       }
@@ -2008,7 +2204,7 @@ class Host<D> implements HostWorld<D> {
   private tickWork(): boolean {
     for (const e of this.active) {
       if (e.removed) continue;
-      if (e.drive && !(e.rest && neutral(e.drive, 0, e.drive.length))) return true;
+      if (e.drive && acts(e) && !(e.rest && neutral(e.drive, 0, e.drive.length))) return true;
       if (e.awake && !e.me.owner) return true;
     }
     return this.stallAt() <= this.port.now();
@@ -2200,7 +2396,7 @@ class Host<D> implements HostWorld<D> {
         far = true;
       }
     }
-    const parent = parentOf(e.me) !== e.sentParent;
+    const parent = parentOf(e.me) !== e.sentParent || rehung(e);
     if (!moved && !mask && !parent && !e.cues && !e.force && e.born) return null;
     return { e, q, f, mask, moved, far, parent };
   }
@@ -2242,6 +2438,42 @@ class Host<D> implements HostWorld<D> {
       w.u16(e.by.c);
       w.u8(e.by.k);
     }
+  }
+
+  private lineAt(hands: Hands, T: number): number {
+    return Math.max(T - 127, Math.min(T + 127, hands.at));
+  }
+
+  private writeOwn(w: Writer, e: HEnt, line: boolean, at: number, q: Int32Array, qi: number, f: Float64Array, fi: number, parent: number): void {
+    const owner = e.me.owner;
+    w.id(e.id);
+    w.u8((owner ? O_OWNER : 0) | (line ? O_LINE : 0));
+    if (owner) w.str(owner);
+    if (!line) return;
+    w.u8(at);
+    this.writePlace(w, q, qi, null);
+    e.kind.fields.forEach((fs, i) => writeField(w, fs.type, f[fi + i] ?? 0, this.spec));
+    w.id(parent);
+  }
+
+  private writeHands(w: Writer, e: HEnt, hands: Hands, T: number): void {
+    this.writeOwn(w, e, hands.line, this.lineAt(hands, T), hands.q, 0, hands.f, 0, hands.parent);
+  }
+
+  private pushLine(e: HEnt, trail: Trail, T: number): void {
+    const { hands } = e;
+    if (!hands?.line || !e.born) return;
+    trail.turn();
+    trail.put(this.lineAt(hands, T), T, hands.q, 0, this.spec.unit, hands.f, 0, hands.parent);
+  }
+
+  private settleHands(e: HEnt, T: number): void {
+    const { hands } = e;
+    if (!hands) return;
+    if (hands.told === Infinity) hands.told = T;
+    if (hands.frame === Infinity) hands.frame = T;
+    if (hands.setFrame === Infinity) hands.setFrame = T;
+    hands.news = hands.line = false;
   }
 
   private writeRec(w: Writer, rec: Rec, full: boolean, T: number): void {
@@ -2320,6 +2552,7 @@ class Host<D> implements HostWorld<D> {
     const far: Rec[] = [];
     const full: Rec[] = [];
     const rec: Rec[] = [];
+    const passed: HEnt[] = [];
     const list = aud.view?.list;
     for (const one of list ?? recs.values()) {
       const r = "e" in one ? one : recs.get(one.id);
@@ -2327,6 +2560,11 @@ class Host<D> implements HostWorld<D> {
       const e = r.e;
       if (!list && !this.visible(e, aud)) continue;
       if (!known.has(e.id)) continue;
+      if (e.hands?.news) {
+        passed.push(e);
+        const face = e.me.owner === null ? undefined : this.faces.get(e.me.owner);
+        if (face && !people.includes(face) && !this.meets(face, known, true)) people.push(face);
+      }
       const only = r.moved && !r.mask && !e.cues && !e.about && !r.parent;
       if (e.cues && e.about) about.push(e);
       if (only && !r.far) small.push(r);
@@ -2359,6 +2597,11 @@ class Host<D> implements HostWorld<D> {
       w.varint(adds.length);
       for (const e of adds) this.writeAdd(w, e);
     }
+    if (passed.length) {
+      w.u8(S_OWN);
+      w.varint(passed.length);
+      for (const e of passed) if (e.hands) this.writeHands(w, e, e.hands, T);
+    }
     this.section(w, S_SMALL, small, (r) => {
       this.writeId(w, r.e.id);
       w.u8(r.e.stamp);
@@ -2382,8 +2625,8 @@ class Host<D> implements HostWorld<D> {
     return { payload: w.finish(), known };
   }
 
-  private meets(face: Face, known: Ids): boolean {
-    for (const e of face.ents) if (known.has(e.id)) return true;
+  private meets(face: Face, known: Ids, told = false): boolean {
+    for (const e of face.ents) if (known.has(e.id) && !(told && e.hands?.news)) return true;
     return false;
   }
 
@@ -2529,13 +2772,14 @@ class Host<D> implements HostWorld<D> {
       for (const [sid, held] of e.held) {
         const last = held[0];
         if (!last || last.frame >= 0) continue;
-        if (r && (r.moved || r.mask || r.parent)) {
+        if (r && (r.moved || r.mask || r.parent || last.vals)) {
           last.frame = T;
           last.stamp = e.stamp;
         } else if (held.length > 1) held.shift();
         else e.held.delete(sid);
       }
       e.dirty = false;
+      this.settleHands(e, T);
     }
     for (const e of this.fresh) {
       if (e.removed || e.born) continue;
@@ -2681,7 +2925,7 @@ class Host<D> implements HostWorld<D> {
     if (!e.born) return;
     const hung = parentOf(e.me) !== e.sentParent;
     if (hung) this.lookAgain = true;
-    if (hung || e.cues || e.about || e.held.size > 0) o.urgent = crowd.turn;
+    if (hung || e.cues || e.about || e.held.size > 0 || e.hands?.news) o.urgent = crowd.turn;
   }
 
   private jumped(sight: Viewer<HEnt, Face>, from: readonly Point[]): boolean {
@@ -2796,6 +3040,7 @@ class Host<D> implements HostWorld<D> {
       t.past.take(trail, -Infinity, Infinity, 1);
       t.since = trail.n > 0 ? trail.frame(trail.n - 1) : T - 1;
       if (regive.includes(t.e.id)) t.epoch--;
+      if (t.e.hands?.news) t.hands--;
       this.greet(sight, t.face, 1);
     }
     sight.coming = later;
@@ -2876,7 +3121,7 @@ class Host<D> implements HostWorld<D> {
       }
       let mask = 0;
       for (let j = 0; j < f.length; j++) if (nowF[fi + j] !== f[j]) mask |= 1 << j;
-      const parent = parentOf(e.me) !== (tier ? tier.parent : e.sentParent);
+      const parent = parentOf(e.me) !== (tier ? tier.parent : e.sentParent) || rehung(e);
       if (!moved && !mask && !parent && !cues && !(e.force && (i === 0 || o.urgent === crowd.turn))) return (sheet.len[part] = 0);
       if (moved && !mask && !parent && !cues) {
         w.id(e.id);
@@ -2939,6 +3184,7 @@ class Host<D> implements HostWorld<D> {
     const turns: Track<HEnt, Face>[] = [];
     const notes: Track<HEnt, Face>[] = [];
     const back: Track<HEnt, Face>[] = [];
+    const passed: Track<HEnt, Face>[] = [];
     let dead = false;
     for (const t of sight.list) {
       const { e } = t;
@@ -2967,6 +3213,7 @@ class Host<D> implements HostWorld<D> {
       if (i < 0) continue;
       const len = this.piece(crowd, e, i, T);
       if (len === 0) continue;
+      if (t.hands !== o.hands) passed.push(t);
       const part = o.row * PARTS + i;
       const type = sheet.type[part];
       const into = type === C_SMALL ? small : type === C_FAR ? far : rec;
@@ -2978,6 +3225,10 @@ class Host<D> implements HostWorld<D> {
     const people: Face[] = [];
     for (const { e } of adds) {
       const face = e.me.owner === null ? undefined : this.faces.get(e.me.owner);
+      if (face && !people.includes(face) && !sight.people.has(face)) people.push(face);
+    }
+    for (const { e } of passed) {
+      const face = this.faceOf(e);
       if (face && !people.includes(face) && !sight.people.has(face)) people.push(face);
     }
     if (this.newFaces > 0 || stale >= 0) for (const [face, known] of sight.people) if (known.version !== face.version && !people.includes(face)) people.push(face);
@@ -3001,6 +3252,14 @@ class Host<D> implements HostWorld<D> {
       for (const { e } of adds) {
         const len = this.piece(crowd, e, ADDED, T);
         w.copy(arena, sheet.at[e.out.row * PARTS + ADDED] ?? 0, len);
+      }
+    }
+    if (passed.length) {
+      w.u8(S_OWN);
+      w.varint(passed.length);
+      for (const { e, lost } of passed) {
+        if (e.hands?.news && lost < 0) this.writeHands(w, e, e.hands, T);
+        else this.writeOwn(w, e, true, e.stamp, sheet.q, e.out.row * 3, sheet.f, e.out.row * sheet.nf, parentOf(e.me));
       }
     }
     if (smalls) {
@@ -3078,22 +3337,28 @@ class Host<D> implements HostWorld<D> {
       const known = sight.people.get(face);
       if (known) known.version = face.version;
     }
+    for (const t of passed) {
+      this.greet(sight, t.face, -1);
+      t.face = this.faceOf(t.e);
+      this.greet(sight, t.face, 1);
+    }
     for (const t of notes) tellPace(t, t.want, T);
     for (const t of turns) {
       const n = t.want;
       if (t.told !== n) tellPace(t, n, T);
-      crowd.changes.push({ t, n: t.n, from: this.sourceOf(t.e, t.n), upto: t.lost >= 0 ? t.upto : T, sample: t.lost >= 0 && unsent(t, t.lost, turn) });
+      crowd.changes.push({ t, n: t.n, from: this.sourceOf(t.e, t.n), upto: t.lost >= 0 ? t.upto : T, sample: t.lost >= 0 && unsent(t, t.lost, turn), line: t.lost >= 0 && t.hands !== t.e.out.hands });
       t.lost = -1;
       if (n > 1) this.openTier(t.e, n, crowd);
       sight.switch(t, n);
     }
     for (const t of back) {
       if (t.lost >= 0 && unsent(t, t.lost, turn)) {
-        crowd.changes.push({ t, n: t.n, from: this.sourceOf(t.e, t.n), upto: t.upto, sample: true });
+        crowd.changes.push({ t, n: t.n, from: this.sourceOf(t.e, t.n), upto: t.upto, sample: true, line: t.hands !== t.e.out.hands });
         sight.switch(t, t.n);
       }
       t.lost = -1;
     }
+    for (const t of passed) t.hands = t.e.out.hands;
     if (dead) {
       for (const t of sight.list) if (t.gone) this.greet(sight, t.face, -1);
       sight.sweep();
@@ -3103,7 +3368,7 @@ class Host<D> implements HostWorld<D> {
       const face = this.faceOf(e);
       const t = track(e, c.d2, c.fixed, face);
       sight.add(t);
-      crowd.changes.push({ t, n: 1, from: null, upto: T, sample: true });
+      crowd.changes.push({ t, n: 1, from: null, upto: T, sample: true, line: false });
       this.greet(sight, face, 1);
       if (!e.born && e.out.turn !== turn) crowd.warm.push(e);
       if (e.kind.controlled && e.me.owner === p.sid) {
@@ -3132,6 +3397,7 @@ class Host<D> implements HostWorld<D> {
   private settleBase(crowd: Crowd<HEnt, Face>, e: HEnt, T: number): void {
     keepBase(crowd.sheet, e.out.row, e.sentQ, e.sentF);
     e.sentParent = parentOf(e.me);
+    this.pushLine(e, e.trail, T);
     this.pushTrail(crowd, e, e.trail, T);
   }
 
@@ -3147,6 +3413,7 @@ class Host<D> implements HostWorld<D> {
       e.cues = e.about = 0;
       e.trail.clear();
       e.held.clear();
+      this.settleHands(e, T);
       crowd.lag.delete(e);
       return;
     }
@@ -3171,13 +3438,17 @@ class Host<D> implements HostWorld<D> {
         late ||= other;
         continue;
       }
-      if (!tier.ready || other || (o.urgent === crowd.turn && (e.force || e.cues || e.about))) this.pushTrail(crowd, e, tier.trail, T);
+      if (!tier.ready || other || (o.urgent === crowd.turn && (e.force || e.cues || e.about))) {
+        this.pushLine(e, tier.trail, T);
+        this.pushTrail(crowd, e, tier.trail, T);
+      }
       keepBase(sheet, row, tier.q, tier.f);
       tier.parent = parent;
       tier.ready = true;
     }
     if (late) crowd.lag.add(e);
     else crowd.lag.delete(e);
+    this.settleHands(e, T);
     e.cues = 0;
     e.about = 0;
     e.force = e.dirty = false;
@@ -3188,7 +3459,7 @@ class Host<D> implements HostWorld<D> {
     for (const [sid, held] of e.held) {
       const last = held[0];
       if (!last || last.frame >= 0) continue;
-      if (changed) {
+      if (changed || last.vals) {
         last.frame = T;
         last.stamp = e.stamp;
       } else if (held.length > 1) held.shift();
@@ -3210,6 +3481,7 @@ class Host<D> implements HostWorld<D> {
     vals[2] = r.q[2] * unit;
     for (let i = 0; i < k.fields.length; i++) vals[3 + i] = r.f[i] ?? 0;
     vals[3 + k.fields.length] = e.sentParent;
+    this.pushLine(e, e.trail, T);
     e.trail.push(e.stamp, T, vals);
     e.cues = 0;
     e.about = 0;
@@ -3248,7 +3520,7 @@ class Host<D> implements HostWorld<D> {
     w.id(e.id);
     w.u8(gen);
     const T = this.tick;
-    const tick = k.authority === "player" ? e.reportTick : p.last;
+    const tick = k.authority === "player" ? e.reportTick : p.last === -Infinity && e.hands ? p.syncTick : p.last;
     w.u16(tick === -Infinity ? T : Math.max(tick, T - WIRE_AGE));
     this.writeExact(w, e);
     const owed = owe ? this.writeOwe(w, e, owe) : 0;
@@ -3384,6 +3656,7 @@ class Host<D> implements HostWorld<D> {
         writeKeys(w, owe.sent.keys(), e.kind.size + 1);
         writeKeys(w, owe.named, e.kind.size + 1);
       }
+      if (e.hands) w.u8(e.hands.lent ? 1 : 0);
       sizes.set(e.kind.name, (sizes.get(e.kind.name) ?? 0) + w.n - from);
     }
     if (w.n > KEEP_MAX) {
@@ -3433,6 +3706,7 @@ class Host<D> implements HostWorld<D> {
         for (const key of readKeys(r, k.size + 1)) owe.sent.set(key, owe.gen);
         for (const key of readKeys(r, k.size + 1)) owe.named.add(key);
       }
+      const hands = makeHands(k, k.takes && r.u8() === 1);
       this.ents.set(id, {
         id,
         seq: ++this.seqs,
@@ -3466,6 +3740,7 @@ class Host<D> implements HostWorld<D> {
         since: this.base,
         stood: { x: 0, y: 0, z: 0, on: null },
         refused: false,
+        hands,
         ve: null,
       });
     }
@@ -3485,10 +3760,14 @@ class Host<D> implements HostWorld<D> {
 
 const said = new WeakMap<object, Set<string>>();
 
+function rehung(e: HEnt): boolean {
+  return e.hands !== null && e.hands.line && e.hands.parent !== parentOf(e.me);
+}
+
 function hold(h: HEnt, sid: string, place: boolean, bits: number): void {
   const held = h.held.get(sid) ?? [];
   let last = held[0];
-  if (!last || last.frame >= 0) held.unshift((last = { frame: -1, stamp: 0, place, bits }));
+  if (!last || last.frame >= 0) held.unshift((last = { frame: -1, stamp: 0, place, bits, vals: null }));
   last.place ||= place;
   last.bits |= bits;
   const top = last;

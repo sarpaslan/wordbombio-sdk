@@ -33,6 +33,8 @@ export class Trail {
   private readonly step: number;
   private head = 0;
   private data: Float64Array | null = null;
+  private starts: Uint8Array | null = null;
+  private turning = false;
 
   constructor(cap: number, readonly nf: number) {
     this.wrap = 2 ** Math.ceil(Math.log2(cap)) - 1;
@@ -46,6 +48,31 @@ export class Trail {
 
   clear(): void {
     this.n = 0;
+    this.turning = false;
+  }
+
+  turn(): void {
+    this.turning = true;
+    this.starts ??= new Uint8Array(this.wrap + 1);
+  }
+
+  private begins(i: number): boolean {
+    return this.starts !== null && this.starts[(this.head + i) & this.wrap] === 1;
+  }
+
+  private lineOf(k: number, lo: number): number {
+    if (this.starts) for (let i = k; i > lo; i--) if (this.begins(i)) return i;
+    return lo;
+  }
+
+  start(seen: number): number {
+    const k = this.newestAt(seen);
+    const i = k < 0 ? 0 : this.lineOf(k, 0);
+    return k >= 0 && this.begins(i) ? this.stamp(i) : -Infinity;
+  }
+
+  line(most: number): number {
+    return this.lineOf(this.n - 1, Math.max(0, this.n - most));
   }
 
   private row(i: number): number {
@@ -88,11 +115,13 @@ export class Trail {
 
   private next(stamp: number, frame: number): number {
     const data = (this.data ??= new Float64Array((this.wrap + 1) * this.step));
-    if (this.n > 0 && stamp < this.newestStamp()) this.n = 0;
+    if (this.n > 0 && !this.turning && stamp < this.newestStamp()) this.n = 0;
     if (this.n > this.wrap) {
       this.head = (this.head + 1) & this.wrap;
       this.n--;
     }
+    if (this.starts) this.starts[(this.head + this.n) & this.wrap] = this.turning ? 1 : 0;
+    this.turning = false;
     const o = this.row(this.n++);
     data[o] = stamp;
     data[o + 1] = frame;
@@ -118,7 +147,7 @@ export class Trail {
     const k = this.newestAt(seen);
     const vals = this.data;
     if (k < 0 || !vals) return false;
-    const lo = Math.max(0, k - READ_WINDOW + 1);
+    const lo = this.lineOf(k, Math.max(0, k - READ_WINDOW + 1));
     const m = this.stamp(k) - this.frame(k) + seen - back;
     const w = this.width;
     let a = k;
@@ -164,6 +193,7 @@ export class Trail {
     while (lo > 0 && hi - lo < most && from.frame(lo - 1) > above) lo--;
     for (let i = lo; i < hi; i++) {
       const row = from.row(i);
+      if (from.begins(i)) this.turn();
       const o = this.next(data[row] ?? 0, data[row + 1] ?? 0);
       const into = this.data;
       if (into) for (let j = 0; j < this.width; j++) into[o + j] = data[row + 2 + j] ?? 0;
@@ -174,7 +204,7 @@ export class Trail {
     const k = this.newestAt(seen);
     if (k < 0) return false;
     const m = this.stamp(k) - this.frame(k) + seen - back;
-    for (let i = k; i >= 0 && this.frame(i) > above; i--) if (this.stamp(i) <= m) return true;
+    for (let i = k; i >= 0 && this.frame(i) > above; i--) if (this.stamp(i) <= m || this.begins(i)) return true;
     return false;
   }
 
@@ -217,6 +247,12 @@ export class Clock {
 
   private shown = NaN;
   private shownAt = 0;
+
+  begin(offset: number, local: number): void {
+    this.reset();
+    this.offset = this.shown = offset;
+    this.lateAt = this.shownAt = local;
+  }
 
   draw(local: number, snap: number): number {
     if (Number.isNaN(this.offset)) return -Infinity;

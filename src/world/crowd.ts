@@ -38,6 +38,7 @@ export class Out {
   z = 0;
   watch = 0;
   epoch = 0;
+  hands = 0;
   mark = 0;
   turn = 0;
   urgent = 0;
@@ -147,8 +148,9 @@ export class Grid<T extends { out: Out }> {
 
 export interface Track<T, F = unknown> {
   readonly e: T;
-  readonly face: F | null;
+  face: F | null;
   epoch: number;
+  hands: number;
   n: number;
   want: number;
   told: number;
@@ -166,7 +168,7 @@ export interface Track<T, F = unknown> {
 }
 
 export function track<T extends { out: Out }, F>(e: T, d2: number, fixed: boolean, face: F | null): Track<T, F> {
-  return { e, face, epoch: e.out.epoch, n: 1, want: 1, told: 1, toldAt: Number.NEGATIVE_INFINITY, before: 1, at: 0, since: Number.NEGATIVE_INFINITY, past: null, mark: 0, d2, fixed, gone: false, lost: -1, upto: 0 };
+  return { e, face, epoch: e.out.epoch, hands: e.out.hands, n: 1, want: 1, told: 1, toldAt: Number.NEGATIVE_INFINITY, before: 1, at: 0, since: Number.NEGATIVE_INFINITY, past: null, mark: 0, d2, fixed, gone: false, lost: -1, upto: 0 };
 }
 
 export interface Change<T, F> {
@@ -175,6 +177,7 @@ export interface Change<T, F> {
   from: Trail | null;
   upto: number;
   sample: boolean;
+  line: boolean;
 }
 
 export interface Coming<T> {

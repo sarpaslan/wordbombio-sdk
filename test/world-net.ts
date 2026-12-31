@@ -36,6 +36,7 @@ export interface NetOptions<D> {
   bytes?: number;
   inFrames?: number;
   inMax?: number;
+  strict?: boolean;
   setup?: (host: HostWorld<D>) => void;
   join?: (host: HostWorld<D>, sid: string) => void;
   leave?: (host: HostWorld<D>, sid: string) => void;
@@ -126,6 +127,7 @@ export class Net<D> {
       },
       kept: () => this.kept,
       limits: () => ({ frames: this.frames, bytes: this.bytes }),
+      strict: this.options.strict === true,
       wait: (ms, run) => {
         const task = this.at(this.t + ms, run);
         return () => {
