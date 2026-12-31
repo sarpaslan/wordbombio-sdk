@@ -36,6 +36,17 @@ function manifestOf(body: Uint8Array): { v: number; files: Array<{ p: string; s:
   return JSON.parse(new TextDecoder().decode(body.subarray(4, 4 + length)));
 }
 
+function fileIn(body: Uint8Array, path: string): string {
+  let at = 4 + new DataView(body.buffer, body.byteOffset).getUint32(0);
+  for (const { p, s } of manifestOf(body).files) {
+    if (p === path) return new TextDecoder().decode(body.subarray(at, at + s));
+    at += s;
+  }
+  return assert.fail(`no ${path} in the bundle`);
+}
+
+const preloads = (html: string): string[] => Array.from(html.matchAll(/<link rel="modulepreload" href="([^"]+)">/g), (m) => m[1] ?? "");
+
 describe("client bundles", () => {
   it("ships extra files and folders under the paths given, and refuses one the client has or one under _sdk", async (t) => {
     const dir = await folder(t, { "index.html": "", "lib/x.js": "1" });
@@ -61,6 +72,34 @@ describe("client bundles", () => {
     assert.equal(bundle.bytes, 3 + 9 + 1);
     assert.match(bundle.hash, /^[a-f0-9]{32}$/);
     assert.equal((await packBundle(dir)).hash, bundle.hash);
+  });
+
+  it("lists every module a page will import in the page, so they load side by side", async (t) => {
+    const page = '<!doctype html>\n<!-- <script type="module" src="old.js"></script> -->\n<p>Grüße</p>\n<link rel="modulepreload" href="js/kit.js">\n<script type="module" src="js/main.js"></script>\n<script type="module">\nimport "./js/boot.js";\n</script>\n';
+    const dir = await folder(t, {
+      "index.html": page,
+      "js/main.js": 'import def, { a as b } from "./world.js";\nimport * as kit from "./kit.js";\nimport{x}from"../lib/deep.mjs";export*from"./world.js";\nimport data from "./data.json" with { type: "json" };\nimport gone from "./gone.js";\nimport out from "other";\nconst later = () => import("./later.js");\nexport const path = "./later.js";',
+      "js/world.js": 'import "./main.js";\nexport default 1;',
+      "js/kit.js": 'import {\n  one,\n  two,\n} from "./inner.js";',
+      "js/inner.js": "",
+      "js/boot.js": "",
+      "js/later.js": "",
+      "js/data.json": "{}",
+      "lib/deep.mjs": "",
+      "old.js": "",
+      "sub/more.html": '<script src="../js/later.js" type=module></script><script type="module" src="two.js"></script>',
+      "sub/two.js": 'export { q } from "../js/kit.js";',
+      "map.html": '<script type="importmap">{"imports":{}}</script><script type="module" src="js/main.js"></script>',
+      "plain.html": '<script src="js/main.js"></script>',
+    });
+    const { body, bytes } = await packBundle(dir, [{ p: "_sdk/world.js", data: new Uint8Array(1) }]);
+    const html = fileIn(body, "index.html");
+    assert.deepEqual(preloads(html), ["js/kit.js", "js/boot.js", "js/world.js", "lib/deep.mjs", "js/inner.js", "_sdk/world.js"]);
+    assert.equal(html.replace(/<link rel="modulepreload" href="(?!js\/kit)[^"]+">\n/g, ""), page);
+    assert.ok(html.indexOf("js/world.js") < html.indexOf('<script type="module" src="js/main.js">'));
+    assert.deepEqual(preloads(fileIn(body, "sub/more.html")).sort(), ["../js/inner.js", "../js/kit.js"]);
+    for (const p of ["map.html", "plain.html"]) assert.deepEqual(preloads(fileIn(body, p)), [], p);
+    assert.equal(manifestOf(body).files.reduce((sum, f) => sum + f.s, 0), bytes);
   });
 
   it("packs files of any type, with or without an extension", async (t) => {

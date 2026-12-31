@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WordBombError } from "./errors.js";
 import { watchFolder } from "./folder.js";
+import { withPreloads } from "./preload.js";
 import type { Session } from "./session.js";
 import { httpError, readBody } from "./util.js";
 
@@ -77,6 +78,12 @@ function countFiles(found: ReadonlyArray<{ p: string }>, where: string): void {
   throw refuse(`${found.length >= COUNT_MAX ? `${COUNT_MAX} or more` : found.length} files in ${where}, and the limit is ${BUNDLE_FILES}. Most are in ${most.map(([folder, n]) => `${folder} (${n})`).join(", ")}`);
 }
 
+function preloaded(page: string, own: Uint8Array, files: ReadonlyMap<string, Uint8Array>): Uint8Array {
+  const text = Buffer.from(own.buffer, own.byteOffset, own.byteLength).toString("latin1");
+  const linked = withPreloads(page, text, files, page === "index.html" ? WORLD_FILE : null);
+  return linked === text ? own : new Uint8Array(Buffer.from(linked, "latin1"));
+}
+
 export async function packBundle(dir: string, added: readonly BundleFile[] = []): Promise<Bundle> {
   const found: Array<{ p: string; abs: string; data?: Uint8Array }> = [];
   try {
@@ -97,8 +104,7 @@ export async function packBundle(dir: string, added: readonly BundleFile[] = [])
   countFiles(found, added.length ? `${dir} with the files added to it` : dir);
   found.sort((a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : 0));
   if (!found.some((f) => f.p === "index.html")) throw refuse(`${dir} has no index.html`);
-  const files: Entry[] = [];
-  const parts: Uint8Array[] = [];
+  const read = new Map<string, Uint8Array>();
   let bytes = 0;
   for (const { p, abs, data: given } of found) {
     if (p.length > PATH_MAX || !PATH.test(p)) throw refuse(`${p}: paths are letters, digits, _ . - and /`);
@@ -107,6 +113,14 @@ export async function packBundle(dir: string, added: readonly BundleFile[] = [])
     if (data.length > BUNDLE_FILE_BYTES) throw refuse(`${p} is over ${BUNDLE_FILE_BYTES / 1024 / 1024} MB`);
     bytes += data.length;
     if (bytes > BUNDLE_BYTES) throw refuse(`files add up to over ${BUNDLE_BYTES / 1024 / 1024} MB`);
+    read.set(p, data);
+  }
+  const files: Entry[] = [];
+  const parts: Uint8Array[] = [];
+  bytes = 0;
+  for (const [p, own] of read) {
+    const data = p.endsWith(".html") ? preloaded(p, own, read) : own;
+    bytes += data.length;
     files.push({ p, s: data.length, h: sha256(data) });
     parts.push(data);
   }
