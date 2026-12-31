@@ -478,6 +478,39 @@ describe("a take that goes wrong on the way", () => {
     }
   });
 
+  it("shows a player who stands still the ball they let go in flight after a trip", () => {
+    for (const lag of [40, 200, 500]) for (const ballFirst of [false, true]) {
+      const slide = (me: Ent, dt: number): void => void (me.x += num(me.vx) * dt);
+      const def = field({}, { step: (me: Ent, _input: unknown, w: { dt: number }) => slide(me, w.dt), tick: (me: Ent, w: { dt: number }) => slide(me, w.dt) });
+      const { player } = def.kinds;
+      assert.ok(player);
+      player.step = (me, input, w) => {
+        w.each("ball", (b) => {
+          if (input.kick && w.take(b)) b.vx = 6;
+          if (input.drop) w.release(b);
+        });
+      };
+      const net = new Net<unknown>(def, { frames: 200, setup: (h) => void (ballFirst && h.spawn("ball")), join: (h, sid) => void h.spawn("player", { owner: sid }) });
+      const a = net.add("a", { lag });
+      if (!ballFirst) net.host?.spawn("ball");
+      net.advance(2000);
+      a.world.input.tap("kick");
+      net.advance(1000);
+      a.world.input.tap("drop");
+      const id = net.host?.all("ball")[0]?.id ?? 0;
+      const x = (): number => a.world.get(id)?.x ?? 0;
+      let still = 0;
+      for (let was = x(), i = 0; i < 150; i++, was = x()) {
+        net.advance(16);
+        if (Math.abs(x() - was) < 0.01) still += 16;
+      }
+      const tag = `lag ${lag}, ball first ${ballFirst}`;
+      assert.equal(a.world.get(id)?.owner, null, tag);
+      assert.ok(still <= lag + 300, `${tag}: it held still for ${still} ms`);
+      assert.equal(a.world.stats.syncs, 1, tag);
+    }
+  });
+
   it("answers a player who stands still and lets go of a ball someone else took meanwhile", () => {
     for (const strict of [false, true]) for (const alone of [false, true]) for (let off = -120; off <= 400; off += 40) {
       const def = field({}, strict ? { near: 40 } : {});

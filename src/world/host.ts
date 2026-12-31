@@ -1164,7 +1164,9 @@ class Host<D> implements HostWorld<D> {
     if (!call || !h?.hands || call.freed.includes(h)) return;
     const { owner } = h.me;
     const hand = h.ve?.serial === call.serial && h.ve.hand;
-    if (hand || (owner && (!call.p || owner === call.p.sid))) call.freed.push(h);
+    if (!hand && (!owner || (call.p && owner !== call.p.sid))) return;
+    call.freed.push(h);
+    if (call.p) call.touched = true;
   }
 
   private taken(h: HEnt, hands: Hands, v: ViewEntry, call: StepCall, p: Player): void {
