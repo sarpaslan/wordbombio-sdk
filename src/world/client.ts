@@ -64,6 +64,7 @@ import {
   parentOf,
   quantField,
   positionOf,
+  pending,
   refuseLoops,
   qpos,
   readExact as readKey,
@@ -202,7 +203,8 @@ interface CEnt {
   heard: number;
   drawn: number;
   stood: Point & { on: number | null };
-  refused: boolean;
+  alone: boolean;
+  moved: boolean;
   placing: boolean;
   lag: number;
   frames: number;
@@ -256,7 +258,6 @@ interface Call {
   cues: number;
   about: About<CEnt>[];
   spawned: number;
-  contested: boolean;
   touched: boolean;
   moving: boolean;
   freed: CEnt[];
@@ -271,6 +272,7 @@ class Client<D> implements ClientWorld<D> {
   private readonly kit: KitState;
   private readonly inputObj: Input;
   private readonly ents = new Map<number, CEnt>();
+  private readonly waiting = new Set<CEnt>();
   private list: WorldEntity[] = [];
   private fresh: CEnt[] = [];
   private readonly faces = new Map<string, WorldPerson>();
@@ -481,8 +483,20 @@ class Client<D> implements ClientWorld<D> {
     const c = this.ents.get(id);
     if (!c) return null;
     for (const h of c.held) if (h.place && h.ackFrame < 0) return h.parent;
+    if (c.pred && c.me) return c.alone ? null : c.me.parent;
+    return c.local ? c.parent : c.base;
+  };
+
+  private readonly drawnOn = (id: number): number | null => {
+    const c = this.ents.get(id);
+    if (!c) return null;
     return c.pred && c.me ? c.me.parent : c.parent;
   };
+
+  private circles(c: CEnt, call: Call | null = null): boolean {
+    const on = c.me?.parent ?? null;
+    return on !== null && c.kind.authority === "app" && loops(c.id, on, pending(call, this.up));
+  }
 
   private codeFailed(err: unknown): void {
     const e = err instanceof Error ? err : new Error(String(err));
@@ -502,6 +516,7 @@ class Client<D> implements ClientWorld<D> {
     this.synced = false;
     this.input.unbindAll();
     this.ents.clear();
+    this.waiting.clear();
     this.own = [];
     this.faces.clear();
     this.parting.clear();
@@ -763,12 +778,7 @@ class Client<D> implements ClientWorld<D> {
           if (flags & R_PARENT) {
             const p = r.id() || null;
             c.base = p;
-            if (!c.pred) {
-              if (p !== c.parent) this.reframe(c, c.parent, p);
-              c.parent = p;
-              c.out.parent = c.parent;
-              if (c.me) c.me.parent = c.parent;
-            }
+            if (!c.pred) this.rebase(c);
           }
           const about = (flags & R_ABOUT) !== 0;
           if (!about || !touched.has(id)) ack = this.sample(c, stamp, T, now, touched, ack);
@@ -794,11 +804,38 @@ class Client<D> implements ClientWorld<D> {
     this.showFresh(now);
   }
 
+  private rebase(c: CEnt): void {
+    const { base, raw, draw, kind: k } = c;
+    if (loops(c.id, base, this.drawnOn)) {
+      this.waiting.add(c);
+      return;
+    }
+    const waited = this.waiting.delete(c);
+    if (base !== c.parent) this.reframe(c, c.parent, base);
+    else if (waited) c.moved = true;
+    c.parent = c.out.parent = base;
+    if (c.me) c.me.parent = base;
+    if (!waited) return;
+    for (let i = raw.line(raw.n); i < raw.n; i++) {
+      const ms = raw.stamp(i) * this.spec.stepMs;
+      if (ms < draw.newest() || (raw.value(i, 3 + k.fields.length) || null) !== base) continue;
+      this.join(c, raw.value(i, 0), raw.value(i, 1), raw.value(i, 2));
+      draw.add(ms, raw.value(i, 0), raw.value(i, 1), raw.value(i, 2), 0, 0, 0, false, k.hop, Infinity, false, false);
+    }
+  }
+
+  private join(c: CEnt, x: number, y: number, z: number): void {
+    if (!c.moved) return;
+    c.moved = false;
+    if (c.hasShown) c.draw.meet(x, y, z, REMOTE_SNAP, c.source === 0 ? c.glide : null);
+  }
+
   private reframe(c: CEnt, from: number | null, to: number | null): void {
     const b = to === null ? undefined : this.ents.get(to);
     if (b && b.drawn === -1 && b.raw.n > 0) this.place(b, this.port.now(), 0, --this.placeId);
     const d = this.between(from, to);
     c.draw.shift(d.x, d.y, d.z);
+    c.moved = true;
     if (c.on === from) this.rehang(c, to);
   }
 
@@ -869,6 +906,16 @@ class Client<D> implements ClientWorld<D> {
     const x = v[0] ?? 0;
     const y = v[1] ?? 0;
     const z = v[2] ?? 0;
+    if (this.waiting.has(c)) {
+      if (now - c.heard > GAP_MS) {
+        c.clock.reset();
+        c.fieldsAt = -Infinity;
+      }
+      c.heard = now;
+      this.noteLate(c.clock.saw(ms, now), now);
+      return;
+    }
+    this.join(c, x, y, z);
     const span = ms - c.draw.newest();
     let walked = false;
     if (c.kind.controlled && c.hasShown && span > 0 && span < Infinity) {
@@ -981,12 +1028,13 @@ class Client<D> implements ClientWorld<D> {
   }
 
   private hold(c: CEnt, me: Ent, tick: number): void {
+    this.waiting.delete(c);
     c.me = me;
     c.pred = true;
     c.takenAt = tick;
     c.freedAt = -Infinity;
     c.yielded = false;
-    c.rest = c.refused = c.swap = c.turn = false;
+    c.rest = c.alone = c.swap = c.turn = false;
     c.held = [];
     c.glide.fill(0);
     c.err.fill(0);
@@ -1236,6 +1284,7 @@ class Client<D> implements ClientWorld<D> {
 
   private gone(c: CEnt): void {
     this.listDirty = true;
+    this.waiting.delete(c);
     if (c.owner !== null && this.faces.has(c.owner)) this.parting.add(c.owner);
     if (!c.hidden && !c.veiled) this.bus.emit("remove", c.out);
   }
@@ -1355,7 +1404,8 @@ class Client<D> implements ClientWorld<D> {
       heard: -Infinity,
       drawn: -1,
       stood: { x: 0, y: 0, z: 0, on: null },
-      refused: false,
+      alone: false,
+      moved: false,
       placing: false,
       lag: 0,
       frames: 1,
@@ -1480,6 +1530,7 @@ class Client<D> implements ClientWorld<D> {
         this.fresh.push(c);
       }
       c.base = parent;
+      this.waiting.delete(c);
       if (!c.guess && (!c.pred || k.authority === "app" || made)) {
         c.parent = parent;
         c.out.parent = parent;
@@ -1529,6 +1580,7 @@ class Client<D> implements ClientWorld<D> {
       this.gone(c);
     }
     this.ents.clear();
+    this.waiting.clear();
     for (const c of listed) this.ents.set(c.id, c);
     this.own = this.own.filter((c) => keep.has(c.id));
     this.listDirty = true;
@@ -1893,7 +1945,7 @@ class Client<D> implements ClientWorld<D> {
       else this.input.sample(now, bytes, 0);
       const still = neutral(bytes, 0, size);
       let resting = true;
-      for (const c of this.own) if (!c.rest && !c.hidden) resting = false;
+      for (const c of this.own) if (!c.hidden && (!c.rest || this.circles(c))) resting = false;
       if (still && resting) {
         for (const c of this.own) this.keepPrev(c);
         continue;
@@ -1982,7 +2034,7 @@ class Client<D> implements ClientWorld<D> {
     from.z = hung === null ? me.z : c.stood.z;
     decodeInput(this.spec, bytes, 0, this.inputObj);
     const data = this.dataAt(Math.max(t, c.since));
-    const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, about: [], spawned: 0, contested: false, touched: false, moving: false, freed: [], data });
+    const call = (this.callObj ??= { me, self: c, tick: t, seen, back, replay, serial: 0, list: [], count: 0, cues: 0, about: [], spawned: 0, touched: false, moving: false, freed: [], data });
     call.me = me;
     call.self = c;
     call.tick = t;
@@ -2017,7 +2069,9 @@ class Client<D> implements ClientWorld<D> {
     }
     const busy = this.kit.busy;
     settle(me, k);
-    if (refuseLoops(me, parentBefore, this.before, call, this.up, this.viewOf)) settle(me, k);
+    const trusting = k.authority === "app";
+    if (refuseLoops(me, parentBefore, this.before, call, this.up, this.viewOf, trusting)) settle(me, k);
+    c.alone = this.circles(c, call);
     c.stood.on = me.parent;
     if (me.parent !== null) positionOf(me, c.stood, this.viewOf);
     if (me.parent !== hung && !replay) this.turned(c, me, hung, t, known);
@@ -2028,16 +2082,20 @@ class Client<D> implements ClientWorld<D> {
     this.call = null;
     const cued = call.cues !== 0 || call.about.length > 0;
     this.endCall(call);
-    if (me.parent !== parentBefore && loops(c.id, me.parent, this.up)) me.parent = parentBefore;
+    if (!trusting && me.parent !== parentBefore && loops(c.id, me.parent, this.up)) me.parent = parentBefore;
     readValues(me, k, this.after);
     const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== me.parent || hung !== me.parent;
     if (hung !== me.parent) {
       c.parent = me.parent;
       c.out.parent = me.parent;
       const to = me.parent === null ? me : c.stood;
-      const dx = to.x - from.x;
-      const dy = to.y - from.y;
-      const dz = to.z - from.z;
+      const { left } = c;
+      const { slip } = left;
+      const thrown = known && c.turn && left.on === hung && left.tick === t && (k.hop ? hopped(k.hop, k.hop.tick, slip.x, slip.y, slip.z) : Math.max(Math.abs(slip.x), Math.abs(slip.y), Math.abs(slip.z)) > k.snap);
+      const dx = to.x - from.x - (thrown ? slip.x : 0);
+      const dy = to.y - from.y - (thrown ? slip.y : 0);
+      const dz = to.z - from.z - (thrown ? slip.z : 0);
+      if (thrown) slip.x = slip.y = slip.z = 0;
       const far = k.hop ? hopped(k.hop, k.hop.tick, dx, dy, dz) : Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) > k.snap;
       if (known && !far) {
         c.prev[0] = me.x - dx;
@@ -2054,8 +2112,7 @@ class Client<D> implements ClientWorld<D> {
       c.prev[1] = me.y;
       c.prev[2] = me.z;
     }
-    if (call.moving || hung !== me.parent || (call.contested && !c.refused)) this.claimDue = true;
-    c.refused = call.contested;
+    if (call.moving || hung !== me.parent) this.claimDue = true;
     if (call.count > 0 && !replay) this.reads = true;
     c.rest = !changed && neutral(bytes, 0, bytes.length) && !call.touched && !cued && !busy && !k.awake;
     if (!replay && this.own.length > 1) for (const o of this.own) if (o !== c && o.me && o.me.parent !== o.parent) this.moveOver(o, o.me);
@@ -2674,6 +2731,7 @@ class Client<D> implements ClientWorld<D> {
       }
       this.place(c, now, dt, frameId);
     }
+    for (const c of this.waiting) this.rebase(c);
     for (const c of this.ents.values()) {
       if (c.local && c.local.linked !== 0) {
         const real = this.ents.get(c.local.linked);

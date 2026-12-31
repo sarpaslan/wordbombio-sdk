@@ -325,6 +325,20 @@ export class Draw {
     return this.n > 0 ? span3((this.d[o] ?? 0) - x, (this.d[o + 1] ?? 0) - y, (this.d[o + 2] ?? 0) - z) : 0;
   }
 
+  meet(x: number, y: number, z: number, most: number, glide: Float64Array | null): void {
+    const far = this.far(x, y, z);
+    if (far === 0 || far > most) return;
+    const o = (this.n - 1) * 3;
+    const dx = x - (this.d[o] ?? 0);
+    const dy = y - (this.d[o + 1] ?? 0);
+    const dz = z - (this.d[o + 2] ?? 0);
+    this.shift(dx, dy, dz);
+    if (!glide) return;
+    glide[0] = (glide[0] ?? 0) - dx;
+    glide[1] = (glide[1] ?? 0) - dy;
+    glide[2] = (glide[2] ?? 0) - dz;
+  }
+
   ran(pace: number, x: number, y: number, z: number, onward: boolean): boolean {
     const a = this.n - 2;
     if (a < 0) return false;

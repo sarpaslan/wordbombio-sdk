@@ -64,6 +64,7 @@ import {
   loops,
   parentOf,
   positionOf,
+  pending,
   refuseLoops,
   qpos,
   quantField,
@@ -190,6 +191,11 @@ interface Owe {
   known: Float64Array;
 }
 
+interface Apart extends Point {
+  on: number;
+  since: number;
+}
+
 interface HEnt {
   id: number;
   seq: number;
@@ -222,7 +228,7 @@ interface HEnt {
   owe: Owe | null;
   since: number;
   stood: Point & { on: number | null };
-  refused: boolean;
+  apart: Apart | null;
   hands: Hands | null;
   ve: ViewEntry | null;
 }
@@ -342,7 +348,6 @@ interface StepCall {
   cues: number;
   about: About<HEnt>[];
   spawned: number;
-  contested: boolean;
   touched: boolean;
   freed: HEnt[];
   data: unknown;
@@ -355,6 +360,13 @@ function acts(e: HEnt): boolean {
 function makeHands(k: KindSpec, lent: boolean): Hands | null {
   if (!k.takes) return null;
   return { by: null, was: null, told: -Infinity, frame: -Infinity, shift: 0, lent, news: false, line: false, at: 0, q: new Int32Array(3), f: new Float64Array(k.fields.length), parent: 0, setAt: -Infinity, setFrame: -Infinity };
+}
+
+function putAt(e: Ent, at: Point, on: number | null): void {
+  e.parent = on;
+  e.x = at.x;
+  e.y = at.y;
+  e.z = at.z;
 }
 
 function stampAt(e: HEnt, tick: number): number {
@@ -370,6 +382,7 @@ class Host<D> implements HostWorld<D> {
   private readonly players = new Map<string, Player>();
   private readonly audiences = new Map<string, Audience>();
   private readonly dirty = new Set<HEnt>();
+  private readonly asides = new Set<HEnt>();
   private readonly faces = new Map<string, Face>();
   private newFaces = 0;
   private readonly roams: boolean;
@@ -453,7 +466,7 @@ class Host<D> implements HostWorld<D> {
     this.interval = 1000 / this.spec.rate;
     this.t0 = port.now();
     this.sw = this.makeStepWorld();
-    this.calls = { me: { id: 0, kind: "", owner: null, parent: null, x: 0, y: 0, z: 0 }, self: null, p: null, tick: 0, seen: 0, back: 0, serial: 0, list: [], count: 0, cues: 0, about: [], spawned: 0, contested: false, touched: false, freed: [], data: undefined };
+    this.calls = { me: { id: 0, kind: "", owner: null, parent: null, x: 0, y: 0, z: 0 }, self: null, p: null, tick: 0, seen: 0, back: 0, serial: 0, list: [], count: 0, cues: 0, about: [], spawned: 0, touched: false, freed: [], data: undefined };
     const kept = port.kept();
     if (kept && kept.length > 0) {
       this.lastKeep = this.t0;
@@ -939,7 +952,7 @@ class Host<D> implements HostWorld<D> {
       owe: null,
       since: this.tick,
       stood: { x: 0, y: 0, z: 0, on: null },
-      refused: false,
+      apart: null,
       hands: makeHands(k, owner === null),
       ve: null,
     };
@@ -1032,12 +1045,17 @@ class Host<D> implements HostWorld<D> {
   }
 
   private unown(sid: string, e: HEnt): void {
+    e.apart = null;
     const face = this.faces.get(sid);
     if (face?.ents.delete(e)) this.forgetFace(face);
     const p = this.players.get(sid);
     if (!p) return;
     p.ents.delete(e);
     p.order = null;
+  }
+
+  private rides(e: HEnt): number | null {
+    return e.apart ? e.apart.on : e.me.parent;
   }
 
   private order(p: Player): HEnt[] {
@@ -1059,10 +1077,20 @@ class Host<D> implements HostWorld<D> {
     this.gone.push(e);
     this.keepDirty = true;
     if (e.me.owner) this.unown(e.me.owner, e);
+    for (const other of this.asides) {
+      if (other.apart?.on !== e.id) continue;
+      other.apart = null;
+      this.touch(other, true);
+    }
     for (const other of this.ents.values()) if (other.me.parent === e.id && !other.removed) this.unparent(other, e);
   }
 
   private unparent(child: HEnt, parent: HEnt): void {
+    if (this.call && child.id === this.calls.me.id && parent.me.parent === child.id) {
+      putAt(child.me, child.stood, null);
+      this.touch(child, true);
+      return;
+    }
     const { x, y, z } = this.current(parent);
     child.me.x = Math.fround(child.me.x + x);
     child.me.y = Math.fround(child.me.y + y);
@@ -1182,7 +1210,6 @@ class Host<D> implements HostWorld<D> {
       h.me.parent = v.view.parent !== v.parent && loops(h.id, v.view.parent, this.up) ? v.parent : v.view.parent;
     }
     for (const f of k.own) h.me[f.name] = 0;
-    h.refused = false;
     h.stood.on = h.me.parent;
     if (h.me.parent !== null) positionOf(h.me, h.stood, this.viewOf);
     h.stamp = call.tick;
@@ -1267,9 +1294,13 @@ class Host<D> implements HostWorld<D> {
       const slot = e.kind.slots.get(k);
       if (slot === undefined || typeof v !== "number" || (refused && slot < 3)) continue;
       e.me[k] = v;
+      if (slot < 3) e.apart = null;
       e.owe?.named.add(slot);
     }
-    if ("parent" in values && !refused) e.owe?.named.add(e.kind.size);
+    if ("parent" in values && !refused) {
+      e.apart = null;
+      e.owe?.named.add(e.kind.size);
+    }
     this.settled(e.me, e.kind, "world.set");
     this.touch(e, true);
     if (e.hands) {
@@ -1604,9 +1635,10 @@ class Host<D> implements HostWorld<D> {
     const dims = spec.dims;
     const head = dims.length + 1;
     if (n === 0 || from + n > head + k.size - 3) throw new RangeError("claim outside the entity");
-    readValues(e.me, k, this.after);
-    readValues(e.me, k, vals);
-    const on = parentOf(e.me);
+    const at = e.apart ?? e.me;
+    const on = this.rides(e) ?? 0;
+    this.readOwn(e, this.after);
+    this.readOwn(e, vals);
     let parent = on;
     for (let i = from; i < from + n; i++) {
       const d = dims[i];
@@ -1632,9 +1664,9 @@ class Host<D> implements HostWorld<D> {
       p.slackAt = now;
       if (p.slack + pos <= 2 * k.slack) {
         p.slack += pos;
-        e.me.x = vals[0] ?? 0;
-        e.me.y = vals[1] ?? 0;
-        e.me.z = vals[2] ?? 0;
+        at.x = vals[0] ?? 0;
+        at.y = vals[1] ?? 0;
+        at.z = vals[2] ?? 0;
         settle(e.me, k);
         e.dirty = true;
         this.dirty.add(e);
@@ -1796,13 +1828,14 @@ class Host<D> implements HostWorld<D> {
     const step = k.def.step;
     if (typeof step !== "function") return false;
     decodeInput(this.spec, bytes, 0, this.input);
+    const trusting = p !== null && !p.stalled;
+    const was = trusting ? e.apart : null;
+    e.apart = null;
+    if (was) putAt(e.me, was, was.on);
     const call = this.beginCall(e.me, e, p, t, seen, back, this.dataAt(Math.max(t, e.since)));
     const hung = e.me.parent;
     if (hung !== null && e.stood.on === hung && loops(e.id, hung, this.viewUp)) {
-      e.me.parent = null;
-      e.me.x = e.stood.x;
-      e.me.y = e.stood.y;
-      e.me.z = e.stood.z;
+      putAt(e.me, e.stood, null);
       settle(e.me, k);
     }
     readValues(e.me, k, this.before);
@@ -1814,19 +1847,22 @@ class Host<D> implements HostWorld<D> {
     }
     const busy = this.kit.busy;
     this.settled(e.me, k, "step", k.name);
-    if (refuseLoops(e.me, parentBefore, this.before, call, this.up, this.viewOf)) settle(e.me, k);
-    if (call.contested && !e.refused && p) e.fixDue = true;
-    e.refused = call.contested;
+    if (refuseLoops(e.me, parentBefore, this.before, call, this.up, this.viewOf, trusting)) settle(e.me, k);
     e.stood.on = e.me.parent;
     if (e.me.parent !== null) positionOf(e.me, e.stood, this.viewOf);
+    const since = was ? was.since : this.tick;
+    if (trusting) this.stepAside(e, since, call);
     this.endCall(call);
-    if (e.me.parent !== parentBefore && loops(e.id, e.me.parent, this.up)) e.me.parent = parentBefore;
+    if (trusting) this.stepAside(e, since);
+    else if (e.me.parent !== parentBefore && loops(e.id, e.me.parent, this.up)) e.me.parent = parentBefore;
+    const on = this.rides(e);
+    const apart = on !== e.me.parent;
     const { cues, touched, spawned } = call;
     const cued = cues !== 0 || call.about.length > 0;
-    readValues(e.me, k, this.after);
-    const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== e.me.parent || hung !== e.me.parent;
+    this.readOwn(e, this.after);
+    const changed = !sameValues(this.before, this.after, k.size) || parentBefore !== on || hung !== on;
     if (e.me.owner) e.stamp = t;
-    if (changed || cued || touched || spawned) {
+    if (changed || cued || touched || spawned || was || apart) {
       e.dirty = true;
       this.dirty.add(e);
       this.keepDirty = true;
@@ -1836,6 +1872,43 @@ class Host<D> implements HostWorld<D> {
     if (call.freed.length > 0) this.freeAll(call);
     if (cued) this.cues(e, call, p ? p.sid : null, t);
     return changed;
+  }
+
+  private stepAside(e: HEnt, since: number, call: StepCall | null = null): void {
+    const { me } = e;
+    if (me.parent === null || !loops(e.id, me.parent, pending(call, this.up))) return;
+    e.apart = { on: me.parent, x: me.x, y: me.y, z: me.z, since };
+    this.asides.add(e);
+    putAt(me, e.stood, null);
+    settle(me, e.kind);
+  }
+
+  private rejoin(tick: number): void {
+    for (const e of this.asides) {
+      const apart = e.removed ? null : e.apart;
+      const late = apart !== null && tick - apart.since > this.lateTicks();
+      if (apart && !late && loops(e.id, apart.on, this.up)) continue;
+      this.asides.delete(e);
+      e.apart = null;
+      if (!apart) continue;
+      if (late) {
+        e.rest = false;
+        e.fixDue = true;
+        continue;
+      }
+      putAt(e.me, apart, apart.on);
+      e.dirty = e.force = true;
+      this.dirty.add(e);
+      this.keepDirty = true;
+    }
+  }
+
+  private readOwn(e: HEnt, out: Float64Array): void {
+    readValues(e.me, e.kind, out);
+    if (!e.apart) return;
+    out[0] = e.apart.x;
+    out[1] = e.apart.y;
+    out[2] = e.apart.z;
   }
 
   private endCall(call: StepCall): void {
@@ -1865,6 +1938,10 @@ class Host<D> implements HostWorld<D> {
         if (i < 3 + k.fields.length) bits |= 1 << (i - 3);
       }
       if (!diff) continue;
+      if (place && h.apart) {
+        h.apart = null;
+        h.fixDue = true;
+      }
       for (let i = 0; i < n; i++) {
         const now = this.after[i] ?? 0;
         if (now === v.orig[i]) continue;
@@ -2033,7 +2110,10 @@ class Host<D> implements HostWorld<D> {
     const vals = this.readBuf;
     let n = 3 + k.fields.length;
     if (!p || h.me.owner === p.sid) {
-      readValues(h.me, k, vals);
+      if (p) {
+        this.readOwn(h, vals);
+        view.parent = this.rides(h);
+      } else readValues(h.me, k, vals);
       n = k.size;
     } else {
       const t = p.aud.view?.sight?.tracks.get(h.id);
@@ -2184,6 +2264,7 @@ class Host<D> implements HostWorld<D> {
 
   private worldTick(tick: number): void {
     const now = this.port.now();
+    if (this.asides.size > 0) this.rejoin(tick);
     const { active } = this;
     let off = 0;
     for (this.turnAt = 0; this.turnAt < active.length; this.turnAt++) {
@@ -2235,6 +2316,7 @@ class Host<D> implements HostWorld<D> {
   }
 
   private tickWork(): boolean {
+    if (this.asides.size > 0) return true;
     for (const e of this.active) {
       if (e.removed) continue;
       if (e.drive && acts(e) && !(e.rest && neutral(e.drive, 0, e.drive.length))) return true;
@@ -3574,9 +3656,10 @@ class Host<D> implements HostWorld<D> {
 
   private writeExact(w: Writer, e: HEnt): void {
     const k = e.kind;
-    for (const d of this.spec.dims) w.f32(numValue(e.me[d]));
+    const at = e.apart ?? e.me;
+    for (const d of this.spec.dims) w.f32(at[d]);
     for (let i = 3; i < k.size; i++) writeKey(w, k, i, numValue(e.me[k.keys[i] ?? ""]));
-    w.id(parentOf(e.me));
+    w.id(this.rides(e) ?? 0);
   }
 
   private sync(p: Player, regive: readonly number[], shown?: readonly HEnt[]): void {
@@ -3773,7 +3856,7 @@ class Host<D> implements HostWorld<D> {
         owe,
         since: this.base,
         stood: { x: 0, y: 0, z: 0, on: null },
-        refused: false,
+        apart: null,
         hands,
         ve: null,
       });

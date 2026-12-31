@@ -118,7 +118,7 @@ describe("preview --mode", () => {
     assert.deepEqual((await b.sees("event", () => true)).d, { text: "hi" });
     assert.equal((await b.sees("view", () => true)).v.card, "for Ay\u015fe");
     assert.equal(a.last("event").t, undefined);
-    assert.deepEqual((await a.sees("players", (m) => m.players.every((p: Message) => p.look))).players.map((p: Message) => p.name), ["You", "Ay\u015fe"]);
+    assert.deepEqual((await a.sees("players", (m) => m.players.every((p: Message) => p.look))).players.map((p: Message) => p.name), ["Mia", "Ay\u015fe"]);
     assert.equal((await other.sees("state", () => true)).v.level, "2");
     assert.equal(other.last("state").v.taps, 0);
   });
@@ -213,7 +213,7 @@ describe("preview --mode", () => {
     a.say("in", { n: "tap" });
     a.say("in", { n: "win" });
     const { result } = await a.sees("room", (m) => !m.started);
-    assert.deepEqual(result.ranking, [{ sid: a.sid, name: "You", score: 1 }]);
+    assert.deepEqual(result.ranking, [{ sid: a.sid, name: "Mia", score: 1 }]);
     a.say("options", { o: { goal: 50 } });
     assert.match((await a.sees("note", (m) => /goal/.test(m.text))).text, /1 to 9/);
     a.say("options", { o: { goal: 5, table: "pairs" } });

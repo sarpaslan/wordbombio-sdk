@@ -2,6 +2,21 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.24.1 - 2026-12-31
+
+### Changed
+
+- `input.tap(button)` is a press of its own while the button is held: the step sees it let go for one step and pressed again, so a second finger on the same touch button, or on a button a key holds, counts. It did nothing before, so call it once a press and not for every repeated `keydown`.
+- The first tab of `preview --mode` is a player called Mia instead of "You", because every tab sees that name.
+
+### Fixed
+
+- Two players whose entities got on each other at the same moment at a high ping: the second one was corrected, which could throw them a few units. Now they ride on their own screen until they see the first one, and nobody is corrected.
+- Another player's entity flickered for a frame when it got on or off something that moves, most of all something of your own, by as much as that covers in both players' lag. It slides over now.
+- A player's entity jumped when the thing it rode on turned out to be somewhere else in the same step it let go.
+- Somebody riding one of two entities that got on each other at the same moment could be thrown far away, for everyone.
+- An entity of a player who rides something read that ride one way on their page and another way in your process when two players got on each other, and was corrected for it.
+
 ## 5.24.0 - 2026-12-31
 
 ### Added

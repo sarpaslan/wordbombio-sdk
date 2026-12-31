@@ -554,7 +554,6 @@ export function addCue<E>(list: About<E>[], on: E, bit: number): void {
 interface Rehung {
   list: readonly ({ view: Ent; parent: number | null; orig: Float64Array } | undefined)[];
   count: number;
-  contested: boolean;
 }
 
 function rehang(e: Ent, was: number | null, before: Float64Array, get: (id: number) => Ent | null): void {
@@ -563,7 +562,9 @@ function rehang(e: Ent, was: number | null, before: Float64Array, get: (id: numb
   let z = numOf(e.z);
   let turned = false;
   let p = e.parent;
-  for (let i = 0; i < 2 * CHAIN_MAX && typeof p === "number" && p > 0; i++) {
+  const top = p;
+  for (let i = 0; i <= (turned ? 2 * CHAIN_MAX : CHAIN_MAX) && typeof p === "number" && p > 0; i++) {
+    if (i > 0 && p === top && !turned) break;
     if (p === e.id) {
       if (turned) break;
       turned = true;
@@ -595,28 +596,30 @@ function rehang(e: Ent, was: number | null, before: Float64Array, get: (id: numb
   e.z = z;
 }
 
-export function refuseLoops(me: Ent, was: number | null, before: Float64Array, call: Rehung, up: (id: number) => number | null | undefined, get: (id: number) => Ent | null): boolean {
-  call.contested = false;
+export function pending(call: Rehung | null, up: (id: number) => number | null | undefined): (id: number) => number | null | undefined {
+  return (id) => {
+    if (call) for (let i = 0; i < call.count; i++) {
+      const v = call.list[i];
+      if (v && v.view.id === id) return v.view.parent !== v.parent ? v.view.parent : up(id);
+    }
+    return up(id);
+  };
+}
+
+export function refuseLoops(me: Ent, was: number | null, before: Float64Array, call: Rehung, up: (id: number) => number | null | undefined, get: (id: number) => Ent | null, trusting = false): boolean {
   let moved = me.parent !== was;
   for (let i = 0; i < call.count && !moved; i++) {
     const v = call.list[i];
     if (v && v.view.parent !== v.parent) moved = true;
   }
   if (!moved) return false;
-  const next = (id: number): number | null | undefined => {
-    if (id === me.id) return me.parent;
-    for (let i = 0; i < call.count; i++) {
-      const v = call.list[i];
-      if (v && v.view.id === id) return v.view.parent !== v.parent ? v.view.parent : up(id);
-    }
-    return up(id);
-  };
+  let alone = false;
+  const given = pending(call, up);
+  const next = (id: number): number | null | undefined => (id === me.id ? (alone ? null : me.parent) : given(id));
   const seen = (id: number): number | null | undefined => (id === me.id ? me.parent : get(id)?.parent);
   const bad = (e: Ent): boolean => loops(e.id, e.parent, next) || loops(e.id, e.parent, seen);
-  if (me.parent !== was && bad(me)) {
-    call.contested = !loops(me.id, me.parent, seen);
-    rehang(me, was, before, get);
-  }
+  if (me.parent !== was && (trusting ? loops(me.id, me.parent, seen) : bad(me))) rehang(me, was, before, get);
+  alone = trusting && loops(me.id, me.parent, next);
   const count = call.count;
   for (let i = 0; i < count; i++) {
     const v = call.list[i];

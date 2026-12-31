@@ -79,6 +79,8 @@ export class InputState implements WorldInput {
   onHide: (() => void) | null = null;
   private readonly holds = new Map<string, number>();
   private readonly latched = new Set<string>();
+  private readonly tapped = new Set<string>();
+  private readonly held = new Set<string>();
   private readonly keyHeld = new Map<string, Set<string>[]>();
   private readonly pad: { x: number; y: number; pull: number; on: boolean; id: number; ox: number; oy: number; mouse: boolean; mx: number; my: number } = {
     x: 0,
@@ -131,11 +133,12 @@ export class InputState implements WorldInput {
   }
 
   tap(name: string): void {
-    if (this.spec.buttons.some((b) => b.name === name)) this.latched.add(name);
+    if (this.spec.buttons.some((b) => b.name === name)) this.tapped.add(name);
   }
 
   untap(): void {
     this.latched.clear();
+    this.tapped.clear();
   }
 
   release(): void {
@@ -162,7 +165,12 @@ export class InputState implements WorldInput {
     }
     const m = this.merged;
     for (const b of this.spec.buttons) {
-      m[b.name] = Boolean(this.value[b.name]) || this.latched.has(b.name) || down(this.keyHeld.get(b.name), 0);
+      const held = Boolean(this.value[b.name]) || down(this.keyHeld.get(b.name), 0);
+      const again = held && this.tapped.has(b.name) && this.held.has(b.name);
+      m[b.name] = !again && (held || this.latched.has(b.name) || this.tapped.has(b.name));
+      if (!again) this.tapped.delete(b.name);
+      if (held && !again) this.held.add(b.name);
+      else this.held.delete(b.name);
     }
     let firstStick = true;
     for (const i of this.spec.inputs) {

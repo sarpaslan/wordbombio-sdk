@@ -237,43 +237,396 @@ describe("world parents that would loop", () => {
     });
   }
 
-  it("a refused link is corrected within a round trip, not at the next check", () => {
-    const { step } = climber.kinds.climber ?? {};
-    const falling: WorldDef = {
+  const { step } = climber.kinds.climber ?? {};
+  const counting: WorldDef = {
+    ...climber,
+    kinds: {
+      climber: {
+        own: { free: "int" },
+        step(me, input, w) {
+          step?.call(this, me, input, w);
+          if (me.parent === null) me.free = Number(me.free) + 1;
+        },
+      },
+    },
+  };
+
+  const pair = (def: WorldDef, lag: number, jitter: number, ms = 1500) => {
+    const r = rig(def, [{ sid: "a", lag, jitter }, { sid: "b", lag, jitter }], 9 + lag);
+    const one = r.host.spawn("climber", { owner: "a", x: 40, y: 7 });
+    const two = r.host.spawn("climber", { owner: "b", x: 43, y: 9 });
+    r.run(ms);
+    const fixes = () => ["a", "b"].map((sid) => r.client(sid).stats.fixes);
+    return { r, one, two, before: fixes(), fixes };
+  };
+
+  for (const [lag, jitter] of [[100, 0], [300, 40], [500, 80]] as const) {
+    it(`the second of two that get on each other at once rides on its own player's screen until they see the first, at ${lag} ms`, () => {
+      for (let phase = 0; phase < 120; phase += 40) {
+        const { r, one, two, before, fixes } = pair(counting, lag, jitter, 1500 + phase);
+        let alone = 0;
+        r.lane.frame(() => {
+          assert.ok(one.parent === null || two.parent === null, "never both for everyone");
+          for (const [sid, me, other] of [["a", one, two], ["b", two, one]] as const) {
+            if (other.parent === me.id && r.client(sid).get(me.id)?.parent === other.id) alone++;
+          }
+        });
+        r.client("a").input.set("grab", true);
+        r.client("b").input.set("grab", true);
+        r.run(1000 + 3 * lag);
+        assert.ok(alone * 16 > lag / 2, `it rode for ${alone} frames`);
+        assert.deepEqual(fixes(), before, "nobody was corrected");
+        assert.ok(one.parent === two.id || two.parent === one.id, "one of them rides for everyone");
+        for (const sid of ["a", "b"]) for (const e of [one, two]) assert.equal(r.client(sid).get(e.id)?.parent, e.parent);
+      }
+    });
+  }
+
+  it("a ride only its own player saw is everybody's as soon as the other one gets off", () => {
+    const { r, one, two, before, fixes } = pair(counting, 300, 0);
+    let off = -1;
+    let on = -1;
+    let t = 0;
+    r.lane.frame(() => {
+      t += 16;
+      if (off < 0 && one.parent === two.id) off = 0;
+      if (off === 0 && one.parent === null) off = t;
+      if (on < 0 && two.parent === one.id) on = t;
+    });
+    r.client("a").input.set("grab", true);
+    r.run(32);
+    r.client("b").input.set("grab", true);
+    r.run(64);
+    r.client("a").input.set("grab", false);
+    r.run(1500);
+    assert.ok(off > 0 && on >= off && on - off <= 34, `off at ${off}, on at ${on}`);
+    assert.equal(two.parent, one.id);
+    assert.deepEqual(fixes(), before);
+  });
+
+  const sitter: WorldDef = {
+    ...climber,
+    input: { grab: "button", drop: "button" },
+    kinds: {
+      climber: {
+        fields: { hue: "u8" },
+        own: { sat: "flag" },
+        step(me, input, w) {
+          const at = w.position(me);
+          const other = w.all("climber").find((e) => e.id !== me.id);
+          if (input.grab === true && other && me.parent === null) {
+            const base = w.position(other);
+            me.parent = other.id;
+            me.x = at.x - base.x;
+            me.y = at.y - base.y;
+            me.sat = 1;
+          } else if (input.drop === true && me.parent !== null) {
+            me.parent = null;
+            me.x = at.x;
+            me.y = at.y;
+          }
+        },
+      },
+    },
+  };
+
+  const sit = (def = sitter, ms = 1500) => {
+    const { r, one, two, before, fixes } = pair(def, 300, 0, ms);
+    r.client("a").input.tap("grab");
+    r.run(32);
+    r.client("b").input.tap("grab");
+    r.run(32);
+    const both = () => {
+      while (two.sat !== 1) r.run(16);
+      assert.deepEqual([one.parent, two.parent], [two.id, null]);
+    };
+    return { r, one, two, before, fixes, both };
+  };
+
+  it("your process makes such a ride everybody's too when its player stands still and sends nothing", () => {
+    const { r, one, two, before, fixes, both } = sit();
+    r.run(64);
+    r.client("a").input.tap("drop");
+    both();
+    while (one.parent !== null) r.run(16);
+    r.run(16);
+    assert.equal(two.parent, one.id);
+    r.run(2000);
+    assert.deepEqual(fixes(), before);
+    for (const sid of ["a", "b"]) for (const e of [one, two]) assert.equal(r.client(sid).get(e.id)?.parent, e.parent);
+  });
+
+  it("a player who stands still lets go once they see the first one on them", () => {
+    const { r, one, two, before, fixes } = sit();
+    r.run(4000);
+    assert.deepEqual([one.parent, two.parent, r.client("b").get(two.id)?.parent], [two.id, null, null]);
+    assert.deepEqual(fixes(), before);
+  });
+
+  it("a ride the first one left before anybody could see it stays", () => {
+    let stayed = 0;
+    for (let phase = 0; phase < 100; phase += 16) {
+      const { r, one, two, before, fixes } = sit({ ...sitter, rate: 10 }, 1500 + phase);
+      r.client("a").input.tap("drop");
+      r.run(4000);
+      if (two.parent === one.id) stayed++;
+      assert.deepEqual(fixes(), before);
+      for (const sid of ["a", "b"]) for (const e of [one, two]) assert.equal(r.client(sid).get(e.id)?.parent, e.parent);
+    }
+    assert.ok(stayed > 0, "it never happened between two snapshots");
+  });
+
+  it("a value your process sets in such a ride doesn't end it", () => {
+    const { r, one, two, both } = sit();
+    both();
+    r.host.set(two, { hue: 7 });
+    const told: unknown[] = [];
+    r.lane.frame(() => {
+      const seen = r.client("b").get(two.id);
+      if (seen?.fields.hue === 7 && told.length === 0) told.push(seen.parent, seen.x, seen.y);
+    });
+    r.run(400);
+    assert.deepEqual(told, [one.id, 43, 9]);
+  });
+
+  const runner: WorldDef = {
+    ...climber,
+    input: { grab: "button", move: "axis", take: "button" },
+    kinds: {
+      climber: {
+        speed: 40,
+        step(me, input, w) {
+          step?.call(this, me, input, w);
+          me.x += (typeof input.move === "number" ? input.move : 0) * 7 * w.dt;
+          const key = w.all("key")[0];
+          if (input.take !== true || !key || key.parent !== null) return;
+          key.parent = me.id;
+          key.x = 0;
+          key.y = -1;
+        },
+      },
+      key: {},
+    },
+  };
+
+  it("everyone else sees such a ride go where its player goes with it", () => {
+    const { r, one, two, before, fixes } = pair(runner, 300, 0);
+    r.client("a").input.set("move", 1);
+    r.run(500);
+    const from = two.x;
+    let last = r.client("a").get(two.id)?.x ?? 0;
+    let most = 0;
+    r.lane.frame(() => {
+      const x = r.client("a").get(two.id)?.x ?? 0;
+      most = Math.max(most, Math.abs(x - last));
+      last = x;
+    });
+    r.client("a").input.set("grab", true);
+    r.run(48);
+    r.client("b").input.set("grab", true);
+    r.run(1500);
+    assert.deepEqual([one.parent, two.parent], [two.id, null]);
+    assert.ok(two.x - from > 2, `it went ${(two.x - from).toFixed(1)}`);
+    assert.ok(most < 0.4, `one frame moved it ${most.toFixed(2)}`);
+    assert.deepEqual(fixes(), before);
+  });
+
+  it("whoever is in such a ride can pick things up", () => {
+    for (let wait = 0; wait < 560; wait += 40) {
+      const { r, one, two, before, fixes } = pair(runner, 300, 0);
+      const key = r.host.spawn("key", { x: 43, y: 8 });
+      r.run(1000);
+      r.client("a").input.set("grab", true);
+      r.run(48);
+      r.client("b").input.set("grab", true);
+      r.run(16 + wait);
+      r.client("b").input.set("take", true);
+      r.run(48);
+      r.client("b").input.set("take", false);
+      let gone = 0;
+      r.lane.frame(() => {
+        const mine = r.client("b").get(key.id);
+        if (mine?.parent !== two.id || mine.x !== 43 || mine.y !== 8) gone++;
+      });
+      r.run(1500);
+      assert.deepEqual([one.parent, key.parent, gone], [two.id, two.id, 0], `${wait} ms into it`);
+      assert.deepEqual(fixes(), before);
+    }
+  });
+
+  it("such a ride ends by itself when its player's page has gone quiet", () => {
+    const { r, one, two, both } = sit();
+    r.run(64);
+    Object.assign(r.client("b"), { update: () => undefined });
+    both();
+    const { fixes } = r.host.stats;
+    r.run(1900);
+    assert.equal(r.host.stats.fixes, fixes);
+    r.run(200);
+    assert.deepEqual([one.parent, two.parent], [two.id, null]);
+    assert.equal(r.host.stats.fixes, fixes + 1, "the page is told it rides nothing");
+  });
+
+  it("your process can move or remove what is in such a ride", () => {
+    const moved = sit();
+    moved.both();
+    moved.r.host.set(moved.two, { x: 60, y: 3 });
+    moved.r.run(1000);
+    assert.deepEqual([moved.two.parent, moved.two.x, moved.two.y], [null, 60, 3]);
+    const { parent, x, y } = moved.r.client("b").get(moved.two.id) ?? {};
+    assert.deepEqual([parent, x, y], [null, 60, 3]);
+    const left = sit();
+    left.both();
+    left.r.host.remove(left.one);
+    left.r.run(1000);
+    assert.deepEqual([left.two.parent, left.two.x, left.two.y], [null, 43, 9]);
+    const seen = left.r.client("b").get(left.two.id);
+    assert.deepEqual([seen?.parent, seen?.x, seen?.y], [null, 43, 9]);
+  });
+
+  const porter: WorldDef = {
+    ...climber,
+    input: { grab: "button", pick: "button", smash: "button" },
+    kinds: {
+      climber: {
+        fields: { to: "ref" },
+        step(me, input, w) {
+          const at = w.position(me);
+          const to = w.get(Number(me.to));
+          if (input.smash && me.parent !== null) {
+            w.remove(me.parent);
+          } else if (input.grab && me.parent === null && to) {
+            const base = w.position(to);
+            me.parent = to.id;
+            me.x = at.x - base.x;
+            me.y = at.y - base.y;
+          }
+          if (input.pick) for (const box of w.all("box")) if (box.parent === null) Object.assign(box, { parent: me.id, x: 0, y: -1 });
+        },
+      },
+      box: {},
+    },
+  };
+
+  for (const lag of [100, 300]) {
+    it(`picking up what somebody climbs on at that moment throws nobody away, at ${lag} ms`, () => {
+      const r = rig(porter, ["a", "b"].map((sid) => ({ sid, lag, jitter: 0 })), 5);
+      const box = r.host.spawn("box", { x: 102, y: 50 });
+      const two = r.host.spawn("climber", { owner: "b", x: 101, y: 49, to: box.id });
+      const one = r.host.spawn("climber", { owner: "a", x: 100, y: 48, to: two.id });
+      r.run(1500);
+      r.client("a").input.set("grab", true);
+      r.run(1000);
+      r.client("b").input.set("grab", true);
+      r.run(48);
+      r.client("a").input.tap("pick");
+      r.run(2000);
+      for (const [e, x, y] of [[one, 100, 48], [two, 101, 49]] as const) {
+        const at = r.host.position(e);
+        assert.ok(at && Math.abs(at.x - x) < 5 && Math.abs(at.y - y) < 5, `it is at ${at?.x}, ${at?.y}`);
+      }
+    });
+
+    it(`removing what you ride in a ride only you see leaves you where you stand, at ${lag} ms`, () => {
+      for (const [first, second] of [["a", "b"], ["b", "a"]] as const) {
+        const r = rig(porter, ["a", "b"].map((sid) => ({ sid, lag, jitter: 0 })), 5);
+        const one = r.host.spawn("climber", { owner: "a", x: 100, y: 48 });
+        const two = r.host.spawn("climber", { owner: "b", x: 101, y: 48, to: one.id });
+        r.host.set(one, { to: two.id });
+        r.run(1500);
+        r.client(first).input.tap("grab");
+        r.run(30);
+        r.client(second).input.tap("grab");
+        r.run(60);
+        r.client(second).input.tap("smash");
+        r.run(1500);
+        const [me, x] = second === "a" ? [one, 100] as const : [two, 101] as const;
+        assert.deepEqual([r.host.position(me)?.x, r.host.position(me)?.y, me.parent], [x, 48, null]);
+        const seen = r.client(second).get(me.id);
+        assert.deepEqual([seen?.x, seen?.y], [x, 48]);
+      }
+    });
+  }
+
+  it("somebody on one of two that get on each other is never thrown away", () => {
+    const three: WorldDef = {
       ...climber,
+      input: { grab: "button", drop: "button" },
       kinds: {
         climber: {
-          own: { free: "int" },
+          awake: true,
+          speed: 40,
+          fields: { to: "ref" },
           step(me, input, w) {
-            step?.call(this, me, input, w);
-            if (me.parent === null) me.free = Number(me.free) + 1;
+            const at = w.position(me);
+            const to = w.get(Number(me.to));
+            if (input.grab && me.parent === null && to) {
+              const base = w.position(to);
+              me.parent = to.id;
+              me.x = at.x - base.x;
+              me.y = at.y - base.y;
+            } else if (input.drop && me.parent !== null) {
+              me.parent = null;
+              me.x = at.x;
+              me.y = at.y;
+            }
           },
         },
       },
     };
-    let worst = 0;
-    for (let phase = 0; phase < 1000; phase += 130) {
-      const r = rig(falling, [{ sid: "a", lag: 100, jitter: 0 }, { sid: "b", lag: 100, jitter: 0 }], 9);
-      const one = r.host.spawn("climber", { owner: "a", x: 40, y: 7 });
-      const two = r.host.spawn("climber", { owner: "b", x: 43, y: 9 });
-      r.run(2500 + phase);
-      const before = ["a", "b"].map((sid) => r.client(sid).stats.fixes);
-      let linked = -1;
-      let fixed = -1;
-      let t = 0;
+    let far = 0;
+    let rode = 0;
+    for (let k = 0; k < 60; k++) {
+      const r = rig(three, ["a", "b", "c"].map((sid) => ({ sid, lag: 200, jitter: 60 })), 100 + k);
+      const one = r.host.spawn("climber", { owner: "a", x: 0, y: 0 });
+      const two = r.host.spawn("climber", { owner: "b", x: 9, y: 1, to: one.id });
+      const top = r.host.spawn("climber", { owner: "c", x: 4, y: 2, to: one.id });
+      r.host.set(one, { to: two.id });
+      r.run(1500 + k * 7);
+      r.client("c").input.set("grab", true);
+      r.run(900);
+      if (top.parent === one.id) rode++;
       r.lane.frame(() => {
-        t += 16;
-        if (linked < 0 && (one.parent || two.parent)) linked = t;
-        if (fixed < 0 && ["a", "b"].some((sid, i) => r.client(sid).stats.fixes > (before[i] ?? 0))) fixed = t;
+        const at = r.host.position(top);
+        assert.ok(at);
+        far = Math.max(far, Math.abs(at.x - 4), Math.abs(at.y - 2));
       });
       r.client("a").input.set("grab", true);
+      r.run(16 + ((k * 67) % 400));
       r.client("b").input.set("grab", true);
-      r.run(2500);
-      assert.ok(linked > 0, "one of them got hold of the other");
-      assert.ok(fixed > 0, "and the other one was told");
-      worst = Math.max(worst, fixed - linked);
+      r.run(30 + ((k * 41) % 300));
+      r.client("a").input.set("grab", false);
+      r.client("a").input.set("drop", true);
+      r.run(1500);
     }
-    assert.ok(worst < 80, `it took ${worst} ms`);
+    assert.equal(rode, 60);
+    assert.ok(far < 1, `it was ${far.toFixed(1)} away from where it stood`);
+  });
+
+  it("another entity of a player in such a ride reads it as their own screen does", () => {
+    const pets: WorldDef = {
+      ...sitter,
+      kinds: {
+        ...sitter.kinds,
+        pet: {
+          awake: true,
+          fields: { of: "ref", riding: "flag" },
+          step(me, input, w) {
+            const of = w.get(Number(me.of));
+            if (of) me.riding = of.parent === null ? 0 : 1;
+          },
+        },
+      },
+    };
+    const { r, one, two } = pair(pets, 300, 0);
+    for (const e of [one, two]) r.host.spawn("pet", { owner: e.owner ?? "", of: e.id });
+    r.run(1500);
+    const before = ["a", "b"].map((sid) => r.client(sid).stats.fixes);
+    r.client("a").input.tap("grab");
+    r.run(32);
+    r.client("b").input.tap("grab");
+    r.run(2000);
+    assert.deepEqual(["a", "b"].map((sid) => r.client(sid).stats.fixes), before);
   });
 
   for (const [lag, jitter] of [[100, 0], [300, 40], [500, 80]] as const) {

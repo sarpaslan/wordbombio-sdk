@@ -106,6 +106,41 @@ describe("world kit", () => {
     assert.equal(out[1], 0);
   });
 
+  it("counts a tap on a held button as a press of its own", () => {
+    const spec = makeSpec(walker);
+    const input = new InputState(spec, () => 0);
+    const page = new EventTarget();
+    input.bind(page, { keyTarget: page, keys: { dash: ["KeyE"] } });
+    const out = new Uint8Array(spec.inputSize);
+    const sent = (n: number) => Array.from({ length: n }, () => {
+      input.sample(0, out, 0);
+      return (out[0] ?? 0) & 1;
+    });
+    const finger = (on: boolean) => {
+      if (on) input.tap("dash");
+      input.set("dash", on);
+    };
+    finger(true);
+    assert.deepEqual(sent(3), [1, 1, 1], "the first finger only presses");
+    finger(true);
+    assert.deepEqual(sent(4), [0, 1, 1, 1], "a second one lets go for a step and presses again");
+    finger(false);
+    assert.deepEqual(sent(2), [0, 0]);
+    finger(true);
+    finger(false);
+    assert.deepEqual(sent(2), [1, 0], "a tap between two steps counts");
+    page.dispatchEvent(Object.assign(new Event("keydown"), { code: "KeyE" }));
+    assert.deepEqual(sent(2), [1, 1]);
+    input.tap("dash");
+    assert.deepEqual(sent(3), [0, 1, 1], "also next to a held key");
+    page.dispatchEvent(Object.assign(new Event("keyup"), { code: "KeyE" }));
+    for (let i = 0; i < 3; i++) {
+      input.tap("dash");
+      assert.deepEqual(sent(1), [1], "a tap before every step holds the button down");
+    }
+    assert.deepEqual(sent(1), [0]);
+  });
+
   it("binds keys and a floating stick", () => {
     const spec = makeSpec(walker);
     const input = new InputState(spec, () => 0);

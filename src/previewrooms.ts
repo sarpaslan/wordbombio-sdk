@@ -49,6 +49,7 @@ export function previewLook(user: number): string {
   return [0, 1, 2, 3].map((part) => PREVIEW_PLAYERS[(user - 1 + round * part) % n]?.look.split(".")[part] ?? "0").join(".");
 }
 
+const FIRST_TAB = "Mia";
 const SEATS_MAX = 32;
 const KEY = "PREVIEW";
 const ROOM = /^[A-Za-z0-9_-]{1,32}$/;
@@ -144,8 +145,9 @@ interface Shown {
 }
 
 function nameOf(user: number): string {
+  const at = (user - 1) % PREVIEW_PLAYERS.length;
   const round = Math.floor((user - 1) / PREVIEW_PLAYERS.length);
-  return `${PREVIEW_PLAYERS[(user - 1) % PREVIEW_PLAYERS.length]?.name ?? "Player"}${round ? ` ${round + 1}` : ""}`;
+  return `${at ? PREVIEW_PLAYERS[at]?.name ?? "Player" : FIRST_TAB}${round ? ` ${round + 1}` : ""}`;
 }
 
 class PreviewRoom {
