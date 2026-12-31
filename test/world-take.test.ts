@@ -600,6 +600,32 @@ describe("a take that goes wrong on the way", () => {
     }
   });
 
+  it("answers a player whose take the app overrules in the same frame", () => {
+    const def = field({ rate: 10 });
+    const { player } = def.kinds;
+    assert.ok(player);
+    player.step = (me, input, w) => {
+      me.x += num(input.move) * w.dt;
+      if (input.kick) w.each("ball", (b) => void (b.x < 10 && w.take(b) && Object.assign(b, { vx: 6, vy: 6 })));
+    };
+    const net = new Net<unknown>(def, { frames: 200, setup: (h) => void h.spawn("ball"), join: (h, sid) => void h.spawn("player", { owner: sid }) });
+    const [a, b] = [net.add("a", { lag: 400 }), net.add("b", { lag: 60 })];
+    const ball = net.host?.all("ball")[0];
+    assert.ok(ball);
+    net.host?.spawn("ball", { owner: "a", x: 15 });
+    b.world.input.set("move", -1);
+    net.advance(3000);
+    a.world.input.tap("kick");
+    for (let i = 0; i < 100 && ball.owner !== "a"; i++) net.advance(5);
+    assert.equal(ball.owner, "a");
+    net.host?.give(ball, "b");
+    net.advance(8000);
+    for (const p of [a, b]) {
+      assert.equal(p.world.get(ball.id)?.owner, "b");
+      assert.equal(p.world.stats.syncs, 1, `${p.sid} resynced`);
+    }
+  });
+
   it("lets go of a ball the app removed before the kick arrived", () => {
     const g = pitch(field(), TWO, 300, 0);
     g.run(3000);

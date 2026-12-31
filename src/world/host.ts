@@ -1087,7 +1087,7 @@ class Host<D> implements HostWorld<D> {
     const old = e.me.owner;
     if (old) this.unown(old, e);
     if (!hands.news) hands.was = old;
-    const p = this.players.get(hands.was ?? "");
+    const p = this.players.get(old ?? hands.was ?? "");
     if (p && by !== p.sid) {
       p.robbed = this.tick + 1;
       if (e.dirty) this.reply(p);
