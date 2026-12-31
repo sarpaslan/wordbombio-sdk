@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 
-const TAGS = /<!--[\s\S]*?(?:-->|$)|<(link|base)\b((?:"[^"]*"|'[^']*'|[^'">])*)>|<script\b((?:"[^"]*"|'[^']*'|[^'">])*)>([\s\S]*?)(?:<\/script\s*>|$)/gi;
-const STATIC = /(?:^|[^\w$.])(?:import|export)\s*(?:[\w$*{}\s,]+?\bfrom\s*)?(["'])(\.{1,2}\/[^"'\n?#]+)\1/g;
+const TAGS = /<!--[\s\S]*?(?:-->|$)|<(?:textarea|title|style)\b[\s\S]*?<\/(?:textarea|title|style)\s*>|<script\b((?:"[^"]*"|'[^']*'|[^'">])*)>([\s\S]*?)(?:<\/script\s*>|$)|<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/gi;
+const STATIC = /^[ \t]*(?:\/\/.*|\/\*[\s\S]*?\*\/)|(?<![@\w$.])(?:import|export)\s*(?:[\w$*{}\s,]{1,5000}?\bfrom\s*)?(["'])(\.{1,2}\/[^"'\n?#]+)\1/gm;
 const MODULE = /\.m?js$/;
 const MOST = 200;
 
@@ -11,7 +11,7 @@ function attribute(tag: string, name: string): string | null {
 }
 
 function imports(code: string): string[] {
-  return Array.from(code.matchAll(STATIC), (m) => m[2] ?? "");
+  return Array.from(code.matchAll(STATIC), (m) => m[2] ?? "").filter(Boolean);
 }
 
 export function withPreloads(page: string, html: string, files: ReadonlyMap<string, Uint8Array>, library: string | null): string {
@@ -20,9 +20,10 @@ export function withPreloads(page: string, html: string, files: ReadonlyMap<stri
   const queue: string[] = [];
   let at = -1;
   for (const m of html.matchAll(TAGS)) {
-    const [, other, about = "", tag, body = ""] = m;
-    if (other?.toLowerCase() === "base") return html;
-    if (other) {
+    const [, tag, body = "", name = "", about = ""] = m;
+    const other = name.toLowerCase();
+    if (other === "base") return html;
+    if (other === "link") {
       const href = attribute(about, "href");
       if (href && attribute(about, "rel")?.toLowerCase() === "modulepreload") listed.add(posix.join(home, href));
     }
@@ -51,6 +52,6 @@ export function withPreloads(page: string, html: string, files: ReadonlyMap<stri
   }
   if (library && files.has(library) && !listed.has(library) && !seen.has(library)) found.push(library);
   if (!found.length) return html;
-  const links = found.slice(0, MOST).map((p) => `<link rel="modulepreload" href="${posix.relative(home, p)}">\n`);
+  const links = found.slice(0, MOST).map((p) => `<link rel="modulepreload" href="${posix.relative(home, p)}">`);
   return html.slice(0, at) + links.join("") + html.slice(at);
 }

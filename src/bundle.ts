@@ -117,10 +117,10 @@ export async function packBundle(dir: string, added: readonly BundleFile[] = [])
   }
   const files: Entry[] = [];
   const parts: Uint8Array[] = [];
-  bytes = 0;
   for (const [p, own] of read) {
-    const data = p.endsWith(".html") ? preloaded(p, own, read) : own;
-    bytes += data.length;
+    const linked = p.endsWith(".html") ? preloaded(p, own, read) : own;
+    const data = linked.length > BUNDLE_FILE_BYTES || bytes + linked.length - own.length > BUNDLE_BYTES ? own : linked;
+    bytes += data.length - own.length;
     files.push({ p, s: data.length, h: sha256(data) });
     parts.push(data);
   }
