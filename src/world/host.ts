@@ -291,6 +291,7 @@ interface Player {
   stuckAt: number;
   unsure: Map<HEnt, Unsure>;
   sure: HEnt[];
+  genAt: number;
   robbed: number;
 }
 
@@ -594,6 +595,7 @@ class Host<D> implements HostWorld<D> {
       stuckAt: Infinity,
       unsure: new Map(),
       sure: [],
+      genAt: -Infinity,
       robbed: -Infinity,
     };
     for (const e of this.ents.values()) if (e.me.owner === sid && !e.removed) p.ents.add(e);
@@ -1614,6 +1616,7 @@ class Host<D> implements HostWorld<D> {
     }
     if (gen !== p.gen || e.removed || e.me.owner !== p.sid) {
       if (e.hands && !e.removed && e.me.owner !== p.sid) for (const own of p.ents) if (own.kind.controlled) p.sure.push(own);
+      if (gen !== p.gen && p.unsure.size === 0 && this.port.now() - p.genAt >= FIX_MS && !e.removed && e.me.owner === p.sid) e.fixDue = true;
       return;
     }
     let far = 0;
@@ -3562,6 +3565,7 @@ class Host<D> implements HostWorld<D> {
       return;
     }
     p.gen = gen;
+    p.genAt = this.port.now();
     const due = e.again ? p.unsure.get(e) : undefined;
     p.unsure.set(e, { gen: due ? due.gen : gen, at: this.port.now(), tries: due ? due.tries + 1 : 0 });
     e.again = false;
@@ -3633,7 +3637,7 @@ class Host<D> implements HostWorld<D> {
     p.owed = false;
     p.synced = true;
     p.gen = gen;
-    p.syncAt = this.port.now();
+    p.syncAt = p.genAt = this.port.now();
     p.syncTick = T;
     for (const due of p.unsure.values()) {
       due.at = p.syncAt;

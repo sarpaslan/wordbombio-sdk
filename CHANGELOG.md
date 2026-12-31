@@ -12,6 +12,7 @@ All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semve
 
 - When a player's `step` set the `parent` of something else that player owns, their own screen kept drawing it at its old place.
 - When your process went down twice within about a second, pages with a high lag could run ahead of it and lose some of their commands for minutes.
+- After a correction got lost on the way and the thing it was about was removed, that player's page was never corrected again until it reconnected.
 
 ## 5.23.0 - 2026-12-31
 

@@ -574,6 +574,41 @@ describe("world networking: bad networks", () => {
     assert.deepEqual(problems(net), []);
   });
 
+  it("still sets a player right after it lost a correction of something that is gone now", () => {
+    const def: WorldDef = {
+      axes: "xz",
+      tick: 30,
+      input: { slip: "button" },
+      kinds: {
+        runner: {
+          step(me, input, w) {
+            if (input.slip) me.x += w.app ? 2 : 1;
+          },
+        },
+      },
+    };
+    const net = new Net<unknown>(def, { seed: 77, join: (host, sid) => void host.spawn("runner", { owner: sid }) });
+    const a = net.add("a", { lag: 100 });
+    const body = net.host?.all("runner")[0]?.id ?? 0;
+    const other = net.host?.spawn("runner", { owner: "a" });
+    assert.ok(other);
+    net.advance(2000);
+    const off = (): number => Math.abs((a.world.get(body)?.x ?? NaN) - (net.host?.get(body)?.x ?? NaN));
+    a.world.input.tap("slip");
+    net.advance(3000);
+    assert.ok(off() < 0.01, `off by ${off()}`);
+    net.setFault("a", { lag: 100, lossDown: 1 });
+    net.host?.set(other, { x: 5 });
+    net.advance(200);
+    net.setFault("a", { lag: 100 });
+    net.host?.remove(other);
+    net.advance(5000);
+    a.world.input.tap("slip");
+    net.advance(5000);
+    assert.equal(a.world.entities.length, 1);
+    assert.ok(off() < 0.01, `off by ${off()} after the lost correction`);
+  });
+
   it("never steps its player back when the link gets slower for good", () => {
     const net = new Net(runners(newLog()), { seed: 84, join: (host, sid) => void host.spawn("runner", { owner: sid, x: -100 }) });
     const a = net.add("a", { lag: 40 });
