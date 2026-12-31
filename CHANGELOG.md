@@ -2,11 +2,15 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
-## Unreleased
+## 5.24.0 - 2026-12-31
 
 ### Added
 
 - `w.take(entity)` in a world's `step`: a ball a player kicks or a barrel they throw becomes theirs from that tick, so it moves on their screen in the same frame at any lag. `w.release(entity)` gives it back to `tick`. A kind allows it with `takes: true`, and worlds without one send the same bytes as before.
+
+### Changed
+
+- A client of many modules opens sooner, most of all at a high ping: the package puts a `modulepreload` link for every module your page imports, `_sdk/world.js` included, in your `index.html`, so the browser fetches them side by side instead of one import after the other. A page with an import map or a `<base>` stays as it is, and so does one without module scripts.
 
 ### Fixed
 
