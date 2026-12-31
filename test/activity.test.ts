@@ -74,10 +74,10 @@ class Page {
   closed = 0;
   readonly socket: WebSocket;
 
-  constructor(port: number, hello: Message) {
+  constructor(port: number, hello: Message, t = "hello") {
     this.socket = new RealSocket(`ws://127.0.0.1:${port}/live`);
     this.socket.binaryType = "arraybuffer";
-    this.socket.onopen = () => this.send({ t: "hello", ...hello });
+    this.socket.onopen = () => this.send({ t, ...hello });
     this.socket.onmessage = ({ data }) => void this.heard.push(typeof data !== "string" ? new Uint8Array(data as ArrayBuffer) : data.startsWith("{") ? JSON.parse(data) : data);
     this.socket.onclose = ({ code }) => (this.closed = code);
   }
@@ -177,6 +177,27 @@ describe("a mode as a Discord Activity", () => {
     assert.deepEqual([(await enter("wrong")).status, (await enter("wrong")).body.error], [400, "login"]);
     const strange = new Page(activity.port, { key: "nope", room: "i-1", as: ACCOUNTS[0]?.id });
     assert.equal(await until("a refusal", () => strange.closed), 4401);
+  });
+
+  it("signs a player in over the live socket and seats whoever has one account", async (t) => {
+    const { activity, codes } = await setup(t, {}, () => {});
+    const page = (code: string) => new Page(activity.port, { code, room: "i-1", locale: "tr" }, "enter");
+    const bob = page("code-bob");
+    const { key, token, accounts } = await bob.got("entered");
+    assert.deepEqual([token, (accounts as Message[]).length], ["token-bob", 1]);
+    assert.equal(((await bob.got("init")).players as Message[])[0]?.id, BOB);
+    const again = new Page(activity.port, { key, room: "i-1", as: BOB });
+    await again.got("init");
+    assert.equal(await until("the old page", () => bob.closed), 4001);
+    const ann = page("code-ann");
+    const entered = await ann.got("entered");
+    assert.deepEqual(entered.accounts, ACCOUNTS);
+    ann.send({ t: "hello", key: entered.key, room: "i-1", as: ACCOUNTS[1]?.id });
+    assert.equal(((await ann.got("init")).players as Message[]).length, 2);
+    const wrong = page("wrong");
+    assert.equal((await wrong.got("entered")).error, "login");
+    assert.equal(await until("a refusal", () => wrong.closed), 4401);
+    assert.deepEqual(codes, ["code-bob", "code-ann", "wrong"]);
   });
 
   it("puts the players of every launch in the one shared game", async (t) => {

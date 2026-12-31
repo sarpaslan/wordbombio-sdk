@@ -72,6 +72,11 @@ interface Hello {
   sid: string;
 }
 
+interface Entered {
+  status: number;
+  answer: Record<string, unknown>;
+}
+
 export interface ActivityContext {
   games: HostedGames;
   http: Http;
@@ -154,6 +159,7 @@ const ASKS = 240;
 const ASKS_MS = 60_000;
 const WORDS_MAX = 20_000;
 const WORDS_MS = 600_000;
+const PLAYED_MAX = 5_000;
 const LAG_BYTES = 262_144;
 const LAG_FRAMES = 1_048_576;
 const LF = 10;
@@ -265,7 +271,7 @@ class ActivityRoom {
       leaving: null,
     };
     this.seats.set(seat.sid, seat);
-    if (this.started && !seat.spectating) this.played.set(seat.sid, seat.account.name);
+    if (this.started && !seat.spectating) remember(this.played, seat.sid, seat.account.name, PLAYED_MAX);
     return seat;
   }
 
@@ -606,7 +612,7 @@ export class Activity {
         return;
       }
       const socket = PageSocket.accept(req, stream, head);
-      if (socket) this.connect(socket);
+      if (socket) this.connect(socket, callerOf(req));
     });
     this.server.on("error", (e) => ctx.failed(e));
     this.server.listen(options.port, options.host ?? "127.0.0.1");
@@ -628,7 +634,7 @@ export class Activity {
 
   info(): Record<string, unknown> {
     const { id, name } = this.ctx.me();
-    return { id: this.options.id, app: id, name, client: this.ctx.games.bundle, boot: this.boot };
+    return { id: this.options.id, app: id, name, client: this.ctx.games.bundle, boot: this.boot, quick: true };
   }
 
   empty(room: ActivityRoom): void {
@@ -685,7 +691,11 @@ export class Activity {
   private sweep(): void {
     const now = REAL_CLOCK.now();
     for (const [socket, heard] of this.sockets) if (now - heard > QUIET_MS) socket.close();
-    for (const [key, pass] of this.passes) if (now >= pass.until) this.passes.delete(key);
+    for (const passes of [this.passes, this.logins]) for (const [key, pass] of passes) if (now >= pass.until) passes.delete(key);
+    for (const [key, { at }] of this.words) {
+      if (now - at < WORDS_MS) break;
+      this.words.delete(key);
+    }
     if (now - this.checked >= BANS_MS) void this.recheck();
     const { bundle } = this.ctx.games;
     if (bundle === this.bundle) return;
@@ -713,7 +723,7 @@ export class Activity {
     for (const room of [...this.open.values()]) for (const seat of [...room.seats.values()]) if (seat.pass.login === id || seat.account.id === id) room.leave(seat, REFUSED);
   }
 
-  private connect(socket: PageSocket): void {
+  private connect(socket: PageSocket, caller: string): void {
     this.sockets.set(socket, REAL_CLOCK.now());
     this.strangers++;
     let strange = true;
@@ -728,13 +738,29 @@ export class Activity {
       met();
       this.sockets.delete(socket);
     };
-    socket.heard = (data) => {
+    const hear = (data: string | Uint8Array) => {
+      const m = typeof data === "string" ? parsed(data) : null;
+      if (m?.t === "enter") {
+        socket.heard = () => {};
+        clearTimeout(late);
+        void this.login(m, caller).then(({ status, answer }) => {
+          if (!this.sockets.has(socket)) return;
+          met();
+          socket.send(JSON.stringify({ t: "entered", ...answer }));
+          if (status !== 200) return socket.close(REFUSED);
+          socket.heard = hear;
+          const [only, more] = list(answer.accounts);
+          if (!more) hear(JSON.stringify({ t: "hello", key: answer.key, room: m.room, as: record(only).id }));
+        });
+        return;
+      }
       met();
       attempt(() => this.greeted(socket, data), (e) => {
         this.failed(e);
         socket.close(RESTARTS);
       });
     };
+    socket.heard = hear;
   }
 
   private greeted(socket: PageSocket, data: string | Uint8Array): void {
@@ -796,24 +822,37 @@ export class Activity {
     try {
       if (req.method === "GET" && path === "/info") return reply(this.ctx.games.bundle ? 200 : 503, this.info());
       if (req.method !== "POST" || path !== "/enter") return reply(404, { error: "not found" });
-      const body = parsed(await this.bodyOf(req));
-      const held = str(body?.token);
-      const code = str(body?.code);
-      if (!GRANT.test(held || code) || (held && !this.sealed(held, str(body?.seal)))) return reply(400, { error: "login" });
-      const now = REAL_CLOCK.now();
-      const own = this.windowOf(callerOf(req));
-      if (!own.fits(1, now) || !allowed(this.enters, now)) return reply(429, { error: "busy" });
-      own.take(1, now);
-      const token = held || (await this.exchange(code));
-      if (!token) return reply(400, { error: "login" });
-      const accounts = await this.accountsOf(token, str(body?.locale).slice(0, 16));
-      reply(200, { key: this.passOf(accounts).key, token, seal: this.sealOf(token).toString("hex"), accounts });
+      const { status, answer } = await this.login(parsed(await this.bodyOf(req)), callerOf(req));
+      reply(status, answer);
     } catch (e) {
       if (req.destroyed && !req.complete) return;
-      const status = e instanceof WordBombError ? (e.status ?? 0) : 0;
-      const why = WHY[status];
-      if (!why) this.failed(e);
-      if (!res.headersSent) reply(why ? status : 502, { error: why ?? "busy" });
+      const { status, answer } = this.refusal(e);
+      if (!res.headersSent) reply(status, answer);
+    }
+  }
+
+  private refusal(e: unknown): Entered {
+    const status = e instanceof WordBombError ? (e.status ?? 0) : 0;
+    const why = WHY[status];
+    if (!why) this.failed(e);
+    return { status: why ? status : 502, answer: { error: why ?? "busy" } };
+  }
+
+  private async login(body: Record<string, unknown> | null, caller: string): Promise<Entered> {
+    try {
+      const held = str(body?.token);
+      const code = str(body?.code);
+      if (!GRANT.test(held || code) || (held && !this.sealed(held, str(body?.seal)))) return { status: 400, answer: { error: "login" } };
+      const now = REAL_CLOCK.now();
+      const own = this.windowOf(caller);
+      if (!own.fits(1, now) || !allowed(this.enters, now)) return { status: 429, answer: { error: "busy" } };
+      own.take(1, now);
+      const token = held || (await this.exchange(code));
+      if (!token) return { status: 400, answer: { error: "login" } };
+      const accounts = await this.accountsOf(token, str(body?.locale).slice(0, 16));
+      return { status: 200, answer: { key: this.passOf(accounts).key, token, seal: this.sealOf(token).toString("hex"), accounts } };
+    } catch (e) {
+      return this.refusal(e);
     }
   }
 
