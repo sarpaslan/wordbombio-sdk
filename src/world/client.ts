@@ -1553,7 +1553,7 @@ class Client<D> implements ClientWorld<D> {
     this.showFresh(now);
     this.stats.syncs++;
     this.wantSync = false;
-    this.adrift = false;
+    this.adrift = this.appDown;
     this.everSynced = true;
     this.frameTick = T;
     this.bus.emit("sync", { tick: T });

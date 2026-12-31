@@ -388,6 +388,26 @@ describe("world networking: the app process", () => {
     assert.ok(a.world.tick <= host.tick + 2, `the page is at tick ${a.world.tick}, the app at ${host.tick}`);
   });
 
+  it("takes every command after the app was down twice in a row", () => {
+    for (const lag of [40, 120, 200, 400]) for (const up of [50, 200, 350, 500, 900]) for (const down of [50, 300, 700]) {
+      const net = new Net(runners(newLog()), { seed: 37, ...spawner() });
+      const a = net.add("a", { lag });
+      net.advance(4000);
+      for (let i = 0; i < 2; i++) {
+        net.crash();
+        net.advance(down);
+        net.revive(true);
+        net.advance(i ? 2000 : up);
+      }
+      const { host } = net;
+      assert.ok(host);
+      const { dropped } = host.stats;
+      a.world.input.set("move", { x: -1, y: 0 });
+      net.advance(1000);
+      assert.equal(host.stats.dropped - dropped, 0, `lag ${lag}, up for ${up} ms between two times down for ${down} ms`);
+    }
+  });
+
   it("lets a refused page in once the app runs the same world, with that world's data", () => {
     const now = runners(newLog());
     const net = new Net<WalkData>({ ...now, cues: ["old"] }, { seed: 35, setup: (host) => void (host.data = { bounds: { r: 9 } }) });
