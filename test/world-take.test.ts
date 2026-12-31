@@ -600,6 +600,38 @@ describe("a take that goes wrong on the way", () => {
     }
   });
 
+  it("lets go of a ball on both halves in the very frame its player hears it is theirs", () => {
+    for (const strict of [false, true]) for (let after = 0; after <= 160; after += 8) {
+      const def = field({ tick: 60, rate: 10 }, strict ? { near: 40 } : {});
+      const { player } = def.kinds;
+      assert.ok(player);
+      player.step = (me, input, w) => {
+        if (input.drop) w.each("ball", (b) => void (b.owner === me.owner && w.release(b)));
+      };
+      const net = new Net<unknown>(def, { frames: 200, strict, setup: (h) => void h.spawn("ball", { x: 2 }), join: (h, sid) => void h.spawn("player", { owner: sid }) });
+      const a = net.add("a", { lag: 300 });
+      const id = net.host?.all("ball")[0]?.id ?? 0;
+      net.advance(2000);
+      a.world.input.set("move", 1);
+      net.advance(1000);
+      net.host?.give(id, "a");
+      net.advance(120 + after);
+      let mine = false;
+      let free = false;
+      a.world.input.tap("drop");
+      for (let i = 0; i < 125; i++) {
+        net.advance(16);
+        if (a.world.get(id)?.mine) mine = true;
+        else if (mine) free = true;
+      }
+      const tag = `strict ${strict}, ${after} ms`;
+      const owner = net.host?.get(id)?.owner;
+      assert.equal(a.world.get(id)?.owner, owner, tag);
+      assert.ok(!free || owner === null, `${tag}: the page let go, the app didn't`);
+      assert.equal(a.world.stats.syncs, 1, tag);
+    }
+  });
+
   it("answers a player whose take the app overrules in the same frame", () => {
     const def = field({ rate: 10 });
     const { player } = def.kinds;

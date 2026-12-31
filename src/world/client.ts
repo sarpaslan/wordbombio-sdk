@@ -308,6 +308,7 @@ class Client<D> implements ClientWorld<D> {
   private readonly neutralBytes: Uint8Array;
   private lastCmd = -Infinity;
   private reads = false;
+  private joined = false;
   private glideKeep = 1;
   private smooth = 0;
   private picture = -Infinity;
@@ -994,7 +995,7 @@ class Client<D> implements ClientWorld<D> {
     c.was = c.owner;
     this.setOwner(c, this.me);
     this.own = [...this.own, c].sort((a, b) => a.id - b.id);
-    this.claimDue = true;
+    this.claimDue = this.joined = true;
   }
 
   private taken(v: ViewEntry, tick: number): void {
@@ -1897,7 +1898,8 @@ class Client<D> implements ClientWorld<D> {
       this.ringBack[slot] = back;
       this.ringIn.set(bytes.subarray(0, size), slot * size);
       let effective = 0;
-      this.reads = false;
+      this.reads = this.joined && this.spec.takes;
+      this.joined = false;
       for (const c of this.own) {
         if (c.pred && !c.hidden && this.stepEnt(c, next, bytes.subarray(0, size), this.seen, back, false) && c.kind.authority === "app") effective = c.kind.takes ? effective || 2 : 1;
       }
