@@ -1099,6 +1099,8 @@ class Host<D> implements HostWorld<D> {
   private free(e: HEnt, by: string | null): void {
     const { hands } = e;
     if (!hands || !e.me.owner) return;
+    const p = this.players.get(e.me.owner);
+    if (e.rest) e.stamp = Math.max(e.stamp, p && [...p.ents].some((o) => !o.rest) ? p.last : this.tick);
     this.pass(e, hands, null, by);
     if (by === null) hands.frame = Infinity;
     this.wakeEnt(e);

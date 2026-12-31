@@ -398,6 +398,46 @@ describe("a take that goes wrong on the way", () => {
     net.advance(4000);
     assert.ok(Math.abs((a.world.mine?.x ?? 0) - body.x) < 0.02, `the page has ${a.world.mine?.x}, the app ${body.x}`);
   });
+
+  it("doesn't put the picture further behind when something that lay still is let go", () => {
+    for (const lag of [60, 300]) for (const rested of [300, 5000]) for (const how of ["release", "give", "drop"]) {
+      const def = field();
+      const { player } = def.kinds;
+      assert.ok(player);
+      player.step = (_me, input, w) => {
+        w.each("ball", (b) => {
+          if (input.kick && w.take(b)) Object.assign(b, { x: 1, y: 0, vx: 0, vy: 0 });
+          else if (input.drop && w.take(b)) {
+            b.vy = 9;
+            w.release(b);
+          }
+        });
+      };
+      const net = new Net<unknown>(def, { frames: 200, join: (h, sid) => void h.spawn("player", { owner: sid }) });
+      const [a, b] = [net.add("a", { lag }), net.add("b", { lag: 80 })];
+      net.advance(100);
+      const id = net.host?.spawn("ball").id ?? 0;
+      net.advance(3000);
+      a.world.input.tap("kick");
+      net.advance(rested);
+      assert.equal(net.host?.get(id)?.owner, "a");
+      if (how === "release") a.world.input.tap("drop");
+      else {
+        if (how === "give") net.host?.give(id, null);
+        else net.host?.drop("a");
+        net.host?.set(id, { vy: 9 });
+      }
+      const tag = `${how} at ${lag} ms after ${rested} ms`;
+      for (let i = 0; i < 60; i++) {
+        net.advance(16);
+        for (const p of [a, b]) assert.ok(p.world.margin < 130, `${tag}: ${p.sid} is ${p.world.margin.toFixed()} ms behind`);
+        const late = (net.host?.tick ?? 0) - (b.world.get(id)?.tick ?? 0);
+        if (i > 40) assert.ok(late < 20, `${tag}: the ball is ${late.toFixed()} ticks behind`);
+      }
+      assert.equal(net.host?.get(id)?.owner, null, tag);
+    }
+  });
+
   it("lets go of a ball the app removed before the kick arrived", () => {
     const g = pitch(field(), TWO, 300, 0);
     g.run(3000);
