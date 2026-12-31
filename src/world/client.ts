@@ -1191,7 +1191,13 @@ class Client<D> implements ClientWorld<D> {
       }
       if (c.local && c.local.c <= ack && c.local.linked === 0) this.removeLocal(c);
     }
-    if (this.spec.takes) for (const c of this.ents.values()) if (c.guess && c.takenAt <= ack) this.sure(c);
+    if (this.spec.takes) for (const c of this.ents.values()) {
+      if (c.guess && c.takenAt <= ack) this.sure(c);
+      if (c.guess || c.freedAt === -Infinity || c.freedAt > ack || c.told !== this.me) continue;
+      const v = new Float64Array(4 + c.kind.fields.length);
+      c.raw.copy(c.raw.n - 1, v);
+      this.gain(c, ack, v);
+    }
     const keep: typeof this.pendingCues = [];
     for (const pc of this.pendingCues) {
       if (pc.c > ack) {

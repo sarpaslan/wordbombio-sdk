@@ -632,6 +632,29 @@ describe("a take that goes wrong on the way", () => {
     }
   });
 
+  it("gives a ball back to a player whose release the app didn't make", () => {
+    const def = field();
+    const { player } = def.kinds;
+    assert.ok(player);
+    player.fields = { tries: "int" };
+    player.step = (me, input, w) => {
+      if (!input.drop) return;
+      me.tries = Number(me.tries) + 1;
+      if (!w.app) w.each("ball", (b) => w.release(b));
+    };
+    const net = new Net<unknown>(def, { frames: 200, setup: (h) => void h.spawn("ball", { x: 2 }), join: (h, sid) => void h.spawn("player", { owner: sid }) });
+    const a = net.add("a", { lag: 200 });
+    const id = net.host?.all("ball")[0]?.id ?? 0;
+    net.host?.give(id, "a");
+    net.advance(2000);
+    a.world.input.tap("drop");
+    net.advance(100);
+    assert.equal(a.world.get(id)?.owner, null);
+    net.advance(600);
+    const e = a.world.get(id);
+    assert.deepEqual([e?.owner, e?.mine, e?.x], ["a", true, 2]);
+  });
+
   it("answers a player whose take the app overrules in the same frame", () => {
     const def = field({ rate: 10 });
     const { player } = def.kinds;
