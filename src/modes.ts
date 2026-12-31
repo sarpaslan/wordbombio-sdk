@@ -103,6 +103,10 @@ export interface HostedPlayerEvent<S extends object = Shape, V extends object = 
   player: HostedPlayer;
 }
 
+export interface HostedPlayerLeave<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> extends HostedPlayerEvent<S, V, O, D> {
+  lost?: true;
+}
+
 export interface HostedPlayerChange<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> extends HostedPlayerEvent<S, V, O, D> {
   previous: HostedPlayer;
 }
@@ -166,7 +170,7 @@ export interface HostedLanguagesChange<S extends object = Shape, V extends objec
 
 export interface HostedGameEvents<S extends object = Shape, V extends object = Shape, O extends OptionDefs = {}, D = unknown> {
   join: HostedPlayerEvent<S, V, O, D>;
-  leave: HostedPlayerEvent<S, V, O, D>;
+  leave: HostedPlayerLeave<S, V, O, D>;
   change: HostedPlayerChange<S, V, O, D>;
   start: HostedMatchEvent<S, V, O, D>;
   stop: HostedMatchEvent<S, V, O, D>;
@@ -1422,14 +1426,14 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
     this.hurry();
   }
 
-  private leave(sid: string): void {
+  private leave(sid: string, lost = false): void {
     const player = this.roster.get(sid);
     if (!player) return;
     this.roster.delete(sid);
     this.views.delete(sid);
     this.budget?.seats.delete(sid);
     this.post?.leave(sid);
-    this.events.fire("leave", { game: this, player });
+    this.events.fire("leave", { game: this, player, ...(lost ? { lost } : {}) });
     this.toWorld((world) => world.leave(sid));
     this.relanguage();
     this.hurry();
@@ -1458,7 +1462,7 @@ export class HostedGame<S extends object = Shape, V extends object = Shape, O ex
         return;
       }
       case "leave":
-        this.leave(str(frame.s));
+        this.leave(str(frame.s), frame.lost === true);
         return;
       case "start":
         this.track(true, counter(frame.match));
@@ -1731,7 +1735,7 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
     room.on("join", ({ player }) => {
       if (this.playing.has(room)) this.come(player);
     });
-    room.on("leave", ({ player }) => this.go(player));
+    room.on("leave", ({ player, lost }) => this.go(player, lost));
     room.on("change", ({ player, previous }) => {
       if (!this.people.has(player.sid)) return;
       this.people.set(player.sid, player);
@@ -1936,12 +1940,12 @@ export class SharedGame<S extends object = Shape, V extends object = Shape, O ex
     this.tell();
   }
 
-  private go(player: HostedPlayer): void {
+  private go(player: HostedPlayer, lost = false): void {
     if (this.people.get(player.sid)?.room !== player.room) return;
     this.people.delete(player.sid);
     const room = this.all.get(player.room);
     if (room?.players.has(player.sid)) room.view(player.sid, {} as V);
-    this.events.fire("leave", { game: this, player });
+    this.events.fire("leave", { game: this, player, ...(lost ? { lost } : {}) });
     this.toWorld((world) => world.leave(player.sid));
     this.tell();
   }

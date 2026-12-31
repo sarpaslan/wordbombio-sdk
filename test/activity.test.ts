@@ -283,6 +283,26 @@ describe("a mode as a Discord Activity", () => {
     assert.deepEqual(errors, []);
   });
 
+  it("tells a player who closed the page from one whose connection broke", async (t) => {
+    const log: unknown[] = [];
+    const { join, errors } = await setup(t, {}, (game) => {
+      game.on("leave", (e) => void log.push([e.player.name, e.lost]));
+    });
+    const ann = await join("code-ann", "i-1");
+    const bob = await join("code-bob", "i-1");
+    await bob.got("init");
+    ann.send({ t: "bye" });
+    await until("ann left", () => log.length === 1);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    bob.socket.close();
+    for (let i = 0; i < 200 && log.length === 1; i++) {
+      await new Promise((done) => setImmediate(done));
+      t.mock.timers.tick(100);
+    }
+    assert.deepEqual(log, [["Ann", undefined], ["Bob", true]]);
+    assert.deepEqual(errors, []);
+  });
+
   it("gives a player who lost the connection the same seat and all of the state again", async (t) => {
     const log: string[] = [];
     const { activity, enter } = await setup(t, {}, (game) => {

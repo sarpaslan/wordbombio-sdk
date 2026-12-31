@@ -4,7 +4,7 @@ export type { BotEvents, ChatGameInvite, ConnectOptions, ReceivedInvite } from "
 export type { AnswerOptions, ChatMessage, FindOptions, GameRoom, GameRoomEvents, PlayOptions, Regen, RoomSettings, SeatedEvents, SubmitOutcome, Turn } from "./room.js";
 export type { StopOptions } from "./stop.js";
 export type { WatchedRoom, WatchedRoomEvents } from "./watched.js";
-export type { EmitOptions, HostedBytes, HostedGame, HostedGameClosed, HostedGameEvents, HostedInput, HostedLanguagesChange, HostedMatchEvent, HostedOptionsChange, HostedPlayer, HostedPlayerChange, HostedPlayerEvent, HostedRoom, HostedSubmit, HostedWire, GameWire, WireMessage, MatchResult, ModeDef, ModeHandler } from "./modes.js";
+export type { EmitOptions, HostedBytes, HostedGame, HostedGameClosed, HostedGameEvents, HostedInput, HostedLanguagesChange, HostedMatchEvent, HostedOptionsChange, HostedPlayer, HostedPlayerChange, HostedPlayerEvent, HostedPlayerLeave, HostedRoom, HostedSubmit, HostedWire, GameWire, WireMessage, MatchResult, ModeDef, ModeHandler } from "./modes.js";
 export type { HostWorld, WorldDef } from "./world/index.js";
 export type { WireSend } from "./wire/host.js";
 export type { MatchDetail, OptionChoice, OptionDef, OptionDefs, OptionLabel, OptionValues } from "./options.js";

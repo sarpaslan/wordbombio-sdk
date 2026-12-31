@@ -501,14 +501,14 @@ class ActivityRoom {
     if (seat.socket !== socket) return;
     seat.socket = null;
     if (this.seats.get(seat.sid) !== seat) return;
-    seat.leaving = setTimeout(() => this.leave(seat), LEAVE_MS);
+    seat.leaving = setTimeout(() => this.leave(seat, 0, true), LEAVE_MS);
   }
 
-  leave(seat: Seat, code = 0): void {
+  leave(seat: Seat, code = 0, lost = false): void {
     if (seat.leaving) clearTimeout(seat.leaving);
     seat.leaving = null;
     if (!this.seats.delete(seat.sid)) return;
-    this.toGame({ t: "leave", s: seat.sid });
+    this.toGame({ t: "leave", s: seat.sid, ...(lost ? { lost } : {}) });
     seat.socket?.close(code);
     seat.socket = null;
     if (!this.seats.size) return this.close();
