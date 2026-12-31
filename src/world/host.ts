@@ -362,6 +362,8 @@ class Host<D> implements HostWorld<D> {
   private nextId = 1;
   private tickRun = 0;
   private ticking = false;
+  private pumping = false;
+  private rested = -Infinity;
   private timer: (() => void) | null = null;
   private timerAt = Infinity;
   private lastFlush = -Infinity;
@@ -2036,7 +2038,7 @@ class Host<D> implements HostWorld<D> {
   }
 
   private schedule(): void {
-    if (this.disposed) return;
+    if (this.disposed || (this.pumping && this.ticking)) return;
     const now = this.port.now();
     let due = Infinity;
     const T = this.tick;
@@ -2060,6 +2062,7 @@ class Host<D> implements HostWorld<D> {
       this.timerAt = Infinity;
       return;
     }
+    due = Math.max(due, this.rested);
     if (this.timer && this.timerAt <= due) return;
     this.timer?.();
     this.timerAt = due;
@@ -2086,6 +2089,18 @@ class Host<D> implements HostWorld<D> {
 
   private pump(): void {
     if (this.disposed) return;
+    this.pumping = true;
+    this.rested = this.port.now() + this.interval;
+    try {
+      this.work();
+      this.rested = -Infinity;
+    } finally {
+      this.pumping = false;
+      this.schedule();
+    }
+  }
+
+  private work(): void {
     if (this.restored) this.settleResume();
     const now = this.port.now();
     const T = this.tick;
@@ -2105,7 +2120,6 @@ class Host<D> implements HostWorld<D> {
     for (const aud of this.audiences.values()) if (now >= aud.echoAt) this.echo(aud, now);
     this.port.gather?.(false);
     if (this.keepDirty && this.port.keeps !== false && now >= this.lastKeep + KEEP_MS) this.keepNow();
-    this.schedule();
   }
 
   private reach(aud: Audience): string[] | undefined {
