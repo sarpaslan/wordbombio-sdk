@@ -2,6 +2,12 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- `w.take(entity)` in a world's `step`: a ball a player kicks or a barrel they throw becomes theirs from that tick, so it moves on their screen in the same frame at any lag. `w.release(entity)` gives it back to `tick`. A kind allows it with `takes: true`, and worlds without one send the same bytes as before.
+
 ## 5.23.0 - 2026-12-31
 
 ### Added

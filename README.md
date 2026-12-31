@@ -255,7 +255,7 @@ Full modes to copy: [Meteor Shower](https://github.com/sarpaslan/wordbombio-mete
 
 ## Real-time multiplayer
 
-Give a game mode a real-time world and players move around it together: 2D or 3D, your own rules. Each player's own moves show on their screen at once, at any lag up to 500 ms, while everyone else glides smoothly a little behind. Your process stays the authority and runs every player's moves itself, and Word Bomb handles the rest: dropped connections, background tabs, a restarted process and bad networks all recover by themselves. You write no networking code.
+Give a game mode a real-time world and players move around it together: 2D or 3D, your own rules. Each player's own moves show on their screen at once, at any lag up to 500 ms, while everyone else glides smoothly a little behind. A ball they kick or a barrel they throw moves at once too (`w.take`). Your process stays the authority and runs every player's moves itself, and Word Bomb handles the rest: dropped connections, background tabs, a restarted process and bad networks all recover by themselves. You write no networking code.
 
 One world file holds the rules, and both your process and every player's browser run it:
 
