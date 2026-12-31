@@ -2,6 +2,22 @@
 
 All notable changes to `@wordbombio/sdk`. Versions follow [semver](https://semver.org).
 
+## 5.23.0 - 2026-12-31
+
+### Added
+
+- `leave` has `lost: true` when a Discord Activity player's connection broke and they didn't come back in time, as after a crashed page. Somebody who closes the page leaves without it.
+
+### Changed
+
+- A Discord Activity signs in over the connection it already has, so people are in the game sooner.
+- An iPad with a trackpad counts as a touch device in `_sdk/pace.js`, also when its browser says it is a Mac.
+- Unchanged views and quiet pages cost less processor time.
+
+### Fixed
+
+- A world went on only at the next input after an error while it sent its news. It keeps ticking now.
+
 ## 5.22.0 - 2026-12-30
 
 ### Added
