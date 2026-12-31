@@ -513,6 +513,35 @@ function scramble(near: boolean, shared: boolean, faulty: boolean, seed: number)
   }
 }
 
+describe("taking between zones", () => {
+  for (const near of [undefined, 40]) it(`gives the ball back when its owner goes to another zone in flight, ${near ? "with" : "without"} near`, () => {
+    const def = field({}, near ? { near } : {});
+    if (near && def.kinds.player) def.kinds.player.near = near;
+    const g = pitch(def, TWO, 300, 50, { zone: 1 });
+    const { world } = g;
+    world.zone(g.sid("Ann"), [1]);
+    world.zone(g.sid("Bob"), [2]);
+    world.zone(g.sid("Cem"), [1]);
+    g.run(3000);
+    assert.equal(g.page("Bob").get(g.ball.id), null);
+    g.tap("Ann", "kick");
+    g.run(400);
+    world.zone(g.sid("Bob"), [1]);
+    world.zone(g.sid("Ann"), [2]);
+    g.run(5000);
+    assert.ok(g.ball.x > 5 && g.ball.y === 0);
+    assert.equal(g.page("Ann").get(g.ball.id), null);
+    settled(g, ["Bob", "Cem"], null);
+    world.zone(g.sid("Ann"), [1]);
+    world.set(g.ball, { x: 6, y: 0, vx: 0, vy: 0 });
+    g.run(2000);
+    g.tap("Bob", "kick");
+    g.run(5000);
+    assert.ok(g.ball.x < 5);
+    settled(g, ["Ann", "Bob", "Cem"], g.sid("Bob"));
+  });
+});
+
 describe("taking in a game most of the room shares", () => {
   it("reaches everyone through createTestGame with near and a crowd", () => {
     const def = field({}, { near: 30 });

@@ -788,6 +788,7 @@ class Host<D> implements HostWorld<D> {
       p.aud.zones = new Set(zones);
       if (p.aud.view.sight) p.aud.view.sight.whole = true;
       this.lookAgain = true;
+      this.leftBehind(p);
       this.schedule();
       return;
     }
@@ -796,7 +797,12 @@ class Host<D> implements HostWorld<D> {
     p.aud = this.audienceFor(zones);
     p.aud.sids.add(sid);
     p.needSync = true;
+    this.leftBehind(p);
     this.schedule();
+  }
+
+  private leftBehind(p: Player): void {
+    for (const e of [...p.ents]) if (e.hands?.lent && !e.removed && e.zone !== 0 && !p.aud.zones.has(e.zone)) this.free(e, null);
   }
 
   dispose(): void {
