@@ -291,6 +291,7 @@ interface Player {
   stuckAt: number;
   unsure: Map<HEnt, Unsure>;
   sure: HEnt[];
+  robbed: number;
 }
 
 interface Face extends WorldPerson {
@@ -593,6 +594,7 @@ class Host<D> implements HostWorld<D> {
       stuckAt: Infinity,
       unsure: new Map(),
       sure: [],
+      robbed: -Infinity,
     };
     for (const e of this.ents.values()) if (e.me.owner === sid && !e.removed) p.ents.add(e);
     this.players.set(sid, p);
@@ -1083,6 +1085,11 @@ class Host<D> implements HostWorld<D> {
     const old = e.me.owner;
     if (old) this.unown(old, e);
     if (!hands.news) hands.was = old;
+    const p = this.players.get(hands.was ?? "");
+    if (p && by !== p.sid) {
+      p.robbed = this.tick + 1;
+      if (e.dirty) this.reply(p);
+    }
     Reflect.set(e.me, "owner", sid);
     hands.by = by;
     hands.news = true;
@@ -1094,6 +1101,16 @@ class Host<D> implements HostWorld<D> {
     e.dirty = e.force = true;
     this.dirty.add(e);
     this.keepDirty = true;
+  }
+
+  private reply(p: Player): void {
+    for (const e of p.ents) {
+      if (e.removed || !e.kind.controlled || e.kind.authority !== "app") continue;
+      e.stamp = Math.max(e.stamp, p.last);
+      e.force = e.dirty = true;
+      this.dirty.add(e);
+      return;
+    }
   }
 
   private free(e: HEnt, by: string | null): void {
@@ -1134,6 +1151,7 @@ class Host<D> implements HostWorld<D> {
     if (h === call.self || !entry || entry.serial !== call.serial) return false;
     if (call.p && !entry.fair) {
       call.touched = true;
+      call.p.robbed = this.tick + 1;
       return false;
     }
     entry.hand = true;
@@ -1479,6 +1497,7 @@ class Host<D> implements HostWorld<D> {
     this.told(p, gen);
     if (seen > p.seen) p.seen = seen;
     p.back = back;
+    const first = seen;
     const size = this.spec.inputSize;
     let ran = 0;
     let i = 0;
@@ -1519,6 +1538,7 @@ class Host<D> implements HostWorld<D> {
       p.stalled = false;
       for (const e of p.ents) if (e.kind.controlled && e.kind.authority === "app") e.fixDue = true;
     }
+    if (ran > 0 && first < p.robbed) this.reply(p);
     this.answer(p);
   }
 

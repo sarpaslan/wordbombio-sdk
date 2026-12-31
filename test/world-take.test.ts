@@ -438,6 +438,38 @@ describe("a take that goes wrong on the way", () => {
     }
   });
 
+  it("answers a player who stands still and lets go of a ball someone else took meanwhile", () => {
+    for (const strict of [false, true]) for (const alone of [false, true]) for (let off = -120; off <= 400; off += 40) {
+      const def = field({}, strict ? { near: 40 } : {});
+      const { player, ball: kind } = def.kinds;
+      assert.ok(player && kind);
+      player.step = (me, input, w) => {
+        w.each("ball", (b) => {
+          if (input.kick && b.owner !== me.owner) w.take(b);
+          if (input.drop && !alone) w.release(b);
+        });
+      };
+      kind.step = (me, input, w) => {
+        if (input.drop && alone) w.release(me);
+      };
+      const net = new Net<unknown>(def, { frames: 200, strict, setup: (h) => void h.spawn("ball"), join: (h, sid) => void h.spawn("player", { owner: sid }) });
+      const [a, b] = [net.add("a", { lag: 300 }), net.add("b", { lag: 60 })];
+      let lost = 0;
+      a.world.on("reconnecting", () => lost++);
+      net.advance(3000);
+      a.world.input.tap("kick");
+      net.advance(2000);
+      net.at(net.t + 200, () => a.world.input.tap("drop"));
+      net.at(net.t + 200 + off, () => b.world.input.tap("kick"));
+      net.advance(5000);
+      const ball = net.host?.all("ball")[0];
+      const tag = `strict ${strict}, alone ${alone}, ${off} ms`;
+      assert.equal(ball?.owner, "b", tag);
+      assert.equal(a.world.get(ball.id)?.owner, "b", tag);
+      assert.deepEqual([lost, a.world.stats.syncs], [0, 1], tag);
+    }
+  });
+
   it("lets go of a ball the app removed before the kick arrived", () => {
     const g = pitch(field(), TWO, 300, 0);
     g.run(3000);
